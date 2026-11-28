@@ -1,0 +1,42 @@
+# Golden case G-34 (spec 8.2): a bonus issue, and a paid capital reduction. Expected values are
+# literals; `check/G-34.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-34
+description: >-
+  Two events on a holding of 100 shares, KR, zero costs, no cash before. (a) `bonus_issue`, one
+  new share for two old (`ratio_num/ratio_den` = 3/2): 150 shares from the effective session,
+  all valued, the 50 new ones locked for sale as a stock dividend's are. (b)
+  `capital_reduction` with `cash_per_share`, a paid capital reduction: the holding is reduced
+  by the ratio 4/5 to 80 shares, and the cash, 1,000 won for each share held before the event,
+  is a receivable until its pay date. Neither moves the NAV.
+spec: "8.2 G-34; 4.6 corporate-action kind table (`bonus_issue`; `capital_reduction` with cash), 5.6.10, 5.6.11 (`cash_per_share` per share held before any share-changing event of that date)"
+
+# 8.2 names the two kinds; the numbers and dates are this case's choice. Each event's
+# `ts_announced` and `ts_terms_available` are before the `session_start` of its effective
+# session (5.3.3a). `bonus_shares_tradable` is the default, `at_pay_date`.
+input:
+  a:
+    holding: {qty: 100}
+    event: {kind: bonus_issue, ts_effective_session: "2020-01-06", pay_date: "2020-01-09", ratio_num: 3, ratio_den: 2}
+    closes: [{session: "2020-01-03", close: 15000}, {session: "2020-01-06", close: 10000}]
+  b:
+    holding: {qty: 100}
+    event: {kind: capital_reduction, ts_effective_session: "2020-01-06", pay_date: "2020-01-09", ratio_num: 4, ratio_den: 5, cash_per_share: 1000}
+    closes: [{session: "2020-01-03", close: 10000}, {session: "2020-01-06", close: 11250}, {session: "2020-01-09", close: 11250}]
+
+# One row per part and session, as that session's `close_mark` leaves it.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (a) 01-03: 100 x 15,000 = 1,500,000; 01-06: (100 x 3) div 2 = 150, remainder 0;
+#       150 x 10,000 = 1,500,000; the 50 new shares are not sellable before the pay date
+#   (b) 01-03: 100 x 10,000 = 1,000,000; 01-06: (100 x 4) div 5 = 80, remainder 0; cash
+#       100 x 1,000 = 100,000, a receivable; 80 x 11,250 = 900,000; + 100,000 = 1,000,000;
+#       01-09, the pay date: cash 100,000, receivable 0; NAV 1,000,000
+expected:
+  - {part: a, session: "2020-01-03", qty: 100, sellable_qty: 100, receivable_minor: 0, cash_minor: 0, nav_minor: 1500000}
+  - {part: a, session: "2020-01-06", qty: 150, sellable_qty: 100, receivable_minor: 0, cash_minor: 0, nav_minor: 1500000}
+  - {part: b, session: "2020-01-03", qty: 100, sellable_qty: 100, receivable_minor: 0, cash_minor: 0, nav_minor: 1000000}
+  - {part: b, session: "2020-01-06", qty: 80, sellable_qty: 80, receivable_minor: 100000, cash_minor: 0, nav_minor: 1000000}
+  - {part: b, session: "2020-01-09", qty: 80, sellable_qty: 80, receivable_minor: 0, cash_minor: 100000, nav_minor: 1000000}

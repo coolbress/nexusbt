@@ -1,0 +1,42 @@
+# Golden case G-16 (spec 8.2): a 2:1 split with a pending order and a stop price. Expected
+# values are literals; `check/G-16.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-16
+description: >-
+  One KR sleeve holds 100 shares of KR:T00001 at an average cost of 10,000 won, with a stop-loss
+  exit order on them at 9,000 and a pending rebalance buy of 10 (a GTC market order made at the
+  2020-01-03 decision). A 2-for-1 split takes effect on 2020-01-06. At that `session_start` the
+  holding is 200 and its average cost 5,000; the pending buy is 20; the exit order covers the
+  new holding, 200, and its stop price is 9,000 / 2 = 4,500. The fractional-share cash is 0: a
+  2-for-1 split of whole shares leaves no fraction. Zero costs.
+spec: "8.2 G-16; 5.6.10 holding, avg_cost, remaining orders (`remaining'`, `stop' = price/rho`), 5.6.2a (3) resizing, 5.6.4a snapping, 5.6.3 (1)(a)"
+
+# 8.2 gives the situation; the numbers are this case's choice. The split's `ts_announced` and
+# `ts_terms_available` are before the `session_start` of 2020-01-06 (5.3.3a). 4,500 is a
+# multiple of every tick up to 500 won, so snapping to the grid (5.6.4a) does not move it.
+input:
+  state_at_close_mark_of: "2020-01-03"   # given directly; KRW, minor unit 1 won
+  holding: {instrument_id: "KR:T00001", qty: 100, sellable_qty: 100, avg_cost: 10000}
+  exit_order: {purpose: "exit:stop_loss", side: sell, type: stop, tif: gtc, requested_qty: 100, remaining_qty: 100, stop_price: 9000}
+  pending_order: {purpose: rebalance, side: buy, type: market, at: open, tif: gtc, requested_qty: 10, filled_qty: 0, cancelled_qty: 0, remaining_qty: 10}
+  event: {kind: split, ts_effective_session: "2020-01-06", ratio_num: 2, ratio_den: 1}
+
+# One row per thing the split changes, before (the 2020-01-03 `close_mark`) and after (the
+# 2020-01-06 `session_start`, before its `open`).
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   holding: (100 x 2) div 1 = 200, remainder 0 -> fraction 0 -> cash in lieu 0
+#   avg_cost: 10,000 / 2 = 5,000
+#   pending buy: requested' = (10 x 2) div 1 = 20; remaining' = 20; cancelled' = 20 - 0 - 20 = 0
+#   exit order: resized to the new sellable quantity, 200; stop' = 9,000 / 2 = 4,500
+expected:
+  - {item: holding_qty, before: 100, after: 200}
+  - {item: avg_cost, before: 10000, after: 5000}
+  - {item: cash_in_lieu_minor, before: null, after: 0}
+  - {item: pending_requested_qty, before: 10, after: 20}
+  - {item: pending_remaining_qty, before: 10, after: 20}
+  - {item: pending_cancelled_qty, before: 0, after: 0}
+  - {item: exit_remaining_qty, before: 100, after: 200}
+  - {item: exit_stop_price, before: 9000, after: 4500}

@@ -1,0 +1,55 @@
+# Golden case G-129 (spec 8.2): a price that is not positive. Expected values are literals;
+# `check/G-129.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec deviation").
+id: G-129
+description: >-
+  Zero costs, one market, `verify` below `full`, decisions weekly, amounts in cents. A bar's
+  price that is 0 or below is read as no price: nothing fills at it and nothing is valued from
+  it, and the run is not stopped. (a) A held name, 100 shares, closes at 10.00 on day 2; on day
+  3 its `close` and `low` are 0.00 with `obs_status = traded`. The holding is valued at the
+  stale price, 1,000.00, not 0; a market `at=close` sell due on day 3 is blocked and fills at
+  day 4's close; the run counts one bar. (b) Another name's `open` and `low` are -1.00 on day
+  3: its open-phase order is blocked, and the run counts one more bar under another cause.
+spec: "8.2 G-129; 4.4 a price that is not positive, 5.6.2 reasons (`close_not_positive`, `no_open`), 5.6.3 (6) stale valuation price, 3.9 headline rule 10"
+
+# The numbers are 8.2's; day 4's close, 9.00, is this case's choice (8.2 says the sell "fills
+# at day 4's close" and gives no price).
+input:
+  verify: "below full"
+  a:
+    holding: {qty: 100}
+    bars:
+      - {day: 2, obs_status: traded, close: 10.00}
+      - {day: 3, obs_status: traded, low: 0.00, close: 0.00}
+      - {day: 4, obs_status: traded, close: 9.00}
+    order: {side: sell, type: market, at: close, qty: 100, due: "day 3"}
+  b:
+    bars: [{day: 3, obs_status: traded, open: -1.00, low: -1.00}]
+    order: {type: market, at: open, due: "day 3"}
+
+# One row per fact or value. The at=close sell of (a) is first read by the ticket whose cases
+# fill at the close; the thin backtest fills at the next open.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (a) day 3: no close to value from -> the stale price, day 2's 10.00: 100 x 10.00 =
+#       1,000.00 (with the bar's 0.00 it would be 0); one bar with two such prices counts 1;
+#       day 4: the sell fills 100 x 9.00 = 900.00
+#   (b) one bar with two such prices counts 1, under `price_negative`
+expected:
+  - {part: a, fact: no_price_dataset, value: bars}
+  - {part: a, fact: no_price_cause, value: price_zero}
+  - {part: a, fact: no_price_count, value: 1}
+  - {part: a, fact: warnings_E30, value: 1}
+  - {part: a, fact: first_screen_data_line_part, value: "prices not positive 1"}
+  - {part: a, fact: first_screen_rows_dropped, value: "rows dropped 0"}
+  - {part: a, fact: day_3_holding_value_minor, value: 100000}
+  - {part: a, fact: day_3_value_from_the_bar_wrong, value: 0}
+  - {part: a, fact: day_3_close_sell, value: "blocked(close_not_positive)"}
+  - {part: a, fact: day_4_close_sell_fill_qty, value: 100}
+  - {part: a, fact: day_4_close_sell_proceeds_minor, value: 90000}
+  - {part: b, fact: no_price_cause, value: price_negative}
+  - {part: b, fact: no_price_count, value: 1}
+  - {part: b, fact: day_3_open_order, value: "blocked(no_open)"}
+  - {part: b, fact: run_stopped, value: false}
+  - {part: b, fact: at_verify_full, value: "V002 refuses before the run"}
