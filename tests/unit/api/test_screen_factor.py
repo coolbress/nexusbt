@@ -1,6 +1,6 @@
 """`nx.screen(factor, top=n)` (spec 3.8, 3.9 Screen; T1.13, #249): the top n of one factor per
-market on each market's last snapshot session, among the listed instruments until T2.4's
-default universe (3.6; #249 Decisions, 2026-11-19), sealed as a `kind="screen"` run.
+market on each market's last snapshot session, within the default universe (3.6; #906
+Decisions, 2026-11-28), sealed as a `kind="screen"` run.
 
 `tiny`'s instrument n has base close 10000·n in KR and 10·n in US, times (1.00, 1.01, 1.02,
 1.01)[k % 4] on its k-th listed session; `T00006` lists on 2020-02-18 at base 60000 (KR) and
@@ -57,13 +57,19 @@ def test_top_per_market(tiny: Path, project: Path) -> None:
     assert "selected 2/6 KR, 2/6 US" in shown
 
 
-def test_universe_is_the_listed_instruments_until_t24(tiny: Path) -> None:
-    """#249 Decisions, #43's notes: the universe is 3.3's default domain, said on the result;
-    T2.4's default universe (3.6) changes this line and this test."""
+def test_universe_is_the_default_universe(tiny: Path, project: Path) -> None:
+    """#906 Decisions (2026-11-28): the screen picks within 3.6's default universe, says
+    `universe: default`, and the line below counts that universe: every listed instrument of
+    every market by default, one market's with `[defaults] universe = "KR"`."""
     found = nx.screen(nx.Price.close.latest, top=1, snapshot=str(tiny))
-    assert "universe: listed (the default universe comes with T2.4)" in str(found)
+    assert "universe: default" in str(found).splitlines()
     on_jan = nx.screen(nx.Price.close.latest, top=1, asof="2020-01-31", snapshot=str(tiny))
     assert "universe 5 KR / 5 US" in str(on_jan)  # T00006 lists on 2020-02-18
+    with (project / "nexusbt.toml").open("a", encoding="utf-8") as toml:
+        toml.write('[defaults]\nuniverse = "KR"\n')
+    korea = nx.screen(nx.Price.close.latest, top=1, asof="2020-01-31", snapshot=str(tiny))
+    assert "universe 5 KR / 0 US · selected 1/5 KR, 0/0 US" in str(korea)
+    assert korea.table["market"].to_pylist() == ["KR"]
 
 
 def test_snapshot_object_is_used_as_given(tiny: Path) -> None:

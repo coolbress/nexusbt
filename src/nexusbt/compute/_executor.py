@@ -412,6 +412,9 @@ class _Chunk:
     def filter(self, term: Term, t: int) -> F64:
         """A Filter's cells at row t, held as 1.0, 0.0 and NaN for unknown (`_cells`)."""
         inputs = term.inputs
+        if term.op == "universe":  # 3.6: the listing is the block's `exists`, as for any term
+            named = bool({"all", self.block.market} & {*dict(term.params)["markets"]})
+            return np.full(len(self.block.instrument_ids), float(named))
         if isinstance(inputs[0], Classifier):
             return self.codes_test(term, t)
         if term.op in _COMPARE and isinstance(inputs[0], Factor):

@@ -1,0 +1,83 @@
+"""Spec 3.6: `nx.universe("KR")`, the instruments of a market listed each session (T2.4a, #906).
+
+`tiny` lists `T00001`..`T00005` of each market from its first session and `T00006` from
+2020-02-18; none is delisted.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+
+import pytest
+
+import nexusbt as nx
+from nexusbt.data import Snapshot
+from nexusbt.testing.synth import make_snapshot
+
+pytestmark = pytest.mark.unit
+LATE = dt.date(2020, 2, 18)
+
+
+@pytest.fixture(scope="module")
+def tiny(tmp_path_factory: pytest.TempPathFactory) -> Snapshot:
+    return nx.open(make_snapshot(tmp_path_factory.mktemp("tiny") / "pkg", preset="tiny"))
+
+
+def members(tiny: Snapshot, spec: str, **more: nx.Term) -> dict[tuple[str, dt.date], set[str]]:
+    """The instruments `nx.universe(spec)` is true at, by market and session, on two sessions
+    either side of `T00006`'s listing; `more` are other columns of the same pipeline."""
+    found = nx.run_pipeline(nx.Pipeline({"in": nx.universe(spec), **more}), start="2020-02-14",
+                            end="2020-02-19", snapshot=tiny).table  # fmt: skip
+    assert found["in"].null_count == 0  # a listed cell is in or out, never unknown
+    cells: dict[tuple[str, dt.date], set[str]] = {}
+    for row in found.to_pylist():
+        cells.setdefault((row["market"], row["session_date"]), set())
+        if row["in"]:
+            cells[row["market"], row["session_date"]].add(row["instrument_id"])
+    return cells
+
+
+def test_listed_that_session(tiny: Snapshot) -> None:
+    """3.6: a session's universe is the market's instruments listed that session, read from
+    that session's listing alone (INV-01): `T00006` is in from its listing day, not before.
+    Another market's instruments are out; `+` joins markets and `all` is every market. The
+    universe does not depend on the other columns (M-DUMMY), and narrows a rank as a mask."""
+    korea = members(tiny, "KR")
+    five = {f"KR:T0000{n}" for n in range(1, 6)}
+    assert korea["KR", dt.date(2020, 2, 17)] == five
+    assert korea["KR", LATE] == five | {"KR:T00006"}
+    assert all(not ids for (market, _), ids in korea.items() if market == "US")
+    both = members(tiny, "US+KR")
+    assert both == members(tiny, "all") == members(tiny, "KR+US")
+    assert {len(ids) for (_, day), ids in both.items() if day >= LATE} == {6}
+    assert members(tiny, "KR", other=nx.Price.close.latest.rank()) == korea
+    assert nx.universe("US+KR") == nx.universe("KR+US") != nx.universe("KR")
+    ranked = nx.Price.close.latest.rank(ascending=False, mask=nx.universe("KR"))
+    table = nx.run_pipeline(nx.Pipeline({"rank": ranked}), start=LATE, end=LATE,
+                            snapshot=tiny).table.to_pylist()  # fmt: skip
+    ranks = {row["instrument_id"]: row["rank"] for row in table if row["rank"] == row["rank"]}
+    assert ranks == {f"KR:T0000{n}": float(7 - n) for n in range(1, 7)}  # no US name is ranked
+
+
+def test_unknown_market_E16(  # noqa: N802
+    tiny: Snapshot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """3.6: a market name the snapshot does not have is E16, with the markets it has; also
+    one of several. What T2.4 brings is refused by name until then, `[universe]` included."""
+    for spec in ("JP", "KR+JP"):
+        with pytest.raises(nx.ConfigError) as raised:
+            nx.run_pipeline(nx.Pipeline({"in": nx.universe(spec)}), start=LATE, end=LATE,
+                            snapshot=tiny)  # fmt: skip
+        lines = str(raised.value).splitlines()
+        assert lines[0].startswith("ConfigError [E16]")
+        assert lines[2] == "  what   universe: unknown market JP; snapshot markets: KR, US"
+        assert lines[5] == "  fix    use one of: KR, US; several joined by +, or 'all'"
+    with pytest.raises(NotImplementedError, match="exclude_microcap"):
+        nx.universe("KR", exclude_microcap=True)
+    with pytest.raises(NotImplementedError, match="a list of instrument_id"):
+        nx.universe(["KR:T00001"])
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "nexusbt.toml").write_text('[universe]\nexclude = ["spac"]\n', encoding="utf-8")
+    with pytest.raises(NotImplementedError, match="'exclude'"):
+        nx.universe("KR")

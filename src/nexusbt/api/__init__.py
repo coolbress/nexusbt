@@ -129,6 +129,27 @@ def top(
     return PortfolioRule(n, None if tiebreak is None else TiebreakPolicy(tiebreak))
 
 
+def universe(
+    spec: str | Sequence[str] | None = None,
+    *,
+    exclude_microcap: bool | None = None,
+    survivorship_ok: str | None = None,
+    exclude: Sequence[str] = (),
+) -> Filter:
+    """3.6 `nx.universe("KR")`: the instruments listed that session in the markets `spec`
+    names (one market, several joined by `+`, or `all`); `[defaults] universe` when not given.
+    A market the snapshot does not have is E16 where the universe is run. The microcap switch,
+    `exclude` and a list of `instrument_id` come with T2.4, also when `[universe]` sets them."""
+    values = config().values
+    small = values["universe"]["exclude_microcap"] if exclude_microcap is None else exclude_microcap
+    given = {"a list of instrument_id": spec is not None and not isinstance(spec, str),
+             "exclude_microcap": small, "survivorship_ok": survivorship_ok is not None,
+             "exclude": bool(exclude or values["universe"]["exclude"])}  # fmt: skip
+    if refused := sorted(k for k, v in given.items() if v):
+        raise NotImplementedError(f"universe(spec) does not take {refused} yet")
+    return pipeline.universe(str(values["defaults"]["universe"] if spec is None else spec))
+
+
 def evaluate(
     term: Factor | Mapping[str, Factor],
     *,
@@ -182,8 +203,8 @@ def screen(
     **common: Any,
 ) -> Screen:
     """3.8 `screen(factor, top=n)`: the top n of one factor per market on `asof` (default each
-    market's last snapshot session), among the listed instruments until T2.4's default universe
-    (3.6); sealed as a `kind="screen"` run (3.8: an exposure record, whose rows are T2.9's)."""
+    market's last snapshot session), within the default universe (3.6, `[defaults] universe`);
+    sealed as a `kind="screen"` run (3.8: an exposure record, whose rows are T2.9's)."""
     if not isinstance(obj, pipeline.Factor):
         what = type(obj).__name__
         raise NotImplementedError(f"screen of a {what} comes with its ticket; a Factor screens")
@@ -206,10 +227,12 @@ def screen(
     else:
         source = DataConfig.from_config(cfg) if snapshot is None else DataConfig(Path(snapshot))
         opened = _rerun.open_data(source)
-    columns: dict[str, pipeline.Term] = {"score": obj, "rank": obj.rank(ascending=False)}
+    among = universe()  # 3.8: within the default universe (3.6), `[defaults] universe`
+    columns: dict[str, pipeline.Term] = {"score": obj, "among": among,
+                                         "rank": obj.rank(ascending=False, mask=among)}  # fmt: skip
     if top is not None:
-        columns["kept"] = obj.top(top)
-    picked, days, universe, selected = [], {}, {}, {}
+        columns["kept"] = obj.top(top, mask=among)
+    picked, days, sizes, selected = [], {}, {}, {}
     left: set[tuple[str, str, str, int]] = set()
     for m in sorted(opened.markets, key=str.encode):
         days[m] = day = _screen_day(opened.calendar(m), asof)
@@ -217,7 +240,7 @@ def screen(
                                markets=[m], snapshot=opened, cfg=cfg,
                                registry=schema_registry)  # fmt: skip
         found, left = result.table, left | result._dropped
-        universe[m] = found.num_rows
+        sizes[m] = pc.sum(found["among"]).as_py() or 0
         scored = pc.invert(pc.is_nan(found["rank"]))  # no score, no rank
         kept = found.filter(found["kept"] if top is not None else scored)
         selected[m] = kept.num_rows
@@ -227,9 +250,9 @@ def screen(
     named = {"factor": pipeline.graph_hash(obj), "top": top}
     params_ = {"asof": None if asof is None else str(asof), "top": top}
     if not common.get("save", True):
-        return Screen(table, True, days, universe, selected, opened.id)
+        return Screen(table, True, days, sizes, selected, opened.id)
     run_id = _seal("screen", named, {}, opened, cfg, params_ | {"markets": None}, dropped)
-    return Screen(table, True, days, universe, selected, opened.id, run_id)
+    return Screen(table, True, days, sizes, selected, opened.id, run_id)
 
 
 def _screen_day(calendar: Calendar, asof: _Day | None) -> dt.date:

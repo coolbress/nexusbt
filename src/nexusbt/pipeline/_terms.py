@@ -285,6 +285,14 @@ def _called_with_arrays(
     )
 
 
+def universe(spec: str) -> Filter:
+    """3.6: true at the instruments listed that session (`listed_on <= session <=
+    last_session`, a term's cells) in the markets `spec` names: one key of the snapshot's
+    `markets`, several joined by `+`, or `all`; false in another market. The names are checked
+    against the snapshot where it is opened."""
+    return _node(Filter, "universe", markets=tuple(sorted(set(spec.split("+")))))
+
+
 def _filter(value: object) -> Filter:
     if isinstance(value, Filter):
         return value
