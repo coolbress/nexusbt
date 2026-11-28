@@ -38,17 +38,17 @@ input:
     data_from: "2020-01-02"
     first_decision: "2020-01-15"
     first_fill_open: "2020-01-16"
-    # Variant, this case's reading of "for 3 sessions": the decisions of days 10, 11 and 12 have
-    # only NaN scores, so nothing is ordered and the returns of days 11, 12 and 13 are 0.0.
-    variant_all_nan_decisions: ["2020-01-15", "2020-01-16", "2020-01-17"]
+    # Variant: the first decision's scores are all NaN "for 3 sessions" (8.2), so nothing is
+    # ordered and three returns of 0.0 stay in the series. Which sessions those are is not
+    # given by 8.2 and is not asserted here.
 
 # One row per value, numbers rounded to 6 places. A row whose metric ends in `_wrong` is the
 # number a wrong rule gives; no result equals it.
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
 #   (a) 2019-12-30 -> 2021-12-30 = 366 + 365 = 731 days; ln 1.21 = 0.190620; x 365.25/731 =
-#       0.095245; e^0.095245 = 1.099928 -> CAGR 0.099928 (9.99%); linear 0.21 / (731/365.25) =
-#       0.104928 (10.5%)
+#       0.095245; e^0.095245 = 1.099928 -> CAGR 0.099928 (9.99%); linear, to 3 places:
+#       0.21 / (731/365.25) = 0.105, and 0.21 / 2 = 0.105 (10.5% either way)
 #       0.01 x sqrt(252) = 0.158745 (15.87%); with sqrt(247) it would be 0.157162
 #   (b) five returns of 0: mean 0, standard deviation 0 <= eps -> Sharpe n/a; volatility 0;
 #       no NAV under its peak -> MDD 0; total return 0; five daily returns span well under 365
@@ -58,7 +58,10 @@ input:
 #       deviations (x 0.0001) 0.4, 0.4, -1.6, 0.4, 0.4; squares sum 3.2; / 4 = 0.8;
 #       std = 0.0001 x sqrt(0.8) = 0.0000894427, above eps = 0.5/1,000,000 x sqrt(5/4) = 5.59e-7
 #       Sharpe = -0.00014 / 0.0000894427 x sqrt(252) = -1.565248 x 15.874508 = -24.847535
-#       with five 1-day gaps every excess is -0.0001: std 0 -> n/a (zero variance)
+#       with equal gaps every excess is the same: std 0 -> n/a (zero variance). 8.2 says
+#       "without a weekend among the 5 gaps"; a Monday-to-Friday calendar holds at most four
+#       1-day gaps in a row, so the row gives the verdict for equal gaps and no label or T
+#       this is the thin backtest's (c): once T4.19 books cash interest, the NAV is not flat
 #   (d) NAV 100, 90, 81, 85.05, 89.3025, 98.23275, 100.197405; peak 100 until the last;
 #       lowest 81/100 - 1 = -0.19
 #   (e) (1/2 sum |w after - w before| + 1/2 |cash after - cash before|) / max(gross, 1):
@@ -68,11 +71,11 @@ input:
 #          = 0.023810, above 0 though the target did not change
 #   (f) NAV_0 = K at the 2020-01-15 decision; the first return is dated 2020-01-16; D of the
 #       CAGR counts from 2020-01-15; no return is dated 2020-01-03 .. 2020-01-15
-#       variant: the returns of 2020-01-16, 01-17 and 01-20 are 0.0 and stay in the series
+#       variant: three returns of 0.0 stay in the series
 expected:
   - {part: a, metric: calendar_days, value: 731}
   - {part: a, metric: cagr, value: 0.099928}
-  - {part: a, metric: cagr_linear_wrong, value: 0.104928}
+  - {part: a, metric: cagr_linear_wrong, value: 0.105}
   - {part: a, metric: volatility, value: 0.158745}
   - {part: a, metric: annualisation, value: 252}
   - {part: a, metric: volatility_by_sessions_wrong, value: 0.157162}
@@ -95,4 +98,3 @@ expected:
   - {part: f, metric: first_return_session, value: "2020-01-16"}
   - {part: f, metric: cagr_days_counted_from, value: "2020-01-15"}
   - {part: f, metric: variant_returns_kept, value: [0.0, 0.0, 0.0]}
-  - {part: f, metric: variant_return_sessions, value: ["2020-01-16", "2020-01-17", "2020-01-20"]}

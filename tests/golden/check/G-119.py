@@ -16,7 +16,9 @@ ZERO_VARIANCE, UNDER = "n/a (zero variance)", "n/a (under one year)"
 # (a) NAV 100 -> 121 over 731 calendar days; 247 sessions of returns with deviation 1%.
 A_DAYS = (date(2021, 12, 30) - date(2019, 12, 30)).days
 a_cagr: float = (121.0 / 100.0) ** (365.25 / A_DAYS) - 1
-a_linear = (121.0 / 100.0 - 1) / (A_DAYS / 365.25)  # not compound: wrong
+# Not compound: wrong. To 3 places, dividing by the elapsed years or by 2 is the same 10.5%.
+a_linear = round((121.0 / 100.0 - 1) / (A_DAYS / 365.25), 3)
+assert a_linear == round((121.0 / 100.0 - 1) / 2, 3)
 a_vol, a_vol_sessions = 0.01 * sqrt(ANNUAL), 0.01 * sqrt(247)
 
 # (b) five returns of 0.0: nothing varies and nothing falls.
@@ -48,7 +50,7 @@ def sharpe(e1: Fraction, e2: Fraction, e3: Fraction, e4: Fraction, e5: Fraction)
 
 c1, c2, c3, c4, c5 = excess(C0, C1), excess(C1, C2), excess(C2, C3), excess(C3, C4), excess(C4, C5)
 c_mean = (c1 + c2 + c3 + c4 + c5) / 5
-one_day = excess(C0, C1)  # the series with no weekend: five gaps of one day
+one_day = excess(C0, C1)  # the series with no weekend: every gap the same, so nothing varies
 
 # (d) NAV_0 100, then -10%, -10%, +5%, +5%, +10%, +2%; NAV_0 counts in the peak.
 D0 = 100.0
@@ -71,8 +73,7 @@ e_drift = (abs(0.5 - drift_a) + abs(0.5 - drift_b)) / 2
 assert e_drift > 0, "an unchanged target still turns over what the drift moved"
 
 # (f) the series starts at the first decision (day 10), its first return the session after.
-F_DECISION, F_NEXT, F_THIRD, F_FOURTH = (date(2020, 1, 15), date(2020, 1, 16),
-                                         date(2020, 1, 17), date(2020, 1, 20))  # fmt: skip
+F_DECISION, F_NEXT = date(2020, 1, 15), date(2020, 1, 16)
 
 
 def row(part: str, metric: str, value: Any) -> dict[str, Any]:
@@ -106,9 +107,7 @@ ROWS = (
     row("f", "first_return_session", F_NEXT.isoformat()),
     row("f", "cagr_days_counted_from", F_DECISION.isoformat()),
     row("f", "variant_returns_kept", [0.0, 0.0, 0.0]),
-    row("f", "variant_return_sessions",
-        [F_NEXT.isoformat(), F_THIRD.isoformat(), F_FOURTH.isoformat()]),
-)  # fmt: skip
+)
 
 if __name__ == "__main__":
     print(*map("{0[part]} {0[metric]:<29} {0[value]}".format, ROWS), sep="\n")
