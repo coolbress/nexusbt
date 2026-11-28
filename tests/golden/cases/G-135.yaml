@@ -1,0 +1,25 @@
+# Golden case G-135 (spec 8.2): how many of the universe's instruments were delisted in the
+# period. Expected values are literals; `check/G-135.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-135
+description: >-
+  The headline's `data` line always says how many of the instruments the universe held at any
+  decision were delisted within the run's period, zero included. (a) 412 instruments over the
+  run, 7 of them delisted in its period. (b) The same package with an empty `delistings` and no
+  `delisted_on`: the line is still printed, with 0, and the reader judges; no threshold is set.
+spec: "8.2 G-135; 5.7 row Delisted in the period, 3.9 headline rule 11"
+
+input:
+  a: {universe_instruments: 412, delisted_in_period: 7}
+  b: {universe_instruments: 412, delistings_rows: 0, delisted_on_values: 0}
+
+# One row per part: d and u of the 5.7 row, and the text on the `data` line.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (a) d = 7, u = 412 -> "delisted 7 of 412 in the period"
+#   (b) no delistings row and no delisted_on -> d = 0 -> "delisted 0 of 412 in the period"
+expected:
+  - {part: a, d: 7, u: 412, data_line_part: "delisted 7 of 412 in the period"}
+  - {part: b, d: 0, u: 412, data_line_part: "delisted 0 of 412 in the period"}

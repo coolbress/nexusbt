@@ -153,6 +153,8 @@ FIRST_BACKTEST = (
     "G-124",  # under one year: the label on volatility and Sharpe; the zero-variance bound
     "G-127",  # under one year turnover is the period's sum, not stretched to a year
     "G-137",  # a small value that is not 0 never prints as 0.0%
+    "G-119",  # the thin backtest's metrics: compound CAGR, 252, zero variance, MDD, turnover
+    "G-135",  # delisted in the period is always printed, zero included
 )
 
 
