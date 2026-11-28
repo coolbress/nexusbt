@@ -1,0 +1,29 @@
+# Golden case G-48 (spec 8.2): a valuation gain without trades. Expected values are literals;
+# `check/G-48.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec deviation").
+id: G-48
+description: >-
+  One KR sleeve holds 100 shares of KR:T00001 and 5,000 won of cash, and nothing trades: no
+  order, no event, no cost. The close rises from 10,000 to 10,100. The day's bridge row has one
+  amount, `price_pnl`, the holding times the change in its valuation price; every other column
+  is 0, and their sum is the change of `nav_economic` to the won (INV-06).
+spec: "8.2 G-48; 5.6.9 NAV and P&L bridge, 5.6.3 (6) close_mark, 1.3 INV-06"
+
+# 8.2 gives the situation; the holding, the cash and the two closes are this case's choice.
+input:
+  holding: {instrument_id: "KR:T00001", qty: 100}
+  cash_minor: 5000                  # KRW, minor unit 1 won; no cash interest (`cash_rate_bps` 0)
+  closes:
+    - {session: "2020-01-02", close: 10000}
+    - {session: "2020-01-03", close: 10100}
+
+# The 2020-01-03 row of the sleeve: the two NAVs and the bridge columns of 5.6.9 that a
+# one-currency sleeve has (`fx` is of the base-currency aggregation and is not this case's).
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   NAV 01-02: 100 x 10,000 + 5,000 = 1,005,000; NAV 01-03: 100 x 10,100 + 5,000 = 1,015,000
+#   price_pnl = 100 x (10,100 - 10,000) = 10,000; nothing else happened
+#   sum of the bridge = 10,000 = 1,015,000 - 1,005,000; difference 0
+expected:
+  - {session: "2020-01-03", nav_before_minor: 1005000, nav_minor: 1015000, price_pnl: 10000, distributions: 0, action_corrections: 0, costs: 0, financing: 0, external_flows: 0, rounding: 0, bridge_sum: 10000, bridge_minus_nav_change: 0}
