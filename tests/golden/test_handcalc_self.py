@@ -170,6 +170,9 @@ FIRST_BACKTEST = (
     "G-54",  # the stale valuation price: a split or an ex-date in a halt moves no value
     "G-132",  # a read that fails after the run began: E14, aborted, nothing sealed
     "G-134",  # a long-only sleeve at 0 with nothing owed is ruined: n/a (ruin), not -100%
+    "G-22",  # a delisting's terminal value under each policy: observed, policy, lo, hi
+    "G-55",  # a distribution right before a delisting is counted once: 151.30, never 302.30
+    "G-121",  # the thin backtest's delisting: no NAV jump at the removal, cash before the open
 )
 
 
