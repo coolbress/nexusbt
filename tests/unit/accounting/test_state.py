@@ -1,0 +1,100 @@
+"""Spec 5.6.1, 5.6.9, INV-01, INV-06: the account state in columns, money in integer minor
+units, and a valuation that reads only what was known (T3.3, #910). Expected amounts are
+written out by hand; the G-01 ones are that case's own (`tests/golden/cases/G-01.yaml`)."""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import replace
+
+import numpy as np
+import pyarrow as pa
+import pytest
+
+from nexusbt.accounting import AccountState, FxView, Marks, Valuation, value
+from nexusbt.accounting._state import book, round_minor
+
+pytestmark = pytest.mark.unit
+D2 = dt.datetime(2020, 1, 2, 6, 30, tzinfo=dt.UTC)  # the XKRX close of 2020-01-02
+D3 = dt.datetime(2020, 1, 3, 6, 30, tzinfo=dt.UTC)
+TICK = dt.timedelta(microseconds=1)
+
+
+def us(at: dt.datetime) -> int:
+    return (at - dt.datetime(1970, 1, 1, tzinfo=dt.UTC)) // TICK
+
+
+def valued(state: AccountState, closes: list[tuple[int, float, dt.datetime]],
+           asof: dt.datetime, minor_unit: int = 0) -> Valuation:  # fmt: skip
+    """`state` at `asof`, given `closes` as (instrument, raw close, available at) rows."""
+    idx, price, at = zip(*closes, strict=True)
+    marks = Marks(np.array(idx, np.int32), np.array(price), np.array([us(t) for t in at]),
+                  minor_unit)  # fmt: skip
+    return value(state, marks, FxView(), asof=asof)
+
+
+def test_money_is_integer_minor_units() -> None:
+    # G-01 at the 2020-01-03 close: 990 shares x 10,100 won + 95,050 won of cash.
+    kr = valued(replace(AccountState.start(1, 95_050), qty=np.array([990])), [(0, 10_100.0, D3)],
+                D3)  # fmt: skip
+    assert kr.position_minor.dtype == np.int64
+    assert type(kr.decision_value) is int
+    assert (kr.decision_value, kr.nav_economic) == (10_094_050, 10_094_050)
+    # Dollars are booked in cents: 3 shares at 10.25 are 3,075, a short of 2 at 20.5 is -4,100.
+    usd = valued(replace(AccountState.start(3, 0), qty=np.array([3, -2, 0])),
+                 [(0, 10.25, D3), (1, 20.5, D3)], D3, minor_unit=2)  # fmt: skip
+    assert usd.position_minor.tolist() == [3_075, -4_100, 0]
+    assert usd.decision_value == -1_025
+    # An entry moves cash by its whole amount; a debit beyond the cash is booked and flagged.
+    assert book(100, 50) == (150, 0)
+    assert book(100, -100) == (0, 0)
+    assert book(100, -150) == (-50, 1)
+
+
+def test_minor_unit_rounding_half_up() -> None:
+    # Half-even would give 0, 2, 2 for the first three, and 0 and -2 for the two negatives.
+    amounts = np.array([0.5, 1.5, 2.5, 2.4999999, -0.5, -2.5, 0.0])
+    rounded = round_minor(amounts)
+    assert rounded.dtype == np.int64
+    assert rounded.tolist() == [1, 2, 3, 2, -1, -3, 0]
+    # Once, on the entry (G-120 (c)): 3 shares x 0.4 won is 1 won, not 3 x round(0.4) = 0.
+    assert round_minor(np.array([3 * 0.4])).tolist() == [1]
+
+
+def test_decision_value_excludes_unknown_entitlements() -> None:
+    # 1,000 of cash, 10 shares at 100, and a dividend entitlement whose amount (80, as known
+    # after the fact) was not public: sizing sees 2,000, the report series 2,080.
+    state = replace(
+        AccountState.start(1, 1_000),
+        qty=np.array([10]),
+        entitlement_event_chain_id=pa.array(["KR:T00001/2020-01-03/cash_dividend"]),
+        entitlement_instrument_idx=np.array([0], np.int32),
+        entitlement_qty=np.array([10]),
+        entitlement_ts_terms_expected=np.array([us(D3)]),
+        entitlement_amount_minor=np.array([80]),
+    )
+    seen = valued(state, [(0, 100.0, D2)], D2)
+    assert (seen.decision_value, seen.nav_economic) == (2_000, 2_080)
+
+
+def test_decision_value_uses_only_known_values() -> None:
+    # 10 shares and 1,000 of cash; the close of 110 and a receivable of 50 both become known at
+    # D3. Until then the valuation reads the close of 100 and leaves the receivable out.
+    state = replace(
+        AccountState.start(2, 1_000),
+        qty=np.array([10, 0]),
+        receivable_kind=np.array([0], np.int8),
+        receivable_instrument_idx=np.array([0], np.int32),
+        receivable_amount_minor=np.array([50]),
+        receivable_pay_session=np.array([5], np.int32),
+        receivable_estimated=np.array([False]),
+        receivable_ts_known=np.array([us(D3)]),
+    )
+    closes = [(0, 100.0, D2), (0, 110.0, D3)]
+    for asof in (D2, D3 - TICK):
+        before = valued(state, closes, asof)
+        assert (before.decision_value, before.nav_economic) == (2_000, 2_050)
+    after = valued(state, closes, D3)
+    assert (after.decision_value, after.nav_economic) == (2_150, 2_150)
+    with pytest.raises(RuntimeError, match="no close available at 2020-01-02T06:29:59"):
+        valued(state, closes, D2 - TICK)

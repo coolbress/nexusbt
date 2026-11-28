@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from typing import TYPE_CHECKING
+
+import numpy as np
+
+from nexusbt.accounting import _state
+from nexusbt.accounting._state import AccountState as AccountState
 
 if TYPE_CHECKING:
     from nexusbt.contracts import ResolvedActions, SessionInputs
 
-
-@dataclass(frozen=True, slots=True)
-class AccountState: ...
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,7 +27,15 @@ class Event: ...
 
 
 @dataclass(frozen=True, slots=True)
-class Marks: ...
+class Marks:
+    """The valid raw closes a valuation may read, one row per bar, oldest first: the
+    instrument's position in the market block, the price, and the instant the bar became
+    available (UTC microseconds). `minor_unit` is the market pack's: 0 for KRW, 2 for USD."""
+
+    instrument_idx: _state.I32
+    price: _state.F64
+    ts_available: _state.I64
+    minor_unit: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +43,26 @@ class FxView: ...
 
 
 @dataclass(frozen=True, slots=True)
-class Valuation: ...
+class Valuation:
+    """One sleeve at one instant, in minor units of its currency (5.6.9). `receivables_minor`
+    holds the receivables and payables whose amount was known by then; `unknown_minor` what the
+    reports add after the fact: the amounts of the entitlements of unknown amount and of the
+    receivables not yet known."""
+
+    cash_minor: int
+    position_minor: _state.I64
+    receivables_minor: int
+    unknown_minor: int
+
+    @property
+    def decision_value(self) -> int:
+        """What sizing, orders and the account rules read; a session's `nav_decision`."""
+        return self.cash_minor + int(self.position_minor.sum()) + self.receivables_minor
+
+    @property
+    def nav_economic(self) -> int:
+        """The report series: no rule reads it."""
+        return self.decision_value + self.unknown_minor
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,8 +78,23 @@ def apply_session_start(
     raise NotImplementedError
 
 
-def value(state: AccountState, marks: Marks, fx: FxView, *, asof: datetime) -> Valuation:
-    raise NotImplementedError
+def value(state: AccountState, marks: Marks, fx: FxView, *, asof: dt.datetime) -> Valuation:
+    """The sleeve as known at `asof` (INV-01): each holding at its last close available by
+    then, and the receivables whose amount was known by then. `fx` is read only where sleeves
+    are combined in the base currency, which is not here."""
+    cutoff = (asof - _EPOCH) // dt.timedelta(microseconds=1)
+    row = _state.last_known(marks.instrument_idx, marks.ts_available, cutoff, len(state.qty))
+    if ((state.qty != 0) & (row < 0)).any():
+        raise RuntimeError(f"a held instrument has no close available at {asof.isoformat()}")
+    price = np.append(marks.price, np.nan)[row]  # row -1, not held: the cell that is not read
+    known = state.receivable_ts_known <= cutoff
+    owed = state.receivable_amount_minor
+    return Valuation(
+        state.cash_minor,
+        _state.position_values(state.qty, price, marks.minor_unit),
+        int(owed[known].sum()),
+        int(owed[~known].sum()) + int(state.entitlement_amount_minor.sum()),
+    )
 
 
 def bridge(prev: Valuation, cur: Valuation, events: Sequence[Event]) -> BridgeRows:
