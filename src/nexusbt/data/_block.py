@@ -70,6 +70,9 @@ class MarketBlock:
     obs_status: NDArray[np.int8]
     ts_available: NDArray[np.datetime64]
     dropped: frozenset[tuple[str, str, str, int]] = frozenset()
+    #: Each column's last price session, NaT while listed (TDS 5.1); None: not given. A
+    #: universe ends there (3.6); `exists` runs to `delisted_on`.
+    last_session: NDArray[np.datetime64] | None = None
 
 
 def partition_values(path: str, partitioning: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -99,7 +102,7 @@ def build_block(
     dates = calendar.dates[start : last + 1]
     bars = needed(manifest.data, "bars")  # by kind and freq=1d, never by list order (4.3)
     instruments = needed(manifest.data, "instruments")
-    ids, listed, delisted, known = _axis(manifest, instruments, calendar.market, given)
+    ids, listed, delisted, known, ended = _axis(manifest, instruments, calendar.market, given)
     n, shape = len(ids), (len(dates), len(ids))
     exists = (listed[None, :] <= dates[:, None]) & ~(delisted[None, :] < dates[:, None])
     values = {f: np.full(shape, np.nan) for f in fields}
@@ -143,7 +146,7 @@ def build_block(
         values[f][status == 1] = 0.0  # no_trade (3.2)
     status[~exists] = -1
     return MarketBlock(calendar.market, dates, first - start, ids, values, exists, status,
-                       available, frozenset(dropped))  # fmt: skip
+                       available, frozenset(dropped), ended)  # fmt: skip
 
 
 def _files(entry: Mapping[str, Any], market: str, dates: NDArray[np.datetime64]) -> list[str]:
@@ -189,10 +192,12 @@ def block_columns(manifest: Manifest, market: str, sessions: object) -> tuple[st
 
 def _axis(
     manifest: Manifest, entry: Mapping[str, Any], market: str, given: NDArray[np.datetime64]
-) -> tuple[tuple[str, ...], NDArray[np.datetime64], NDArray[np.datetime64], NDArray[Any]]:
+) -> tuple[tuple[str, ...], NDArray[np.datetime64], NDArray[np.datetime64], NDArray[Any],
+           NDArray[np.datetime64]]:  # fmt: skip
     """The block's columns: `equity ∧ not synthetic` of `market` whose listing period
     `[listed_on, delisted_on]` meets the chunk's own sessions, by `instrument_id` (5.3.1);
-    last, every `instrument_id` of `instruments`, of any market."""
+    then every `instrument_id` of `instruments`, of any market, and the columns'
+    `last_session` (NaT where null, or with no such column)."""
     tables = [pq.read_table(manifest.root / f["path"]) for f in entry["files"]]
     t = pa.concat_tables(tables)
     known = np.array(t[ID].to_pylist(), dtype=object)
@@ -201,12 +206,15 @@ def _axis(
     t = t.filter(keep).sort_by(ID)
     listed = t["listed_on"].to_numpy(zero_copy_only=False).astype("datetime64[D]")
     # nullable, so a package may leave the column out of every file (TDS 4.5): none delisted
-    delisted = (t["delisted_on"].to_numpy(zero_copy_only=False).astype("datetime64[D]")
-                if "delisted_on" in t.column_names
-                else np.full(len(t), np.datetime64("NaT", "D")))  # fmt: skip  # a unit: NumPy 2
+    delisted, ended = (
+        t[name].to_numpy(zero_copy_only=False).astype("datetime64[D]")
+        if name in t.column_names
+        else np.full(len(t), np.datetime64("NaT", "D"))  # a unit: NumPy 2
+        for name in ("delisted_on", "last_session")
+    )
     meets = (listed <= given[-1]) & ~(delisted < given[0])
     ids = tuple(str(i) for i in np.array(t[ID].to_pylist(), dtype=object)[meets])
-    return ids, listed[meets], delisted[meets], known
+    return ids, listed[meets], delisted[meets], known, ended[meets]
 
 
 def _absent(manifest: Manifest, bars: Mapping[str, Any], path: str, column: str) -> SnapshotError:
