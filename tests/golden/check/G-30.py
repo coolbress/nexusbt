@@ -8,12 +8,14 @@ from fractions import Fraction
 from math import floor
 from typing import Any
 
-QTY, CASH, PER_SHARE, LAST_CLOSE = 100, 0, 500, 9_500
+QTY, CASH, PER_SHARE, CLOSE_0107 = 100, 0, 500, 9_500
 receivable = QTY * PER_SHARE  # ex before the last session, pay date after it: unpaid
-value = CASH + QTY * LAST_CLOSE + receivable  # decision_value at the last close
-target = floor(Fraction(1, 2) * value / LAST_CLOSE)
-delta = target - QTY  # below 0: a sell, due at the open after the last session
+value = CASH + QTY * CLOSE_0107 + receivable  # decision_value at the 2020-01-07 decision
+target = floor(Fraction(1, 2) * value / CLOSE_0107)
+delta = target - QTY  # below 0: a sell, due at the 2020-01-08 open
 assert delta < 0
+filled_0108 = 0  # halted on the last session: blocked, carried over (GTC)
+final_nav = CASH + QTY * CLOSE_0107 + receivable  # 2020-01-08 close_mark at the stale price
 
 
 def row(metric: str, v: Any) -> dict[str, Any]:
@@ -23,10 +25,10 @@ def row(metric: str, v: Any) -> dict[str, Any]:
 ROWS = (
     row("final_qty", QTY),  # no forced liquidation
     row("final_cash_minor", CASH),
-    row("final_nav_minor", value),
+    row("final_nav_minor", final_nav),
     row("final_open_orders", 1),
     row("open_order_side", "sell"),
-    row("open_order_remaining_qty", -delta),
+    row("open_order_remaining_qty", -delta - filled_0108),
     row("unpaid_receivables_minor", receivable),
     row("forced_liquidation_fills", 0),
 )
