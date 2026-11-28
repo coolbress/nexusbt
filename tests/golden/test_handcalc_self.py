@@ -173,6 +173,9 @@ FIRST_BACKTEST = (
     "G-22",  # a delisting's terminal value under each policy: observed, policy, lo, hi
     "G-55",  # a distribution right before a delisting is counted once: 151.30, never 302.30
     "G-121",  # the thin backtest's delisting: no NAV jump at the removal, cash before the open
+    "G-15",  # a new decision replaces a pending order: CANCELLED (replaced), one new order
+    "G-30",  # the run ends with no forced liquidation: open orders and receivables reported
+    "G-45",  # a split ratio amended before it takes effect: the amended version is used
 )
 
 
