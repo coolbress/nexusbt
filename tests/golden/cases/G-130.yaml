@@ -15,8 +15,13 @@ description: >-
   before the run, naming the event id. Amounts in cents.
 spec: "8.2 G-130; 5.6.11 entitlement (`D = 0.0`) and amount, 5.3.3a (4), 5.6.9 `decision_value`, error table E13"
 
+# 8.2 gives each part's amount and terms columns. This case's own: in (a) the terms are known
+# before the ex-date, so its zero amount is a receivable at once and a known amount for
+# `decision_value` (5.6.11 Amount, 5.6.9); every event's existence is announced before the
+# ex-date; withholding 0.
 input:
   entitled_qty: 100
+  withholding: 0
   a: {cash_per_share: 0.0, ts_terms_available: "before the ex-date"}
   b:
     first_version: {cash_per_share: null, ts_terms_available: null}
