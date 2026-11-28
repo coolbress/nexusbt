@@ -18,12 +18,12 @@ spec: "8.2 G-34; 4.6 corporate-action kind table (`bonus_issue`; `capital_reduct
 # session (5.3.3a). `bonus_shares_tradable` is the default, `at_pay_date`.
 input:
   a:
-    holding: {qty: 100}
-    event: {kind: bonus_issue, ts_effective_session: "2020-01-06", pay_date: "2020-01-09", ratio_num: 3, ratio_den: 2}
+    holding: {qty: 100, state_at_close_mark_of: "2020-01-03"}
+    event: {kind: bonus_issue, ex_date: "2020-01-06", ts_effective: "the `ts_open` of 2020-01-06", ts_announced: "2019-12-20T07:00:00Z", ts_terms_available: "2019-12-20T07:00:00Z", pay_date: "2020-01-09", ratio_num: 3, ratio_den: 2, status: effective}
     closes: [{session: "2020-01-03", close: 15000}, {session: "2020-01-06", close: 10000}]
   b:
-    holding: {qty: 100}
-    event: {kind: capital_reduction, ts_effective_session: "2020-01-06", pay_date: "2020-01-09", ratio_num: 4, ratio_den: 5, cash_per_share: 1000}
+    holding: {qty: 100, state_at_close_mark_of: "2020-01-03"}
+    event: {kind: capital_reduction, ex_date: "2020-01-06", ts_effective: "the `ts_open` of 2020-01-06", ts_announced: "2019-12-20T07:00:00Z", ts_terms_available: "2019-12-20T07:00:00Z", pay_date: "2020-01-09", ratio_num: 4, ratio_den: 5, cash_per_share: 1000, gross_or_net: gross, status: effective}
     closes: [{session: "2020-01-03", close: 10000}, {session: "2020-01-06", close: 11250}, {session: "2020-01-09", close: 11250}]
 
 # One row per part and session, as that session's `close_mark` leaves it.

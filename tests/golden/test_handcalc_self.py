@@ -176,6 +176,9 @@ FIRST_BACKTEST = (
     "G-15",  # a new decision replaces a pending order: CANCELLED (replaced), one new order
     "G-30",  # the run ends with no forced liquidation: open orders and receivables reported
     "G-45",  # a split ratio amended before it takes effect: the amended version is used
+    "G-16",  # a 2:1 split: the holding, a pending order and an exit's stop price rebased
+    "G-34",  # a bonus issue's locked new shares; a paid capital reduction's receivable
+    "G-129",  # a price of 0 or below is no price: no fill at it, no valuation from it
 )
 
 
