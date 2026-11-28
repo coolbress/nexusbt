@@ -18,18 +18,25 @@ spec: "8.2 G-55; 5.6.13 the bases (a) to (d), `ref_units` and `ref*`, distributi
 input:
   qty: 10
   ref_price: 15.13                  # the close of the last trading day
-  distribution_per_share: 15.10     # ex-date after the last trading day, before x
+  distribution_per_share: 15.10     # ex-date after `last_trading_date` and before x
+  gross_or_net: gross               # so a short's obligation is the amount as given (5.6.11)
   parts:
-    a: {policy: observed_only}
+    a: {exit_value_status: unobserved, policy: observed_only}
     b: {ret_observed: 0, includes_distributions: true}
     c: {ret_observed: 0, includes_distributions: true, flag_known: "at ts_value_available, after the end"}
     d: {ret_observed: -0.998017, includes_distributions: false}
-    e: {as: a, split_before_distribution: {ratio_num: 2, ratio_den: 1}, distribution_per_share: 7.55}
+    # (e): the split takes effect after `ref_date` (the last trading day) and before the
+    # distribution's ex-date; the 10 shares are the holding before it.
+    e: {as: a, split: {ratio_num: 2, ratio_den: 1}, distribution_per_share: 7.55}
     f: {as: b, qty: -10}
-    g: {label: fwd_return, shares: 1, entry: 15.13}
+    g: {as: b, label: fwd_return, shares: 1, entry: 15.13}
     h: {ret_observed: 0, includes_distributions: null}
 
-# One row per part and variant. `outcome` is what else the run records; null where none.
+# One row per part and variant. `outcome` is what else the run records; null where none; E30
+# stands for one E30 with the event `inclusion_assumed(conservative)`. (c)'s row is (b)'s: the
+# amounts once everything is known; 8.2's "order bytes of the decisions in between" and which
+# series holds the 0.30 before the flag is known are not rows here. (g) is the label on (b)'s
+# data. In the "h error" row the amounts are null: not asserted (8.2 says E13 and no more).
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
 #   distribution = 10 x 15.10 = 151.00, booked at its ex-date in every part

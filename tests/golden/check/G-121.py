@@ -37,7 +37,7 @@ ROWS: tuple[dict[str, Any], ...] = (
     {"part": "a", "moment": "2024-03-07 close_mark", "qty": A_QTY, "holding_value_minor": a_mark,
      "receivable_minor": 0, "fills": 0, "nav_minor": a_mark},
     {"part": "a", "moment": "2024-03-08 close_mark", "qty": 0, "holding_value_minor": 0,
-     "receivable_minor": a_terminal, "fills": 0, "nav_minor": a_terminal},
+     "receivable_minor": None, "fills": 0, "nav_minor": a_terminal},  # its form on x: open
     {"part": "b", "moment": "2024-03-13 session_start", "cash_minor": b_cash, "receivable_minor": 0,
      "buy_fill_qty": None},
     {"part": "b", "moment": "2024-03-13 open", "cash_minor": b_after, "receivable_minor": 0,

@@ -10,7 +10,7 @@ from typing import Any
 
 QTY, REF = 100, 5_000  # no distribution: ref_units = ref* = ref_price
 OBSERVED = Fraction("-0.4")
-POLICY, LO, HI = Fraction("-0.3"), Fraction(-1), Fraction(0)
+POLICY, LO, HI = Fraction("-0.3"), Fraction("-0.8"), Fraction("-0.1")
 
 
 def row(kind: str, policy: str, r: Fraction) -> dict[str, Any]:

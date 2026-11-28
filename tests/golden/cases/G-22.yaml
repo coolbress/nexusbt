@@ -10,7 +10,7 @@ description: >-
   the policy. A row whose exit value was observed gives `ret_observed` under every policy. A
   row whose exit value was estimated gives `ret_policy` under `observed_then_policy` (the
   default), 0 under `observed_only` (the last price), `ret_lo` under `lo` and `ret_hi` under
-  `hi`. M1b reads the observed rows; the others are first read in M3a.
+  `hi`.
 spec: "8.2 G-22; 5.6.13 terminal entitlement, bases (b) and (c), the policy table"
 
 # 8.2 names the four readings; the holding, the price and the returns are this case's choice.
@@ -20,7 +20,9 @@ input:
   ref_price: 50.00
   rows:
     observed: {exit_value_status: observed, ret_observed: -0.4}
-    estimated: {exit_value_status: estimated, ret_observed: null, ret_policy: -0.3, ret_lo: -1, ret_hi: 0}
+    estimated: {exit_value_status: estimated, ret_observed: null, ret_policy: -0.3, ret_lo: -0.8, ret_hi: -0.1}
+    # -0.8 and -0.1, not -1 and 0: those are what the engine assumes for a null range, and 0 is
+    # also `observed_only`'s value, so they would not show which column was read.
 
 # One row per delistings row and policy.
 #
@@ -28,7 +30,8 @@ input:
 #   100 x 50.00 = 5,000.00
 #   observed, any policy: 5,000.00 x (1 - 0.4) = 3,000.00
 #   estimated: observed_then_policy 5,000.00 x (1 - 0.3) = 3,500.00; observed_only
-#   5,000.00 x (1 + 0) = 5,000.00; lo 5,000.00 x (1 - 1) = 0.00; hi 5,000.00 x (1 + 0) = 5,000.00
+#   5,000.00 x (1 + 0) = 5,000.00; lo 5,000.00 x (1 - 0.8) = 1,000.00; hi 5,000.00 x (1 - 0.1)
+#   = 4,500.00
 expected:
   - {row: observed, policy: observed_then_policy, r: -0.4, terminal_minor: 300000}
   - {row: observed, policy: observed_only, r: -0.4, terminal_minor: 300000}
@@ -36,5 +39,5 @@ expected:
   - {row: observed, policy: hi, r: -0.4, terminal_minor: 300000}
   - {row: estimated, policy: observed_then_policy, r: -0.3, terminal_minor: 350000}
   - {row: estimated, policy: observed_only, r: 0.0, terminal_minor: 500000}
-  - {row: estimated, policy: lo, r: -1.0, terminal_minor: 0}
-  - {row: estimated, policy: hi, r: 0.0, terminal_minor: 500000}
+  - {row: estimated, policy: lo, r: -0.8, terminal_minor: 100000}
+  - {row: estimated, policy: hi, r: -0.1, terminal_minor: 450000}
