@@ -1,0 +1,38 @@
+# Golden case G-130 (spec 8.2): a dividend amount of zero, or none. Expected values are
+# literals; `check/G-130.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-130
+description: >-
+  100 shares are held at the previous close of a cash dividend's ex-date. (a) `cash_per_share`
+  is 0.0: an entitlement and a receivable of 0.00 are booked, and it is not an error. (b)
+  `cash_per_share` and `ts_terms_available` are both null: the amount is not known yet, so the
+  holder has an entitlement of unknown amount for 100 shares, left out of `decision_value`, and
+  no error; when a later version gives 0.50 and its `ts_terms_available`, it is a receivable of
+  50.00 from the start of the first session after that time. (c) `cash_per_share` is null
+  although `ts_terms_available` says the terms are known: the data contradicts itself, E13
+  before the run, naming the event id. Amounts in cents.
+spec: "8.2 G-130; 5.6.11 entitlement (`D = 0.0`) and amount, 5.3.3a (4), 5.6.9 `decision_value`, error table E13"
+
+input:
+  entitled_qty: 100
+  a: {cash_per_share: 0.0, ts_terms_available: "before the ex-date"}
+  b:
+    first_version: {cash_per_share: null, ts_terms_available: null}
+    later_version: {cash_per_share: 0.50, ts_terms_available: "after the ex-date"}
+  c: {cash_per_share: null, ts_terms_available: "before the ex-date"}
+
+# One row per part and moment. `amount_minor` null = not known; `in_decision_value` says
+# whether `decision_value` holds an amount for it.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (a) 100 x 0.0 = 0.00: a receivable of 0 cents, booked
+#   (b) at the ex-date: 100 shares entitled, amount unknown, nothing in decision_value;
+#       after the later version's time: 100 x 0.50 = 50.00 = 5,000 cents, a receivable
+#   (c) E13 before the run
+expected:
+  - {part: a, moment: ex_date, entitled_qty: 100, amount_minor: 0, booked: receivable, in_decision_value: true, error: null}
+  - {part: b, moment: ex_date, entitled_qty: 100, amount_minor: null, booked: entitlement_of_unknown_amount, in_decision_value: false, error: null}
+  - {part: b, moment: first_session_after_terms, entitled_qty: 100, amount_minor: 5000, booked: receivable, in_decision_value: true, error: null}
+  - {part: c, moment: before_the_run, entitled_qty: null, amount_minor: null, booked: null, in_decision_value: null, error: E13}
