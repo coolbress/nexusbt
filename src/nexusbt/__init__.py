@@ -15,6 +15,10 @@ __version__ = _metadata.version("nexusbt")
 from nexusbt.api import PipelineResult as PipelineResult
 from nexusbt.api import Screen as Screen
 
+# Strategy (3.1, 3.7), T3.2a (#909): the value object, and `param` with its type `Param`
+# among the names below.
+from nexusbt.api import Strategy as Strategy
+
 # Functions (3.1): `config`, T0.5a (#53). `api` loads the subpackage `nexusbt.config` (2.4) first,
 # so the 3.1 function holds the name; `import nexusbt.config` still finds the module.
 from nexusbt.api import config as config
@@ -24,6 +28,7 @@ from nexusbt.api import describe as describe
 
 # `open` [V31-PUB-03], T1.1a (#232): one package path, or a parent folder with `LATEST`.
 from nexusbt.api import open as open  # noqa: A004 - the 3.1 name; `builtins.open` is untouched
+from nexusbt.api import param as param
 
 # `rerun`, T1.15 (#250): a saved run again in a new process, its outputs compared.
 from nexusbt.api import rerun as rerun
@@ -64,6 +69,7 @@ from nexusbt.contracts import LotRoundingWarning as LotRoundingWarning
 from nexusbt.contracts import MLDeterminismWarning as MLDeterminismWarning
 from nexusbt.contracts import NexusBTError as NexusBTError
 from nexusbt.contracts import OrderSanityWarning as OrderSanityWarning
+from nexusbt.contracts import Param as Param
 from nexusbt.contracts import PayDateEstimatedWarning as PayDateEstimatedWarning
 from nexusbt.contracts import PretrainedLeakError as PretrainedLeakError
 from nexusbt.contracts import PretrainedOverlapWarning as PretrainedOverlapWarning

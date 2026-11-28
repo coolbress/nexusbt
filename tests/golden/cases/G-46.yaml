@@ -1,0 +1,46 @@
+# Golden case G-46 (spec 8.2): a split and a cash dividend on the same day. Expected values are
+# literals; `check/G-46.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-46
+description: >-
+  100 shares are held at the previous close. A 2-for-1 split and a cash dividend of 1.00 a
+  share (`cash_per_share`) have one ex-date. The dividend's amount is per share held before any
+  share-changing event of that date, so the entitlement is 100 x 1.00 = 100.00 although the
+  holding is 200 shares from that session's start; 100.00 of cash is paid on the pay date, not
+  200.00. Zero costs, withholding 0, amounts in cents.
+spec: "8.2 G-46; 5.6.11 entitlement and amount, 5.6.10 holding, 5.6.3 (1)(a) to (c) and (6)"
+
+# 8.2 gives the holding, the two events and the amounts; the currency, the dates and the prices
+# are this case's choice. Both events' terms were announced before the ex-date, so the resolver
+# knows them at that session's start (5.3.3a); the implementing ticket writes their TDS rows.
+input:
+  currency: USD
+  holding_at_close_of: "2024-03-01"
+  holding: {qty: 100}
+  cash_minor: 0
+  terms_known_by_ex_date: true      # so the dividend is a receivable at once (5.6.11 Amount)
+  withholding: 0
+  events:
+    - {kind: split, ex_date: "2024-03-04", ratio_num: 2, ratio_den: 1}
+    - {kind: cash_dividend, ex_date: "2024-03-04", pay_date: "2024-03-11", cash_per_share: 1.00}
+  closes:                           # raw; the ex-date close is (50.00 - 1.00) / 2
+    - {session: "2024-03-01", close: 50.00}
+    - {session: "2024-03-04", close: 24.50}
+    - {session: "2024-03-11", close: 24.50}
+
+# One row per session, as that session ends. `receivable_minor` is the dividend not yet paid.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   2024-03-01: 100 x 50.00 = NAV 5,000.00
+#   2024-03-04: split: (100 x 2) div 1 = 200 shares; dividend: q is the holding of the evening
+#               before, 100, so 100 x 1.00 = 100.00 (with the 200 shares it would be 200.00);
+#               200 x 24.50 = 4,900.00; + receivable 100.00 = NAV 5,000.00
+#   2024-03-11: the receivable is paid at the session's start: cash 100.00, receivable 0;
+#               4,900.00 + 100.00 = NAV 5,000.00
+expected:
+  - {session: "2024-03-01", qty: 100, receivable_minor: 0, cash_minor: 0, nav_minor: 500000}
+  - {session: "2024-03-04", qty: 200, receivable_minor: 10000, cash_minor: 0, nav_minor: 500000}
+  - {session: "2024-03-11", qty: 200, receivable_minor: 0, cash_minor: 10000, nav_minor: 500000}
+  - {metric: dividend_on_split_holding_wrong, value_minor: 20000}
