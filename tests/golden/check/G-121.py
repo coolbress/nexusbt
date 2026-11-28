@@ -43,8 +43,10 @@ ROWS: tuple[dict[str, Any], ...] = (
     {"part": "b", "moment": "2024-03-13 open", "cash_minor": b_after, "receivable_minor": 0,
      "buy_fill_qty": B_QTY},
     nav("c", "day 3", 3 * C_CLOSE),
+    nav("c", "day 4", c_held),  # the first stale mark: no bar from day 4
     nav("c", "day 5", c_held),
     nav("c", "day 6", c_after),
+    {"part": "c", "moment": "end of run", "run_completed": True},  # 8.2's statement
 )  # fmt: skip
 
 if __name__ == "__main__":

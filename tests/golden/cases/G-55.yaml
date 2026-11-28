@@ -35,8 +35,12 @@ input:
 # One row per part and variant. `outcome` is what else the run records; null where none; E30
 # stands for one E30 with the event `inclusion_assumed(conservative)`. (c)'s row is (b)'s: the
 # amounts once everything is known; 8.2's "order bytes of the decisions in between" and which
-# series holds the 0.30 before the flag is known are not rows here. (g) is the label on (b)'s
-# data. In the "h error" row the amounts are null: not asserted (8.2 says E13 and no more).
+# series holds the 0.30 before the flag is known are not rows here. (g) is the 1-share label:
+# the row `g` is on (b)'s data, 8.2's example, and `g on a`, `g on c`, `g on e`, `g on f` on
+# the others' (one share entered at 15.13 on the last trading day; on (f)'s data the label is
+# still of one share held long). There is no `g on d`: one share's terminal there is
+# 15.13 x 0.001983 = 0.0300028, which is 0.03 only if the label rounds it as the ledger does,
+# and 5.8 does not say that it does. In the "h error" row the amounts are null: not asserted (8.2 says E13 and no more).
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
 #   distribution = 10 x 15.10 = 151.00, booked at its ex-date in every part
@@ -48,7 +52,9 @@ input:
 #   (e) 20 shares; ref_units = 15.13 / 2 = 7.565; distribution 20 x 7.55 = 151.00;
 #       ref* = 7.565 x (1 - 7.55/7.565) = 0.015; terminal = 20 x 0.015 = 0.30
 #   (f) q = -10: distribution -151.00; terminal = -10 x 15.13 + 151.00 = -0.30
-#   (g) one share: 15.10 + 0.03 = 15.13; R = 15.13/15.13 - 1 = 0
+#   (g) one share: 15.10 + 0.03 = 15.13; R = 15.13/15.13 - 1 = 0. On (a): 15.10 + ref* 0.03;
+#       on (c) and (f): as (b); on (e): the share is 2 after the split, 2 x 7.55 = 15.10 and
+#       2 x 0.015 = 0.03
 #   (h) long: the reading with less value, (a)'s: 151.00 + 0.30, one E30
 #       short: the reading with more to repay, (b)'s exclusive: -151.00 + (-10 x 15.13) =
 #       -302.30, one E30; with unknown_inclusion = "error": E13
@@ -60,6 +66,10 @@ expected:
   - {part: e, distribution_minor: 15100, terminal_minor: 30, total_minor: 15130, outcome: null}
   - {part: f, distribution_minor: -15100, terminal_minor: -30, total_minor: -15130, outcome: null}
   - {part: g, distribution_minor: 1510, terminal_minor: 3, total_minor: 1513, outcome: "R = 0"}
+  - {part: "g on a", distribution_minor: 1510, terminal_minor: 3, total_minor: 1513, outcome: "R = 0"}
+  - {part: "g on c", distribution_minor: 1510, terminal_minor: 3, total_minor: 1513, outcome: "R = 0"}
+  - {part: "g on e", distribution_minor: 1510, terminal_minor: 3, total_minor: 1513, outcome: "R = 0"}
+  - {part: "g on f", distribution_minor: 1510, terminal_minor: 3, total_minor: 1513, outcome: "R = 0"}
   - {part: "h long", distribution_minor: 15100, terminal_minor: 30, total_minor: 15130, outcome: E30}
   - {part: "h short", distribution_minor: -15100, terminal_minor: -15130, total_minor: -30230, outcome: E30}
   - {part: "h error", distribution_minor: null, terminal_minor: null, total_minor: null, outcome: E13}

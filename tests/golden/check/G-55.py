@@ -46,6 +46,11 @@ ROWS = (
     row("e", 20 * Fraction(755), split_terminal),
     row("f", -booked, short),
     row("g", DIST, REF - DIST, "R = 0"),
+    # (g) on the other parts' data, one share entered at 15.13 (5.8, 5.6.13's shared function).
+    row("g on a", DIST, 1 * ref_star(REF, DIST), "R = 0"),
+    row("g on c", DIST, 1 * REF * (1 + 0) - DIST, "R = 0"),
+    row("g on e", 2 * Fraction(755), 2 * ref_star(split_units, Fraction(755)), "R = 0"),
+    row("g on f", DIST, 1 * REF * (1 + 0) - DIST, "R = 0"),  # the label is one share, long
     row("h long", booked, inclusive, "E30"),
     row("h short", -booked, h_short, "E30"),
     {"part": "h error", "distribution_minor": None, "terminal_minor": None,

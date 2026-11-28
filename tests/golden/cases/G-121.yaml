@@ -46,17 +46,21 @@ input:
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
 #   (a) Thursday's close_mark: 100 x 50.00 = 5,000.00; Friday's session_start: terminal =
-#       100 x 50.00 x (1 + 0) = 5,000.00, a receivable at once (the amount was published before
-#       it); holding 0; no fill; NAV 5,000.00 at both close_marks
+#       100 x 50.00 x (1 + 0) = 5,000.00, its amount published before; whether it stands that
+#       day as an entitlement, a receivable or cash is not asserted (above); holding 0; no fill;
+#       NAV 5,000.00 at both close_marks under each
 #   (b) session_start of 03-13: cash 0 + 5,000.00, receivable 0; its open: 80 x 50.00 = 4,000.00 <=
 #       5,000.00, so all 80 fill; cash 1,000.00
-#   (c) days 4 and 5: C at its last close, 100.00 -> NAV 300.00; day 6 (x): C's terminal
-#       1 x 100.00 x (1 - 0.5) = 50.00 -> NAV 100.00 + 100.00 + 50.00 = 250.00
+#   (c) days 4 and 5: C at its last close, 100.00 (day 4 is the first stale mark, 5.6.13) ->
+#       NAV 300.00; day 6 (x): C's terminal 1 x 100.00 x (1 - 0.5) = 50.00 -> NAV 100.00 +
+#       100.00 + 50.00 = 250.00; the last row is 8.2's statement that the run completes
 expected:
   - {part: a, moment: "2024-03-07 close_mark", qty: 100, holding_value_minor: 500000, receivable_minor: 0, fills: 0, nav_minor: 500000}
   - {part: a, moment: "2024-03-08 close_mark", qty: 0, holding_value_minor: 0, receivable_minor: null, fills: 0, nav_minor: 500000}
   - {part: b, moment: "2024-03-13 session_start", cash_minor: 500000, receivable_minor: 0, buy_fill_qty: null}
   - {part: b, moment: "2024-03-13 open", cash_minor: 100000, receivable_minor: 0, buy_fill_qty: 80}
   - {part: c, moment: "day 3 close_mark", nav_minor: 30000, nav_is_nan: false}
+  - {part: c, moment: "day 4 close_mark", nav_minor: 30000, nav_is_nan: false}
   - {part: c, moment: "day 5 close_mark", nav_minor: 30000, nav_is_nan: false}
   - {part: c, moment: "day 6 close_mark", nav_minor: 25000, nav_is_nan: false}
+  - {part: c, moment: "end of run", run_completed: true}
