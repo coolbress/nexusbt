@@ -1,0 +1,54 @@
+# Golden case G-134 (spec 8.2): ruin in a long-only run. Expected values are literals;
+# `check/G-134.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec deviation").
+id: G-134
+description: >-
+  A long-only KR sleeve of 1,000.00 holds 100 shares of A bought at 10.00 and no cash. (a) A is
+  delisted with a terminal value of 0: the sleeve's `decision_value` is 0 with nothing still
+  owed to it, so it is `ruined`; the report says so in a line, and the metrics that assume
+  positive wealth read "n/a (ruin)", the CAGR among them, not -100%. (b) The same, but A's
+  terminal amount is published three sessions later: until then a terminal entitlement of
+  unknown amount is pending, which is something still owed, so the sleeve is not ruined; when
+  the amount turns out to be 0, it is ruined from that session. (c) In (a) the ruin session's
+  own return is -100%; with no mandatory obligation every later NAV is 0.00, and a later daily
+  return, which would divide by 0, is null with the reason `ruined` and enters no statistic.
+  Zero costs.
+spec: "8.2 G-134; 5.6.7 ruin check (a long-only sleeve), 5.6.9 `decision_value`, 5.7 Daily return and CAGR"
+
+# The numbers are 8.2's, amounts in currency units as 8.2 writes them. The sessions are named,
+# not dated: x is the session in which A leaves the holding, x+1, x+2, x+3 the next three.
+input:
+  sleeve: KR
+  holding: {instrument: A, qty: 100, bought_at: 10.00}
+  cash: 0.00
+  a: {terminal_value_per_share: 0.00, known_at: x}
+  b: {terminal_value_per_share: 0.00, known_at: x+3}
+
+# One row per part and value.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (a) decision_value at x = cash 0 + 100 x 0.00 = 0, no receivable or entitlement pending
+#       -> ruined at x; the six metrics n/a (ruin)
+#   (b) at x, x+1, x+2 the terminal entitlement's amount is unknown: left out of
+#       decision_value (0) but pending -> not ruined; at x+3 the amount is 0, nothing is
+#       pending -> ruined from x+3
+#   (c) the NAV before x is 100 x 10.00 = 1,000.00; r at x = 0 / 1,000.00 - 1 = -1.0;
+#       at x+1 the NAV is 0.00 and r would be 0/0 -> null, reason ruined
+expected:
+  - {part: a, metric: decision_value, value: 0.0}
+  - {part: a, metric: ruined_at, value: x}
+  - {part: a, metric: report_line, value: "ruined {sleeve} on {date}"}
+  - {part: a, metric: cagr, value: "n/a (ruin)"}
+  - {part: a, metric: cagr_wrong, value: -1.0}
+  - {part: a, metric: sharpe, value: "n/a (ruin)"}
+  - {part: a, metric: sortino, value: "n/a (ruin)"}
+  - {part: a, metric: max_drawdown, value: "n/a (ruin)"}
+  - {part: a, metric: psr, value: "n/a (ruin)"}
+  - {part: a, metric: dsr, value: "n/a (ruin)"}
+  - {part: b, metric: ruined_while_amount_unknown, value: false}
+  - {part: b, metric: ruined_at, value: x+3}
+  - {part: c, metric: return_at_ruin_session, value: -1.0}
+  - {part: c, metric: nav_after, value: 0.0}
+  - {part: c, metric: return_after, value: null}
+  - {part: c, metric: return_after_reason, value: ruined}

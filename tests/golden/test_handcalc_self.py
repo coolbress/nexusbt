@@ -166,6 +166,10 @@ FIRST_BACKTEST = (
     "G-19",  # a cash dividend: a receivable from the ex-date, cash on the pay date
     "G-20",  # a dividend amount published late: out of nav_decision, in nav_economic
     "G-130",  # a dividend amount of 0.0 is booked; no amount with known terms is E13
+    "G-48",  # a valuation gain without trades: the bridge is price_pnl alone and closes
+    "G-54",  # the stale valuation price: a split or an ex-date in a halt moves no value
+    "G-132",  # a read that fails after the run began: E14, aborted, nothing sealed
+    "G-134",  # a long-only sleeve at 0 with nothing owed is ruined: n/a (ruin), not -100%
 )
 
 
