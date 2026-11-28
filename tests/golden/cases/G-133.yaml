@@ -1,0 +1,40 @@
+# Golden case G-133 (spec 8.2): a lot size that is not given. Expected values are literals;
+# `check/G-133.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec deviation").
+id: G-133
+description: >-
+  One KR instrument, a target worth 57,000 won at a price of 1,000 won, so 57 shares before
+  the lot. (a) `instruments.lot_size` is null: the lot is the KR pack's `[orders] lot_size`, 1,
+  and the run says so in its `assumptions`. (b) A lot of 10: whole lots only, 50 shares. (c)
+  Null, and a test's own pack without `[orders] lot_size`: there is no lot to take, so E13
+  before the run, naming the instrument. (d) A lot of 0: E13.
+spec: "8.2 G-133; 5.6.1 integer share arithmetic (floor_lot and where the lot comes from), 5.6.7 target share count"
+
+input:
+  instrument_id: "KR:T00001"
+  target_value_minor: 57000         # w x V, in won
+  price: 1000
+  parts:
+    a: {lot_size: null, pack_lot_size: 1}
+    b: {lot_size: 10, pack_lot_size: 1}
+    c: {lot_size: null, pack_lot_size: null}    # a test's own pack
+    d: {lot_size: 0, pack_lot_size: 1}
+
+# One row per part. `shares` is null where E13 is raised. `assumptions` is the lot sentence of
+# 5.6.1 alone, null when the run has none (the run's other assumption sentences are not this
+# case's). `error` gives the code only: 8.2 and 5.6.1 say (c)'s E13 names the instrument, and
+# the error table's text for it counts them ("lot_size unknown for {n} instruments in {m}"),
+# so what the message carries is not asserted.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   floor_lot(x) = lot x floor(x / lot), x = 57,000 / 1,000 = 57
+#   (a) lot 1 from the pack: 1 x floor(57/1) = 57
+#   (b) lot 10: 10 x floor(5.7) = 50
+#   (c) no lot on the instrument and none in the pack -> E13 before the run
+#   (d) a lot of 0 -> E13
+expected:
+  - {part: a, lot: 1, shares: 57, error: null, assumptions: "lot 1 from the KR pack (1 instruments)"}
+  - {part: b, lot: 10, shares: 50, error: null, assumptions: null}
+  - {part: c, lot: null, shares: null, error: E13, assumptions: null}
+  - {part: d, lot: 0, shares: null, error: E13, assumptions: null}

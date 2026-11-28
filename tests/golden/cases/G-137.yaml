@@ -1,0 +1,29 @@
+# Golden case G-137 (spec 8.2): a small value that is not zero never prints as 0.0%. Expected
+# values are literals; `check/G-137.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-137
+description: >-
+  Four total returns and how each prints as a percentage (3.9). A ratio keeps one decimal
+  (9.4%). A value that is not 0 but is under 0.05% in size would print as 0.0%, so it is
+  printed with two significant digits instead (0.0040%, -0.030% with the minus sign U+2212, as
+  3.9 writes it). An exact 0 prints 0.0%. The stored value is the unrounded number in each
+  case: only the print changes.
+spec: "8.2 G-137; 3.9 Small values, 3.9 format rules (ratios, 1 decimal)"
+
+input:
+  total_returns: [0.094, 0.00004, -0.0003, 0]
+
+# One row per value: `stored` is the value as the result keeps it, `printed` its text.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   0.094    -> 9.4%: not under 0.05%, one decimal
+#   0.00004  -> 0.004%: under 0.05% and not 0; two significant digits: 0.0040%
+#   -0.0003  -> -0.03%: size 0.03% is under 0.05%; two significant digits: -0.030%
+#   0        -> exactly 0: 0.0%
+expected:
+  - {stored: 0.094, printed: "9.4%"}
+  - {stored: 0.00004, printed: "0.0040%"}
+  - {stored: -0.0003, printed: "−0.030%"}
+  - {stored: 0.0, printed: "0.0%"}

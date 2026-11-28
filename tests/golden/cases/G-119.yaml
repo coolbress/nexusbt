@@ -1,0 +1,100 @@
+# Golden case G-119 (spec 8.2): the metrics of the thin backtest. Expected values are literals;
+# `check/G-119.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec deviation").
+id: G-119
+description: >-
+  Six small series, zero costs, daily valuation, rf 0 unless stated. (a) The CAGR is compound
+  over calendar days, not the total return divided by the years; volatility is annualised by
+  252 whatever the market's sessions in a year. (b) A series that never moves: the Sharpe is
+  "n/a (zero variance)", not 0 and not an error. (c) The same flat NAV with a cash rate: the
+  rate is the Sharpe's rf_t only (M1b books no interest), a weekend makes rf_t three days, so
+  the excess returns vary and the Sharpe is a negative number. (d) Maximum drawdown over six
+  returns. (e) Turnover of one rebalance, cash included, from the weights as prices moved them.
+  (f) Where the series starts: at the first decision, not at the first day of data.
+spec: "8.2 G-119; 5.7 rows Daily return, CAGR, Volatility, Sharpe, Maximum drawdown, Turnover (one rebalance)"
+
+# What 8.2 gives is each part's numbers; the dates, and the weights of (e)'s third rebalance,
+# are this case's choice and are marked so.
+input:
+  a:
+    nav: [{session: "2019-12-30", nav: 100}, {session: "2021-12-30", nav: 121}]   # this case's dates, 731 days apart
+    volatility: {sessions: 247, daily_return_std: 0.01}
+  b: {returns: [0.0, 0.0, 0.0, 0.0, 0.0]}
+  c:
+    nav_minor: 1000000              # KRW, the same at every valuation: every return is 0.0
+    cash_rate_bps: 365
+    day_count: 365
+    # This case's dates: six valuations, five returns, the gap before Monday 2024-01-15 is 3 days.
+    sessions: ["2024-01-10", "2024-01-11", "2024-01-12", "2024-01-15", "2024-01-16", "2024-01-17"]
+  d: {nav_0: 100, returns: [-0.10, -0.10, 0.05, 0.05, 0.10, 0.02]}
+  e:
+    - {before: {cash: 1}, after: {A: 0.25, B: 0.25, C: 0.25, D: 0.25}}
+    - {before: {A: 0.5, B: 0.5}, after: {C: 1}}
+    # This case's weights: the target stays 0.5 and 0.5 after A rose 10% and B did not move.
+    - {held_at_last_rebalance: {A: 0.5, B: 0.5}, price_change: {A: 0.10, B: 0}, after: {A: 0.5, B: 0.5}}
+  f:
+    # Day n = the n-th XKRX session from 2020-01-02 (the `tiny` period): day 10 is 2020-01-15.
+    data_from: "2020-01-02"
+    first_decision: "2020-01-15"
+    first_fill_open: "2020-01-16"
+    # Variant: the first decision's scores are all NaN "for 3 sessions" (8.2), so nothing is
+    # ordered and three returns of 0.0 stay in the series. Which sessions those are is not
+    # given by 8.2 and is not asserted here.
+
+# One row per value, numbers rounded to 6 places. A row whose metric ends in `_wrong` is the
+# number a wrong rule gives; no result equals it.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (a) 2019-12-30 -> 2021-12-30 = 366 + 365 = 731 days; ln 1.21 = 0.190620; x 365.25/731 =
+#       0.095245; e^0.095245 = 1.099928 -> CAGR 0.099928 (9.99%); linear, to 3 places:
+#       0.21 / (731/365.25) = 0.105, and 0.21 / 2 = 0.105 (10.5% either way)
+#       0.01 x sqrt(252) = 0.158745 (15.87%); with sqrt(247) it would be 0.157162
+#   (b) five returns of 0: mean 0, standard deviation 0 <= eps -> Sharpe n/a; volatility 0;
+#       no NAV under its peak -> MDD 0; total return 0; five daily returns span well under 365
+#       days -> CAGR n/a, and the label counts the 5 returns
+#   (c) rf_t = 365/10,000 x days/365 = 0.0001 x days; r_t = 0 -> excess -0.0001, -0.0001,
+#       -0.0003, -0.0001, -0.0001; mean -0.0007/5 = -0.00014
+#       deviations (x 0.0001) 0.4, 0.4, -1.6, 0.4, 0.4; squares sum 3.2; / 4 = 0.8;
+#       std = 0.0001 x sqrt(0.8) = 0.0000894427, above eps = 0.5/1,000,000 x sqrt(5/4) = 5.59e-7
+#       Sharpe = -0.00014 / 0.0000894427 x sqrt(252) = -1.565248 x 15.874508 = -24.847535
+#       with equal gaps every excess is the same: std 0 -> n/a (zero variance). 8.2 says
+#       "without a weekend among the 5 gaps"; a Monday-to-Friday calendar holds at most four
+#       1-day gaps in a row, so the row gives the verdict for equal gaps and no label or T
+#       this is the thin backtest's (c): once T4.19 books cash interest, the NAV is not flat
+#   (d) NAV 100, 90, 81, 85.05, 89.3025, 98.23275, 100.197405; peak 100 until the last;
+#       lowest 81/100 - 1 = -0.19
+#   (e) (1/2 sum |w after - w before| + 1/2 |cash after - cash before|) / max(gross, 1):
+#       1) 1/2 x (4 x 0.25) + 1/2 x |0 - 1| = 1.0
+#       2) 1/2 x (0.5 + 0.5 + 1.0) + 0 = 1.0
+#       3) before: A 0.55/1.05 = 0.523810, B 0.5/1.05 = 0.476190; 1/2 x (0.023810 + 0.023810)
+#          = 0.023810, above 0 though the target did not change
+#   (f) NAV_0 = K at the 2020-01-15 decision; the first return is dated 2020-01-16; D of the
+#       CAGR counts from 2020-01-15; no return is dated 2020-01-03 .. 2020-01-15
+#       variant: three returns of 0.0 stay in the series
+expected:
+  - {part: a, metric: calendar_days, value: 731}
+  - {part: a, metric: cagr, value: 0.099928}
+  - {part: a, metric: cagr_linear_wrong, value: 0.105}
+  - {part: a, metric: volatility, value: 0.158745}
+  - {part: a, metric: annualisation, value: 252}
+  - {part: a, metric: volatility_by_sessions_wrong, value: 0.157162}
+  - {part: b, metric: sharpe, value: "n/a (zero variance)"}
+  - {part: b, metric: volatility, value: 0.0}
+  - {part: b, metric: volatility_label, value: "under one year: 5 sessions"}
+  - {part: b, metric: max_drawdown, value: 0.0}
+  - {part: b, metric: total_return, value: 0.0}
+  - {part: b, metric: cagr, value: "n/a (under one year)"}
+  - {part: c, metric: excess_returns, value: [-0.0001, -0.0001, -0.0003, -0.0001, -0.0001]}
+  - {part: c, metric: excess_mean, value: -0.00014}
+  - {part: c, metric: sharpe, value: -24.847535}
+  - {part: c, metric: sharpe_label, value: "under one year: 5 sessions"}
+  - {part: c, metric: sharpe_without_a_weekend, value: "n/a (zero variance)"}
+  - {part: d, metric: max_drawdown, value: -0.19}
+  - {part: e, metric: turnover_cash_into_four, value: 1.0}
+  - {part: e, metric: turnover_two_into_one, value: 1.0}
+  - {part: e, metric: turnover_drift_only, value: 0.02381}
+  - {part: f, metric: nav_0_session, value: "2020-01-15"}
+  - {part: f, metric: first_return_session, value: "2020-01-16"}
+  - {part: f, metric: cagr_days_counted_from, value: "2020-01-15"}
+  - {part: f, metric: variant_returns_kept, value: [0.0, 0.0, 0.0]}

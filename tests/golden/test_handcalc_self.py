@@ -150,6 +150,16 @@ FIRST_BACKTEST = (
     "G-61",  # drawdown boundaries: NAV_0 in the peak, equality recovers, calendar days
     "G-123",  # under one year the CAGR is n/a and the period return is given
     "G-131",  # one return, or one valuation date: n/a, nothing divides by zero
+    "G-124",  # under one year: the label on volatility and Sharpe; the zero-variance bound
+    "G-127",  # under one year turnover is the period's sum, not stretched to a year
+    "G-137",  # a small value that is not 0 never prints as 0.0%
+    "G-119",  # the thin backtest's metrics: compound CAGR, 252, zero variance, MDD, turnover
+    "G-135",  # delisted in the period is always printed, zero included
+    "G-120",  # the thin backtest's cash: sells fund buys, a shortfall scales, one rounding
+    "G-133",  # a null lot takes the pack's; no lot anywhere, or a lot of 0, is E13
+    "G-17",  # a 1:10 reverse split: whole shares, the fraction in cash, the NAV unmoved
+    "G-122",  # the thin backtest's reverse splits, and an order a split rebases to nothing
+    "G-138",  # a pending order's four quantities rebased at a split (INV-18)
 )
 
 
