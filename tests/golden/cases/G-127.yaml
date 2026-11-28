@@ -12,6 +12,8 @@ description: >-
 spec: "8.2 G-127; 5.7 row Turnover / year, 3.9 headline rule 8 and the details' `turnover / year` line"
 
 input:
+  # The two dates are this case's choice (8.2 gives 181 calendar days). The 120 sessions are
+  # 8.2's number, not a count of a market calendar between these dates; no row reads it.
   first_valuation: "2024-01-02"
   last_valuation: "2024-07-01"
   sessions: 120
