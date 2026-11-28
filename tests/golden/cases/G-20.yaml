@@ -1,0 +1,65 @@
+# Golden case G-20 (spec 8.2): a dividend whose amount is not public at the ex-date. Expected
+# values are literals; `check/G-20.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-20
+description: >-
+  One KR sleeve holds 100 shares of KR:T00001 and no cash. A cash dividend goes ex on
+  2020-01-06, and its amount, 500 won a share, is published only on 2020-01-10 after the close
+  (the Korean order: the ex-date first, the amount later). From the ex-date the holder has an
+  entitlement of unknown amount. It is left out of `decision_value` (`nav_decision`), which no
+  rule may size on, and is in the report series `nav_economic` at the amount that turned out.
+  From the first session after the publication it is a receivable of known amount in both, and
+  it is paid on 2020-01-15. Variant: the 100 shares are sold at the 2020-01-07 open, after the
+  ex-date and before the amount is public: the entitlement stays. Zero costs, withholding 0.
+spec: "8.2 G-20; 5.6.11 entitlement and amount, 5.6.9 `decision_value`, `nav_decision` and `nav_economic`, 5.3.3a (4), INV-01"
+
+# 8.2 gives the situation; the holding, the amount, the dates and the prices are this case's.
+input:
+  holding_at_close_of: "2020-01-03"
+  holding: {instrument_id: "KR:T00001", qty: 100}
+  cash_minor: 0                     # KRW, minor unit 1 won
+  event:
+    kind: cash_dividend
+    ex_date: "2020-01-06"
+    pay_date: "2020-01-15"
+    cash_per_share: 500
+    # This case's: the dividend's existence is announced before the ex-date, so the resolver
+    # knows the event at the 2020-01-06 session start with its amount pending (5.3.3a (2), (4));
+    # without it the event would be one learned late, 5.3.3a (10).
+    ts_announced: "2019-12-20T07:00:00Z"
+    ts_terms_available: "2020-01-10T08:00:00Z"   # after the XKRX close of 2020-01-10 (06:30Z)
+  closes:                           # raw, won; 9,500 from the ex-date on
+    - {session: "2020-01-03", close: 10000}
+    - {session: "2020-01-06", close: 9500}
+    - {session: "2020-01-10", close: 9500}
+    - {session: "2020-01-13", close: 9500}
+    - {session: "2020-01-15", close: 9500}
+  variant: {sell_qty: 100, at_open_of: "2020-01-07", open: 9500}
+
+# One row per series and session, as that session ends. `receivable_minor` is the receivable of
+# known amount; the entitlement of unknown amount has no number until 2020-01-13.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   base    01-03: 100 x 10,000 = 1,000,000 in both
+#           01-06, 01-10: 100 x 9,500 = 950,000 = nav_decision (the entitlement left out);
+#                  nav_economic = 950,000 + the amount that turned out, 100 x 500 = 50,000
+#                  = 1,000,000
+#           01-13: the first session after the publication: receivable 50,000;
+#                  nav_decision = 950,000 + 50,000 = 1,000,000 = nav_economic
+#           01-15: the pay date: cash 50,000, receivable 0; both 1,000,000
+#   variant 01-07 open: sold 100 x 9,500 = cash 950,000, holding 0
+#           01-10: nav_decision = 950,000; nav_economic = 950,000 + 50,000 = 1,000,000
+#           01-13: receivable 50,000 for the 100 shares held at the 01-03 close, though the
+#                  holding is 0; both 1,000,000
+#           01-15: cash 950,000 + 50,000 = 1,000,000
+expected:
+  - {series: base, session: "2020-01-03", qty: 100, receivable_minor: 0, cash_minor: 0, nav_decision_minor: 1000000, nav_economic_minor: 1000000}
+  - {series: base, session: "2020-01-06", qty: 100, receivable_minor: 0, cash_minor: 0, nav_decision_minor: 950000, nav_economic_minor: 1000000}
+  - {series: base, session: "2020-01-10", qty: 100, receivable_minor: 0, cash_minor: 0, nav_decision_minor: 950000, nav_economic_minor: 1000000}
+  - {series: base, session: "2020-01-13", qty: 100, receivable_minor: 50000, cash_minor: 0, nav_decision_minor: 1000000, nav_economic_minor: 1000000}
+  - {series: base, session: "2020-01-15", qty: 100, receivable_minor: 0, cash_minor: 50000, nav_decision_minor: 1000000, nav_economic_minor: 1000000}
+  - {series: variant, session: "2020-01-10", qty: 0, receivable_minor: 0, cash_minor: 950000, nav_decision_minor: 950000, nav_economic_minor: 1000000}
+  - {series: variant, session: "2020-01-13", qty: 0, receivable_minor: 50000, cash_minor: 950000, nav_decision_minor: 1000000, nav_economic_minor: 1000000}
+  - {series: variant, session: "2020-01-15", qty: 0, receivable_minor: 0, cash_minor: 1000000, nav_decision_minor: 1000000, nav_economic_minor: 1000000}
