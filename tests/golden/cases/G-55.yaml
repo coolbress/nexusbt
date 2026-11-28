@@ -1,0 +1,58 @@
+# Golden case G-55 (spec 8.2): one distribution right before a delisting, and the three bases of
+# the terminal value. Expected values are literals; `check/G-55.py` reaches them by arithmetic
+# only, and `tests/golden/test_handcalc_self.py` compares the two. An implementation pull
+# request does not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens
+# the golden ticket ("spec deviation").
+id: G-55
+description: >-
+  10 shares (USD, zero costs). The last trading day's close is 15.13, the `ref_price`; then a
+  liquidating distribution of 15.10 a share goes ex before the terminal session. The
+  distribution is booked once, at its ex-date, and the terminal value takes it into account in
+  the way its basis says, so every reading that has the same facts gives 151.30 in all, never
+  the 302.30 of counting the distribution twice. (a) the policy `observed_only`; (b) observed
+  and inclusive; (c) the inclusion flag learned late; (d) observed and exclusive; (e) a split
+  before the distribution; (f) a short; (g) the 1-share label; (h) inclusion unknown.
+spec: "8.2 G-55; 5.6.13 the bases (a) to (d), `ref_units` and `ref*`, distributions just before delisting only once; 5.6.11; 5.8 `fwd_return`"
+
+# The numbers are 8.2's. Amounts in cents.
+input:
+  qty: 10
+  ref_price: 15.13                  # the close of the last trading day
+  distribution_per_share: 15.10     # ex-date after the last trading day, before x
+  parts:
+    a: {policy: observed_only}
+    b: {ret_observed: 0, includes_distributions: true}
+    c: {ret_observed: 0, includes_distributions: true, flag_known: "at ts_value_available, after the end"}
+    d: {ret_observed: -0.998017, includes_distributions: false}
+    e: {as: a, split_before_distribution: {ratio_num: 2, ratio_den: 1}, distribution_per_share: 7.55}
+    f: {as: b, qty: -10}
+    g: {label: fwd_return, shares: 1, entry: 15.13}
+    h: {ret_observed: 0, includes_distributions: null}
+
+# One row per part and variant. `outcome` is what else the run records; null where none.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   distribution = 10 x 15.10 = 151.00, booked at its ex-date in every part
+#   (a) ref* = 15.13 x (1 - 15.10/15.13) = 0.03; terminal = 10 x 0.03 x (1 + 0) = 0.30
+#   (b) terminal = 10 x 15.13 x (1 + 0) - 151.00 = 0.30
+#   (c) as (b): the 151.00 already booked stays, and the terminal 0.30 fixes the total
+#   (d) terminal = 10 x 15.13 x (1 - 0.998017) = 151.30 x 0.001983 = 0.300028 -> 0.30; the
+#       distribution factor is not multiplied in
+#   (e) 20 shares; ref_units = 15.13 / 2 = 7.565; distribution 20 x 7.55 = 151.00;
+#       ref* = 7.565 x (1 - 7.55/7.565) = 0.015; terminal = 20 x 0.015 = 0.30
+#   (f) q = -10: distribution -151.00; terminal = -10 x 15.13 + 151.00 = -0.30
+#   (g) one share: 15.10 + 0.03 = 15.13; R = 15.13/15.13 - 1 = 0
+#   (h) long: the reading with less value, (a)'s: 151.00 + 0.30, one E30
+#       short: the reading with more to repay, (b)'s exclusive: -151.00 + (-10 x 15.13) =
+#       -302.30, one E30; with unknown_inclusion = "error": E13
+expected:
+  - {part: a, distribution_minor: 15100, terminal_minor: 30, total_minor: 15130, outcome: null}
+  - {part: b, distribution_minor: 15100, terminal_minor: 30, total_minor: 15130, outcome: null}
+  - {part: c, distribution_minor: 15100, terminal_minor: 30, total_minor: 15130, outcome: null}
+  - {part: d, distribution_minor: 15100, terminal_minor: 30, total_minor: 15130, outcome: null}
+  - {part: e, distribution_minor: 15100, terminal_minor: 30, total_minor: 15130, outcome: null}
+  - {part: f, distribution_minor: -15100, terminal_minor: -30, total_minor: -15130, outcome: null}
+  - {part: g, distribution_minor: 1510, terminal_minor: 3, total_minor: 1513, outcome: "R = 0"}
+  - {part: "h long", distribution_minor: 15100, terminal_minor: 30, total_minor: 15130, outcome: E30}
+  - {part: "h short", distribution_minor: -15100, terminal_minor: -15130, total_minor: -30230, outcome: E30}
+  - {part: "h error", distribution_minor: null, terminal_minor: null, total_minor: null, outcome: E13}
