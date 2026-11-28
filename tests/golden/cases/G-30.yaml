@@ -40,8 +40,9 @@ input:
 #   pay date is after the last session
 #   2020-01-07 decision: decision_value = 0 + 100 x 9,500 + 50,000 = 1,000,000;
 #   T = floor(0.5 x 1,000,000 / 9,500) = floor(52.63...) = 52; order = 52 - 100 = -48: sell 48
-#   2020-01-08 open: halted -> blocked, 0 filled, carried over (GTC, age 1 of 20)
-#   2020-01-08 close_mark: the stale price 9,500: 100 x 9,500 + 50,000 = 1,000,000; the end
+#   2020-01-08 open: halted -> blocked, 0 filled, carried over (GTC)
+#   2020-01-08 close_mark: the stale price 9,500: 100 x 9,500 + 50,000 = 1,000,000; a GTC
+#   order is not expired there (5.6.3 (6): day orders, and GTC at `max_age_sessions`); the end
 #   no forced liquidation: the holding stays 100
 expected:
   - {metric: final_qty, value: 100}
