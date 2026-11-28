@@ -26,7 +26,7 @@ C_REQUESTED, C_NUM, C_DEN = 9, 1, 100
 c_requested = C_REQUESTED * C_NUM // C_DEN
 c_remaining = C_REQUESTED * C_NUM // C_DEN  # nothing filled yet; lot 1
 # 5.6.10: remaining' = 0 after the rebase dropped quantity ends CANCELLED, not FILLED.
-assert c_remaining == 0 and c_requested < C_REQUESTED
+assert c_remaining == 0 < C_REQUESTED - c_requested
 c_status = "CANCELLED"
 
 
