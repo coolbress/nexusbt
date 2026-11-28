@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
 
-from nexusbt.contracts import ID_COLUMN, TargetFrame, TargetState, TiebreakPolicy
+from nexusbt.contracts import ID_COLUMN, Param, TargetFrame, TargetState, TiebreakPolicy
 
 if TYPE_CHECKING:
     from nexusbt.contracts import DecisionGrid, FactorFrame
@@ -26,7 +26,7 @@ class PortfolioRule:
     `tiebreak` None is the hash key, the value `[portfolio] tiebreak` has by default:
     `build_targets` reads no config, so the caller that has one passes the project's key."""
 
-    n: int
+    n: int | Param[int]  # a param not set by the run counts at its default
     tiebreak: TiebreakPolicy | None = None
 
 
@@ -55,8 +55,9 @@ def build_targets(
     the canonical final ones; sizing slots, caps, `risk` and `prior` come with T3.1."""
     if risk is not None or prior is not None:
         raise NotImplementedError("build_targets takes no risk rule and no prior state yet")
-    if rule.n < 0:
-        raise ValueError(f"a selection takes at least zero cells, not {rule.n}")
+    n = rule.n.default if isinstance(rule.n, Param) else rule.n
+    if n < 0:
+        raise ValueError(f"a selection takes at least zero cells, not {n}")
     policy = TiebreakPolicy(rule.tiebreak or TiebreakPolicy.HASH)
     rows: list[dict[str, Any]] = []
     tied: dict[str, int] = {}
@@ -68,7 +69,7 @@ def build_targets(
         found = [c for c in cells if c.get("universe", True) is True
                  and c["score"] is not None and math.isfinite(c["score"])]  # fmt: skip
         found.sort(key=lambda c: (-c["score"], tie_key(c[ID_COLUMN], policy)))
-        taken = found[: rule.n]
+        taken = found[:n]
         decision_id = f"{sleeve}:{day:%Y%m%d}:{grid.clock}"
         straddles = len(found) > len(taken) > 0 and found[len(taken)]["score"] == taken[-1]["score"]
         tied[decision_id] = sum(c["score"] == taken[-1]["score"] for c in found) if straddles else 0
