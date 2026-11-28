@@ -66,7 +66,6 @@ ROWS = (
     row("b", "spend_minor", b_spend),
     row("b", "cash_after_minor", B_CASH - b_spend),
     row("c", "entries", 1),
-    row("c", "amount_unrounded", float(c_unrounded)),
     row("c", "amount_minor", c_amount),
     row("c", "per_share_rounding_wrong", c_per_share),
     row("d", "nav_before_minor", d_before),

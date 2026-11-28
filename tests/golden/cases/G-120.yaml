@@ -40,6 +40,8 @@ input:
     currency: USD
     amount_minor: 100000
     ex_date: "2016-02-16"           # this case's
+    terms_known_by_ex_date: true    # so it is a receivable from the ex-date (5.6.11 Amount)
+    withholding: 0
     pay_date: "2016-02-20"          # a Saturday
 
 # One row per value.
@@ -52,6 +54,8 @@ input:
 #       q = floor(100 x 20/21) = floor(95.23...) = 95 each; spend 10 x 95 x 1,050 = 997,500 <=
 #       1,000,000, so no share is taken off; cancelled 5 each, 50 in all; cash 2,500
 #   (c) 3 x 0.4 = 1.2 -> half_up -> 1 won; rounding per share first: 3 x round(0.4) = 3 x 0 = 0
+#       no row for `*_unrounded`: 8.2 writes 1.2, and 5.6.1 keeps the value as a float64, where
+#       3 x 0.4 is 1.2000000000000002; which of the two a test compares is the owner's to say
 #   (d) t-1: 10,000.00 + 100 x 50.00 + 5,000.00 = 20,000.00; t: cash 15,000.00, receivable 0,
 #       holding 5,000.00 -> 20,000.00: the same to the cent
 #   (e) 2016-02-20 is a Saturday, 02-21 a Sunday; the first session on or after it is Monday
@@ -70,7 +74,6 @@ expected:
   - {part: b, metric: spend_minor, value: 997500}
   - {part: b, metric: cash_after_minor, value: 2500}
   - {part: c, metric: entries, value: 1}
-  - {part: c, metric: amount_unrounded, value: 1.2}
   - {part: c, metric: amount_minor, value: 1}
   - {part: c, metric: per_share_rounding_wrong, value: 0}
   - {part: d, metric: nav_before_minor, value: 2000000}

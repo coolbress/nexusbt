@@ -21,7 +21,11 @@ input:
     c: {lot_size: null, pack_lot_size: null}    # a test's own pack
     d: {lot_size: 0, pack_lot_size: 1}
 
-# One row per part. `shares` is null where the run does not start.
+# One row per part. `shares` is null where E13 is raised. `assumptions` is the lot sentence of
+# 5.6.1 alone, null when the run has none (the run's other assumption sentences are not this
+# case's). `error` gives the code only: 8.2 and 5.6.1 say (c)'s E13 names the instrument, and
+# the error table's text for it counts them ("lot_size unknown for {n} instruments in {m}"),
+# so what the message carries is not asserted.
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
 #   floor_lot(x) = lot x floor(x / lot), x = 57,000 / 1,000 = 57
