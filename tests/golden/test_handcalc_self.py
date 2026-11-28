@@ -150,6 +150,9 @@ FIRST_BACKTEST = (
     "G-61",  # drawdown boundaries: NAV_0 in the peak, equality recovers, calendar days
     "G-123",  # under one year the CAGR is n/a and the period return is given
     "G-131",  # one return, or one valuation date: n/a, nothing divides by zero
+    "G-124",  # under one year: the label on volatility and Sharpe; the zero-variance bound
+    "G-127",  # under one year turnover is the period's sum, not stretched to a year
+    "G-137",  # a small value that is not 0 never prints as 0.0%
 )
 
 
