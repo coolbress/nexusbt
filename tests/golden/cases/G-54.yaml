@@ -1,0 +1,35 @@
+# Golden case G-54 (spec 8.2): the stale valuation price. Expected values are literals;
+# `check/G-54.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec deviation").
+id: G-54
+description: >-
+  A held instrument is halted in session t, so it has no close there, and an event takes effect
+  in the same session. The holding is valued at the last valid raw close times the price
+  factors of the events since then, so the event moves no value. (i) A 2:1 split: 20 shares at
+  50, not 20 at 100. (ii) An ex-dividend date: the price falls by the dividend and the
+  receivable holds it, not counted twice. (iv) The decision of that day sizes on the same
+  price: a target the holding already meets orders nothing. Zero costs. Part (iii) is a number
+  8.2 leaves unused.
+spec: "8.2 G-54; 5.6.3 (6) stale valuation price, 5.6.10 holding, 5.6.11 receivable, 5.6.7 target share count, 5.6.9 `decision_value`"
+
+# The numbers are 8.2's. The events' terms were announced before t, so the resolver knows them
+# at t's session start (5.3.3a); (ii)'s price factor is the dividend's, (100 - 10) / 100.
+input:
+  i: {qty: 10, close_t_minus_1: 100, event: {kind: split, ratio_num: 2, ratio_den: 1, price_factor: 0.5}, halted_at_t: true}
+  ii: {qty: 10, close_t_minus_1: 100, event: {kind: cash_dividend, cash_per_share: 10, price_factor: 0.9}, halted_at_t: true}
+  iv: {the_day_of: i, cash: 1000, target_weight: 0.5}
+
+# One row per part. `bridge_sum` is null in (ii): not asserted, since 8.2 names the bridge in
+# (i) only (by INV-06 it is 0 there too: -100 of price, +100 of distribution).
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (i)  holding 10 x 2 = 20; stale price 100 x 0.5 = 50; 20 x 50 = 1,000 (10 x 100 = 1,000 the
+#        day before); the bridge of that day: 1,000 - 1,000 = 0
+#   (ii) stale price 100 x 0.9 = 90; 10 x 90 = 900; receivable 10 x 10 = 100; 900 + 100 = 1,000
+#   (iv) decision_value = 1,000 + 20 x 50 = 2,000; T = floor(0.5 x 2,000 / 50) = 20; the
+#        holding is 20, so the order quantity is 20 - 20 = 0: no order
+expected:
+  - {part: i, qty: 20, mark: 50, mark_status: stale_adjusted, holding_value: 1000, receivable: 0, total: 1000, bridge_sum: 0}
+  - {part: ii, qty: 10, mark: 90, mark_status: stale_adjusted, holding_value: 900, receivable: 100, total: 1000, bridge_sum: null}
+  - {part: iv, decision_value: 2000, target_qty: 20, order_qty: 0, orders: 0}
