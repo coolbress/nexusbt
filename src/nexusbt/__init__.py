@@ -42,6 +42,9 @@ from nexusbt.api import screen as screen
 # `top(n)` at equal weights (3.7), T3.1a (#908).
 from nexusbt.api import top as top
 
+# `universe("KR")`, the instruments listed each session (3.6), T2.4a (#906).
+from nexusbt.api import universe as universe
+
 # Errors (3.1): `NexusBTError` and the 6.6 classes E1~E39, T0.4 (#49); E40~E49, T0.4b (#52);
 # E50 with its rule (#873).
 from nexusbt.contracts import AccountingDataError as AccountingDataError

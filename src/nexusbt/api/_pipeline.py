@@ -86,6 +86,7 @@ def run(
     terms = [*pipeline.columns.values(), *([pipeline.screen] if pipeline.screen else [])]
     nodes = _nodes(terms)
     _refuse_across_markets(nodes)
+    _known_markets(nodes, opened)
     fields = _price_fields(nodes)
     opened._check_fields(fields)  # E18 at graph build, before any value is computed (#705)
     every = sorted(opened.markets, key=str.encode)
@@ -133,6 +134,22 @@ def _refuse_across_markets(nodes: Sequence[Term]) -> None:
             "run_pipeline does not support across_markets=True yet: gathering the markets' "
             "rows at a decision comes with T4.3 (spec 5.3.1 step 6)"
         )
+
+
+def _known_markets(nodes: Sequence[Term], snapshot: Snapshot) -> None:
+    """3.6: a market a universe names that the snapshot does not have is E16, with the
+    markets present."""
+    present = sorted(snapshot.markets, key=str.encode)
+    for named in (dict(t.params)["markets"] for t in nodes if t.op == "universe"):
+        if unknown := [m for m in named if m != "all" and m not in present]:
+            said = ", ".join(repr(m) for m in unknown)
+            raise ConfigError(
+                what=f"universe: unknown market {said}; snapshot markets: {', '.join(present)}",
+                where="the markets of a universe: nx.universe's spec, or [defaults] universe",
+                why="a universe is the instruments listed in the snapshot's markets (3.6)",
+                fix=f"use one of: {', '.join(present)}; several joined by +, or 'all'",
+                more="spec 3.6", layer=f"config — universe of {'+'.join(named)!r}",
+            )  # fmt: skip
 
 
 def _price_fields(nodes: Sequence[Term]) -> list[str]:

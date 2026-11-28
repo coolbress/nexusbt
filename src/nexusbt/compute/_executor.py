@@ -412,6 +412,12 @@ class _Chunk:
     def filter(self, term: Term, t: int) -> F64:
         """A Filter's cells at row t, held as 1.0, 0.0 and NaN for unknown (`_cells`)."""
         inputs = term.inputs
+        if term.op == "universe":  # 3.6: `listed_on <= session <= last_session`, in its markets
+            named = bool({"all", self.block.market} & {*dict(term.params)["markets"]})
+            inside = np.full(len(self.block.instrument_ids), float(named))
+            if (last := self.block.last_session) is not None:  # NaT, still listed: no end
+                inside[last < self.block.dates[t - self.low]] = 0.0  # the day it is delisted on
+            return inside
         if isinstance(inputs[0], Classifier):
             return self.codes_test(term, t)
         if term.op in _COMPARE and isinstance(inputs[0], Factor):
