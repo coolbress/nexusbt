@@ -23,6 +23,8 @@ b_unknown = ruined(CASH + 0.0, pending=True)  # (b): x .. x+2, the amount left o
 assert ruined(value, pending=False)  # (b): at x+3, the amount is 0
 ruin_return = value / nav_before - 1  # (c): defined, from a positive NAV
 later_return = None if value <= 0 else 0.0  # a NAV of 0 divides nothing
+# What 5.7's CAGR formula alone would give over the run's 400 days: the -100% not printed.
+cagr_formula: float = (value / nav_before) ** (365.25 / 400) - 1
 
 
 def row(part: str, metric: str, v: Any) -> dict[str, Any]:
@@ -32,9 +34,8 @@ def row(part: str, metric: str, v: Any) -> dict[str, Any]:
 ROWS = (
     row("a", "decision_value", value),
     row("a", "ruined_at", "x"),
-    row("a", "report_line", "ruined {sleeve} on {date}"),
     row("a", "cagr", NA),
-    row("a", "cagr_wrong", ruin_return),
+    row("a", "cagr_wrong", cagr_formula),
     row("a", "sharpe", NA),
     row("a", "sortino", NA),
     row("a", "max_drawdown", NA),

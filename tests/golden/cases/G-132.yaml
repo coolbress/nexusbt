@@ -22,5 +22,5 @@ expected:
   - {fact: error_names_file, value: true}
   - {fact: index_row_status, value: aborted}
   - {fact: sealed_written, value: false}
-  - {fact: scenario_replays_run, value: 0}
-  - {fact: later_steps_run, value: 0}
+  - {fact: scenario_replays_on_earlier_reads, value: 0}
+  - {fact: later_steps_on_earlier_reads, value: 0}

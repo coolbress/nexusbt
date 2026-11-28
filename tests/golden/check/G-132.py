@@ -18,9 +18,9 @@ ROWS = (
     row("error_names_file", True),
     row("index_row_status", "aborted"),
     row("sealed_written", False),
-    row("scenario_replays_run", 0),
-    row("later_steps_run", 0),
+    row("scenario_replays_on_earlier_reads", 0),
+    row("later_steps_on_earlier_reads", 0),
 )
 
 if __name__ == "__main__":
-    print(*map("{0[fact]:<21} {0[value]}".format, ROWS), sep="\n")
+    print(*map("{0[fact]:<34} {0[value]}".format, ROWS), sep="\n")

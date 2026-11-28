@@ -20,7 +20,8 @@ input:
   ii: {qty: 10, close_t_minus_1: 100, event: {kind: cash_dividend, cash_per_share: 10, price_factor: 0.9}, halted_at_t: true}
   iv: {the_day_of: i, cash: 1000, target_weight: 0.5}
 
-# One row per part.
+# One row per part. `bridge_sum` is null in (ii): not asserted, since 8.2 names the bridge in
+# (i) only (by INV-06 it is 0 there too: -100 of price, +100 of distribution).
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
 #   (i)  holding 10 x 2 = 20; stale price 100 x 0.5 = 50; 20 x 50 = 1,000 (10 x 100 = 1,000 the
