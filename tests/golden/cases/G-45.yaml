@@ -1,0 +1,62 @@
+# Golden case G-45 (spec 8.2): a split ratio amended before it takes effect. Expected values
+# are literals; `check/G-45.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-45
+description: >-
+  One KR sleeve holds 100 shares of KR:T00001 and 3,000,000 won of cash; zero costs. A split is
+  announced at 2-for-1 and, before it takes effect, amended to 3-for-1 by a second version of
+  the same chain (`revision_of`). The decision of 2020-01-03 makes a market buy of 30 for the
+  next open. At the `session_start` of 2020-01-06, the effective session, the resolver's
+  version is the amended one: the holding becomes 300, not 200, and the pending order 90, not
+  60. The order then fills 90 at that `open`, and the NAV does not move.
+spec: "8.2 G-45; 5.3.3a (1), (2) and (5) the version at a reference time, 5.6.10 holding and remaining orders, 5.6.3 (1)(a) and (2), 5.6.7"
+
+# 8.2 gives the situation; the numbers and times are this case's choice. Both versions'
+# `ts_announced` and `ts_terms_available` are before the `session_start` of 2020-01-06, so both
+# are known there and the one with the later `ts_known` is used (5.3.3a (2)).
+corporate_actions:                      # TDS 5.11, the row form of T-07
+  - {event_id: "CA-G45-1", instrument_id: "KR:T00001", kind: split, ex_date: "2020-01-06", ts_effective: "2020-01-06T00:00:00Z", ts_announced: "2019-12-20T07:00:00Z", ts_terms_available: "2019-12-20T07:00:00Z", ratio_num: 2, ratio_den: 1, ratio_new_per_old: 2.0, price_factor: 0.5, share_factor: 2.0, affects: split_and_total, factor_method: ratio, status: effective}
+  - {event_id: "CA-G45-2", revision_of: "CA-G45-1", instrument_id: "KR:T00001", kind: split, ex_date: "2020-01-06", ts_effective: "2020-01-06T00:00:00Z", ts_announced: "2019-12-27T07:00:00Z", ts_terms_available: "2019-12-27T07:00:00Z", ratio_num: 3, ratio_den: 1, ratio_new_per_old: 3.0, price_factor: 0.3333333333333333, share_factor: 3.0, affects: split_and_total, factor_method: ratio, status: effective}
+
+bars:                                   # set by hand, raw, won
+  - {instrument_id: "KR:T00001", session_date: "2020-01-03", obs_status: traded, open: 30000, high: 30000, low: 30000, close: 30000, volume: 100000}
+  - {instrument_id: "KR:T00001", session_date: "2020-01-06", obs_status: traded, open: 10000, high: 10000, low: 10000, close: 10000, volume: 300000}
+
+settings:
+  costs: {profile: none}
+  lot_size: 1
+  execution: {at: open, order: market, tif: day}
+  max_participation: 1.0               # as in G-01: not a volume-cap case
+  max_bar_participation: 1.0
+  adv_min_obs: 1
+  cost_reserve_bps: 0
+  state_at_close_mark_of: "2020-01-03"   # given directly; minor unit 1 won
+  holding: {instrument_id: "KR:T00001", qty: 100}
+  cash_minor: 3000000
+
+input:
+  targets:
+    - {decision: "2020-01-03", instrument_id: "KR:T00001", weight: 0.65}
+
+# One row per session and phase. `order_*` are the buy order's quantities; null where the
+# order does not exist yet. `value_minor` = `decision_value` at a decision, `nav_economic` at
+# `close_mark`. The last two rows are what the first version alone would give; no result
+# equals them.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   2020-01-03 decision: V = 3,000,000 + 100 x 30,000 = 6,000,000;
+#                        T = floor(0.65 x 6,000,000 / 30,000) = 130; order = 130 - 100 = buy 30
+#   2020-01-06 session_start: the amended version, 3/1: holding (100 x 3) div 1 = 300;
+#                        order requested' = (30 x 3) div 1 = 90, remaining' = 90, cancelled' 0
+#   2020-01-06 open:     90 x 10,000 = 900,000 <= cash 3,000,000: fills 90; cash 2,100,000
+#   2020-01-06 close_mark: 390 x 10,000 = 3,900,000; + 2,100,000 = NAV 6,000,000
+#   with the first version, 2/1: holding 200 and the order 60
+expected:
+  - {session: "2020-01-03", phase: decision, qty: 100, order_requested_qty: 30, order_remaining_qty: 30, fill_qty: null, cash_minor: 3000000, value_minor: 6000000}
+  - {session: "2020-01-06", phase: session_start, qty: 300, order_requested_qty: 90, order_remaining_qty: 90, fill_qty: null, cash_minor: 3000000, value_minor: null}
+  - {session: "2020-01-06", phase: open, qty: 390, order_requested_qty: 90, order_remaining_qty: 0, fill_qty: 90, cash_minor: 2100000, value_minor: null}
+  - {session: "2020-01-06", phase: close_mark, qty: 390, order_requested_qty: 90, order_remaining_qty: 0, fill_qty: null, cash_minor: 2100000, value_minor: 6000000}
+  - {metric: qty_by_first_version_wrong, value: 200}
+  - {metric: order_by_first_version_wrong, value: 60}

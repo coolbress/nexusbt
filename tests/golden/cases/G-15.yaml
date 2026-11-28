@@ -1,0 +1,71 @@
+# Golden case G-15 (spec 8.2): a new decision replaces pending orders. Expected values are
+# literals; `check/G-15.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-15
+description: >-
+  One KR sleeve of 10,000,000 won in cash, decisions at every close, GTC market orders at the
+  next open, zero costs. The decision of 2020-01-02 targets 0.5 in KR:T00001: a buy of 500. On
+  2020-01-03 the name is halted, so the order is blocked and carried over. The decision of
+  2020-01-03 targets 0.3: the remaining rebalance order is `CANCELLED` with the reason
+  `replaced`, and a new order is made for the new target, sized on that decision's value and
+  the stale valuation price. On 2020-01-06 only the new order fills: 300 shares, not 500 and
+  not 800.
+spec: "8.2 G-15; 5.6.3 (2), (6) and (7), 5.6.2 status and reasons (`halted`, `replaced`), 5.6.5, 5.6.7 quantities fixed at the decision"
+
+# 8.2 gives the situation; the numbers are this case's choice. `tif: gtc` is needed: a day
+# order would be `EXPIRED` at the `close_mark` of 2020-01-03, before the decision, and nothing
+# would be left to replace. Bars set by hand (raw, won); the halted session has no prices.
+bars:
+  market: KR
+  calendar_id: XKRX
+  bars_1d:
+    - {instrument_id: "KR:T00001", session_date: "2020-01-02", obs_status: traded, open: 10000, high: 10000, low: 10000, close: 10000, volume: 100000}
+    - {instrument_id: "KR:T00001", session_date: "2020-01-03", obs_status: halted, open: null, high: null, low: null, close: null, volume: 0}
+    - {instrument_id: "KR:T00001", session_date: "2020-01-06", obs_status: traded, open: 10000, high: 10100, low: 10000, close: 10100, volume: 100000}
+
+settings:
+  capital_minor: 10000000            # KRW, minor unit 1 won
+  costs: {profile: none}
+  lot_size: 1
+  execution: {at: open, order: market, tif: gtc}
+  # As in G-01 and G-12: not a volume-cap case.
+  max_participation: 1.0
+  max_bar_participation: 1.0
+  adv_min_obs: 1
+  cost_reserve_bps: 0
+
+input:
+  targets:
+    - {decision: "2020-01-02", instrument_id: "KR:T00001", weight: 0.5}
+    - {decision: "2020-01-03", instrument_id: "KR:T00001", weight: 0.3}
+
+# One row per session, phase and order (`order` 1 is the first decision's, 2 the second's), and
+# sleeve rows (`order` null) with the cash and the value. `value_minor` = `decision_value` at a
+# decision, `nav_economic` at `close_mark`. The quantities of order 1 after `replaced` are not
+# asserted (null): 5.6.2 gives its status and reason. In its 2020-01-03 `open` row `reason` null
+# is a value: no reason-carrying event there. The order does not fill in the halted bar
+# (5.6.5), and 5.6.2 ("Why an order did not fill") gives each order and session one such event:
+# when the session holds the end status `CANCELLED`, "it is that event"; "Otherwise it is one
+# `blocked` event"; only expiry records both. So the one event of that session is the
+# decision row's `replaced`, and no `blocked(halted)` is recorded for it.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   2020-01-02 decision: V = 10,000,000; T = floor(0.5 x 10,000,000 / 10,000) = 500 -> order 1
+#   2020-01-03 open:     halted -> order 1 does not fill (5.6.5), 0 filled, carried over (GTC)
+#   2020-01-03 decision: V = 10,000,000 (all cash); P = the stale valuation price 10,000;
+#                        T = floor(0.3 x 10,000,000 / 10,000) = 300; holding 0 -> order 2 buys
+#                        300; order 1 CANCELLED (replaced)
+#   2020-01-06 open:     order 2 fills 300 x 10,000 = 3,000,000; cash 7,000,000
+#   2020-01-06 close:    300 x 10,100 = 3,030,000; + 7,000,000 = NAV 10,030,000
+expected:
+  - {session: "2020-01-02", phase: decision, order: 1, order_qty: 500, fill_qty: null, status: NEW, reason: null, cash_minor: null, qty: null, value_minor: null}
+  - {session: "2020-01-02", phase: decision, order: null, order_qty: null, fill_qty: null, status: null, reason: null, cash_minor: 10000000, qty: 0, value_minor: 10000000}
+  - {session: "2020-01-03", phase: open, order: 1, order_qty: null, fill_qty: 0, status: ACCEPTED, reason: null, cash_minor: null, qty: null, value_minor: null}
+  - {session: "2020-01-03", phase: decision, order: 1, order_qty: null, fill_qty: null, status: CANCELLED, reason: replaced, cash_minor: null, qty: null, value_minor: null}
+  - {session: "2020-01-03", phase: decision, order: 2, order_qty: 300, fill_qty: null, status: NEW, reason: null, cash_minor: null, qty: null, value_minor: null}
+  - {session: "2020-01-03", phase: decision, order: null, order_qty: null, fill_qty: null, status: null, reason: null, cash_minor: 10000000, qty: 0, value_minor: 10000000}
+  - {session: "2020-01-06", phase: open, order: 2, order_qty: null, fill_qty: 300, status: FILLED, reason: null, cash_minor: null, qty: null, value_minor: null}
+  - {session: "2020-01-06", phase: open, order: null, order_qty: null, fill_qty: null, status: null, reason: null, cash_minor: 7000000, qty: 300, value_minor: null}
+  - {session: "2020-01-06", phase: close_mark, order: null, order_qty: null, fill_qty: null, status: null, reason: null, cash_minor: 7000000, qty: 300, value_minor: 10030000}
