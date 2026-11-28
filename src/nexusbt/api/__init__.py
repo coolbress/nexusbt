@@ -25,11 +25,14 @@ from nexusbt import pipeline
 from nexusbt.api import _pipeline, _rerun
 from nexusbt.api._pipeline import PipelineResult as PipelineResult
 from nexusbt.api._screen import Screen as Screen
+from nexusbt.api._strategy import Strategy as Strategy
+from nexusbt.api._strategy import param as param
 from nexusbt.config import Config, load_config
 from nexusbt.contracts import (
     ID_COLUMN,
     ConfigError,
     DataProfileWarning,
+    Param,
     PinsPolicy,
     ReplayError,
     SchemaRegistry,
@@ -62,8 +65,6 @@ _Scenario = Literal["gross", "cost0x", "cost2x", "delist_lo", "delist_hi", "capa
 
 # Empty until their tickets; kept as a table.
 # fmt: off
-@dataclass(frozen=True, slots=True)
-class Strategy: ...
 @dataclass(frozen=True, slots=True)
 class CostModel: ...
 @dataclass(frozen=True, slots=True)
@@ -103,7 +104,7 @@ class Preregistration: ...
 
 
 def top(
-    n: int,
+    n: int | Param[int],
     *,
     per: Classifier | None = None,
     weight: Literal["equal", "value", "inverse_vol"] = "equal",

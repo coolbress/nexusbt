@@ -73,6 +73,22 @@ def test_show_targets_prints_one_decision_with_a_sum_of_at_most_one() -> None:
     assert lines[12] == "sum of weights 1.000000, n_tied_at_cutoff 0"
 
 
+def test_show_strategy_prints_its_decision_dates_monthly_and_daily() -> None:
+    """T3.2a's "Done means" (#909): a one-factor strategy prints its decision dates over one
+    year, the 12 month-end sessions of `monthly()` and every session of `daily()`."""
+    command = [sys.executable, str(ROOT / "examples" / "dev" / "show_strategy.py")]
+    done = subprocess.run(command, capture_output=True, text=True, check=True)  # noqa: S603
+    lines = done.stdout.splitlines()
+    assert lines[0] == "strategy show_strategy: params N = 10"
+    assert lines[3] == "monthly(): 12 decisions in 2019"
+    assert " ".join(lines[4:6]).split() == list(MONTH_ENDS_2019)
+    assert lines[7] == "daily(): 246 decisions in 2019"
+    days = [f"{line.split(':')[0].strip()}-{day}" for line in lines[8:20]
+            for day in line.split(": ")[1].split()]  # fmt: skip
+    assert (len(days), days[0], days[-1]) == (246, "2019-01-02", "2019-12-30")
+    assert set(MONTH_ENDS_2019) <= set(days)
+
+
 def test_m1_screen_prints_the_top_10_per_market_and_the_run(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

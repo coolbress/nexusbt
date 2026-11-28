@@ -612,7 +612,7 @@ nx.Strategy(*, universe: Filter, signal: Factor, rebalance: Schedule, portfolio:
 
 기간 안에서 세는 일정(`monthly`, `weekly`, `quarterly`, `annually`)은 그 선택이 어느 세션인지 달력이 확정할 때만 그 기간에서 판단한다: 끝에서 세는 선택(`day < 0`)은 그 기간 뒤에 달력의 세션이 있어야 하고, 처음부터 세는 선택(`day > 0`)은 그 기간 앞에 세션이 있어야 하며, 기간의 세션 수가 `|day|`보다 적어 그 기간의 첫 세션이나 마지막 세션으로 물러나는 선택은 둘 다 있어야 한다. 그렇지 않으면 그 기간에는 판단이 없다(`daily()`와 `every(n)`은 기간 안에서 세지 않으며, 이 규칙은 달력만 읽고 실행의 시작일과 종료일은 읽지 않는다) [결정 2026-11-15, #461, ADR-0043].
 
-**파라미터**: `nx.param(default: T, *, grid: Sequence[T] | None = None, name: str | None = None) -> Param[T]`. 정수·실수가 오는 자리(창 길이, `top(n)`, `max_weight`, 비율)에 쓸 수 있다. 이름이 없으면 전략을 만든 모듈의 전역 변수 이름으로 정한다(같은 Param을 두 이름이 가리키면 `ConfigError`). 값은 `params={"n": 20}`, CLI `--set n=20`, `nx.sweep`이 정한다. 해석된 값은 매니페스트 `params`에 남는다 [R-08].
+**파라미터**: `nx.param(default: T, *, grid: Sequence[T] | None = None, name: str | None = None) -> Param[T]`. 정수·실수가 오는 자리(창 길이, `top(n)`, `max_weight`, 비율)에 쓸 수 있다. 이름이 없으면 전략을 만든 모듈의 전역 변수 이름으로 정한다(같은 Param을 두 이름이 가리키면 `ConfigError`). 이름이 없고 그 모듈의 어떤 전역 변수도 가리키지 않는 Param은 전략을 만들 때 `ConfigError`다 [#909 Decisions]. 값은 `params={"n": 20}`, CLI `--set n=20`, `nx.sweep`이 정한다. 해석된 값은 매니페스트 `params`에 남는다 [R-08].
 
 **포트폴리오** [C6, 11.4.4]:
 

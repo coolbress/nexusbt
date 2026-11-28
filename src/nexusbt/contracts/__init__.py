@@ -345,6 +345,17 @@ class DecisionContext:
     anchor_decision_id: str | None  # where the target-state recursion starts; None: not used
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class Param[T]:
+    """3.7 `nx.param`: a value a run may set by name, standing where a number goes. Two params
+    are the same only when they are one object; a name not given is the global variable that
+    holds it in the module that builds the strategy."""
+
+    default: T
+    grid: tuple[T, ...] | None = None
+    name: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class DecisionInputs: ...
 
