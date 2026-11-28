@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 import pytest
@@ -27,6 +28,21 @@ class Cap:
 
     def apply(self, targets: Any, inputs: Any) -> Any:
         return targets
+
+
+@dataclass(frozen=True)
+class Part:
+    """Another rule, whose one field has the name the hash gives a part's class."""
+
+    part: Any
+
+
+class Side(Enum):
+    X = "x"
+
+
+class Other(Enum):
+    X = "x"
 
 
 def strategy(**slots: Any) -> nx.Strategy:
@@ -71,6 +87,8 @@ def test_strategy_hash_includes_risk() -> None:
               strategy(portfolio=nx.top(4)), strategy(universe=nx.Price.close.latest > 1),
               strategy(portfolio=nx.top(nx.param(3, name="n")))]  # fmt: skip
     assert len({s.graph_hash for s in [base, *others]}) == 6
+    kinds = [Cap(0.1), Part(0.1), Cap(Side.X), Cap(Other.X), Cap("x")]  # the class is read
+    assert len({strategy(risk=rule).graph_hash for rule in kinds}) == 5
     told = strategy(name="other", hypothesis="winners keep winning")
     assert told.graph_hash == base.graph_hash
     assert told != base

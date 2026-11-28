@@ -97,12 +97,13 @@ def _key(part: object, names: Mapping[int, str], found: list[Param[Any]]) -> Any
     if isinstance(part, Param):
         found.append(part)
         return {"param": names.get(id(part)), "default": _key(part.default, names, found)}
+    kind = f"{type(part).__module__}.{type(part).__qualname__}"
     if isinstance(part, Enum):
-        return part.value
+        return {"enum": kind, "value": part.value}
     if dataclasses.is_dataclass(part) and not isinstance(part, type):
         fields = {f.name: _key(getattr(part, f.name), names, found)
                   for f in dataclasses.fields(part)}  # fmt: skip
-        return {"part": f"{type(part).__module__}.{type(part).__qualname__}"} | fields
+        return {"part": kind, "fields": fields}
     if isinstance(part, list | tuple):
         return [_key(p, names, found) for p in part]
     if part is None or isinstance(part, bool | int | float | str):
