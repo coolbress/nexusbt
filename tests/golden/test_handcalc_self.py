@@ -163,6 +163,9 @@ FIRST_BACKTEST = (
     "G-18",  # a stock dividend: the new shares held and valued, sellable from the pay date
     "G-46",  # a split and a cash dividend on one ex-date: the dividend on the old holding
     "G-53",  # integer share arithmetic: exact ratios, no fraction inferred from a float
+    "G-19",  # a cash dividend: a receivable from the ex-date, cash on the pay date
+    "G-20",  # a dividend amount published late: out of nav_decision, in nav_economic
+    "G-130",  # a dividend amount of 0.0 is booked; no amount with known terms is E13
 )
 
 
