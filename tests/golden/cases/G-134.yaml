@@ -24,11 +24,14 @@ input:
   cash: 0.00
   # This case's own, where 8.2 does not say: in (a) the amount is known at the start of x (a
   # policy value, 5.6.13) and there is no pay date after x, so nothing is pending at x's close;
-  # in (b) the amount is published before the open of x+3 and there is no pay date after it, so
+  # in (b) the basis is `ret_observed` (8.2) and its publication time, `ts_value_available`, is
+  # after the close of x+2 and before the session start of x+3 (5.6.3: `session_start` is just
+  # before `ts_open`), so x+3 is "the first session after the publication time" (5.6.13); a
+  # publication between x+3's session start and its open would make that x+4. No pay date, so
   # the entitlement is a receivable of 0, paid, at the start of x+3; the run spans a year or
   # more, so no metric reads "under one year".
   a: {terminal_value_per_share: 0.00, known_at: "the start of x"}
-  b: {terminal_value_per_share: 0.00, known_at: "before the open of x+3"}
+  b: {basis: ret_observed, ret_observed: -1, terminal_value_per_share: 0.00, known_at: "before the session start of x+3"}
   calendar_days_of_the_run: 400
 
 # One row per part and value.
