@@ -14,6 +14,8 @@ description: >-
   that open's fills.
 spec: "8.2 G-122; 5.6.10 splits (holding, fractional-share cash, remaining orders), 5.6.1 integer share arithmetic, 5.6.2 end status"
 
+# Each split's terms were announced before the session it takes effect in, so the resolver
+# knows it at that session's start (5.3.3a).
 input:
   a:
     holding: {qty: 100, prev_close: 2.00}

@@ -15,13 +15,21 @@ description: >-
 spec: "8.2 G-138; 5.6.10 remaining orders (`order_rebased`), 5.6.2 quantity accounting, 1.3 INV-18"
 
 input:
+  # Each part: one order, `side: buy`, `type: market`, `at: open`, the instrument's lot 1, and a
+  # reverse split whose terms were announced before the decision, so the resolver knows it at
+  # the fill session's start (5.3.3a). For `open_fill_qty`: that session's bar is traded and
+  # has an open, the cash covers the rebased quantity, zero costs, and no volume cap binds.
   a: {requested_qty: 10, filled_qty: 0, cancelled_qty: 0, ratio: {num: 1, den: 3}}
   b: {requested_qty: 7, filled_qty: 0, cancelled_qty: 0, ratio: {num: 1, den: 3}}
   c: {requested_qty: 9, filled_qty: 0, cancelled_qty: 0, ratio: {num: 1, den: 100}}
 
 # One row per part: the four quantities after `order_rebased`, and what fills at that open
 # (zero costs, no cap, cash enough). `status` is given where 8.2 gives it, the end status of
-# (c); the status of (a) and (b) between the rebase and the fill is not asserted (null).
+# (c); the status of (a) and (b) between the rebase and the fill is not asserted (null), and
+# neither is the reason their `order_rebased` event carries (null): 5.6.2 names `split_fraction`
+# for the rounding difference of a rebase and asks for a reason only where an order did not
+# fill in full. (b)'s fill of 2 follows from 5.6.3 (2) under the input's conditions; 8.2 gives
+# (a)'s fill.
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
 #   x' = (x x num) div den for requested, filled and remaining; cancelled' = requested' -

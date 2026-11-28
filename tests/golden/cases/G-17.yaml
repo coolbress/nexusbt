@@ -21,11 +21,14 @@ bars:
     - {instrument_id: "KR:T00001", session_date: "2020-01-02", open: 1000, high: 1000, low: 1000, close: 1000, volume: 100000}
     - {instrument_id: "KR:T00001", session_date: "2020-01-03", open: 10000, high: 10000, low: 10000, close: 10000, volume: 10000}
 
-events:
-  - {instrument_id: "KR:T00001", kind: reverse_split, ts_effective: "2020-01-03", ratio_num: 1, ratio_den: 10}
+corporate_actions:                      # TDS 5.11, the row form of T-07; announced before, so the
+  # resolver knows the event at the 2020-01-03 session start (5.3.3a)
+  - {event_id: "CA-G17-1", instrument_id: "KR:T00001", kind: reverse_split, ex_date: "2020-01-03", ts_effective: "2020-01-03T00:00:00Z", ts_announced: "2019-12-20T07:00:00Z", ts_terms_available: "2019-12-20T07:00:00Z", ratio_num: 1, ratio_den: 10, ratio_new_per_old: 0.1, price_factor: 10.0, share_factor: 0.1, affects: split_and_total, factor_method: ratio, status: effective}
 
 settings:
   costs: {profile: none}
+  # The state is given directly, as G-120 (d)'s balances are: no fill of these bars makes it
+  # (the average cost of 900 is an earlier purchase's).
   state_at_close_of: "2020-01-02"    # minor unit 1 won
   holding: {instrument_id: "KR:T00001", qty: 105, avg_cost: 900}
   cash_minor: 50000
