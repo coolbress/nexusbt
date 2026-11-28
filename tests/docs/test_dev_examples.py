@@ -102,7 +102,7 @@ def test_show_universe_prints_its_size_beside_the_listed_count() -> None:
     assert all(row[1] == row[2] for row in rows)
     assert lines[lines.index("") - 1] == "246 sessions; universe = listed on every one: True"
     assert lines[lines.index("") + 1] == "ConfigError [E16]"
-    assert "  what   universe: unknown market JP; snapshot markets: KR, US" in lines
+    assert "  what   universe: unknown market 'JP'; snapshot markets: KR, US" in lines
 
 
 def test_m1_screen_prints_the_top_10_per_market_and_the_run(

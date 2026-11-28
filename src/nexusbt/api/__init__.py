@@ -141,12 +141,14 @@ def universe(
     A market the snapshot does not have is E16 where the universe is run. The microcap switch,
     `exclude` and a list of `instrument_id` come with T2.4, also when `[universe]` sets them."""
     values = config().values
-    small = values["universe"]["exclude_microcap"] if exclude_microcap is None else exclude_microcap
+    file = values["universe"]
     given = {"a list of instrument_id": spec is not None and not isinstance(spec, str),
-             "exclude_microcap": small, "survivorship_ok": survivorship_ok is not None,
-             "exclude": bool(exclude or values["universe"]["exclude"])}  # fmt: skip
+             "exclude_microcap": exclude_microcap, "survivorship_ok": survivorship_ok is not None,
+             "exclude": bool(exclude), "[universe] exclude": bool(file["exclude"]),
+             "[universe] exclude_microcap": exclude_microcap is None and file["exclude_microcap"],
+             }  # fmt: skip
     if refused := sorted(k for k, v in given.items() if v):
-        raise NotImplementedError(f"universe(spec) does not take {refused} yet")
+        raise NotImplementedError(f"a universe does not take {refused} yet")
     return pipeline.universe(str(values["defaults"]["universe"] if spec is None else spec))
 
 

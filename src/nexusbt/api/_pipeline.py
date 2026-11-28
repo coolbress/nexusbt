@@ -140,15 +140,15 @@ def _known_markets(nodes: Sequence[Term], snapshot: Snapshot) -> None:
     """3.6: a market a universe names that the snapshot does not have is E16, with the
     markets present."""
     present = sorted(snapshot.markets, key=str.encode)
-    named = [m for t in nodes if t.op == "universe" for m in dict(t.params)["markets"]]
-    for name in named:
-        if name != "all" and name not in present:
+    for named in (dict(t.params)["markets"] for t in nodes if t.op == "universe"):
+        if unknown := [m for m in named if m != "all" and m not in present]:
+            said = ", ".join(repr(m) for m in unknown)
             raise ConfigError(
-                what=f"universe: unknown market {name}; snapshot markets: {', '.join(present)}",
-                where="argument spec of nx.universe",
+                what=f"universe: unknown market {said}; snapshot markets: {', '.join(present)}",
+                where="the markets of a universe: nx.universe's spec, or [defaults] universe",
                 why="a universe is the instruments listed in the snapshot's markets (3.6)",
                 fix=f"use one of: {', '.join(present)}; several joined by +, or 'all'",
-                more="spec 3.6", layer=f"config — argument spec={'+'.join(named)!r}",
+                more="spec 3.6", layer=f"config — universe of {'+'.join(named)!r}",
             )  # fmt: skip
 
 

@@ -65,19 +65,28 @@ def test_unknown_market_E16(  # noqa: N802
 ) -> None:
     """3.6: a market name the snapshot does not have is E16, with the markets it has; also
     one of several. What T2.4 brings is refused by name until then, `[universe]` included."""
-    for spec in ("JP", "KR+JP"):
+    wrong = {"JP": "'JP'", "KR+JP": "'JP'", "JP+CN+KR": "'CN', 'JP'", "KR+": "''"}
+    for spec, unknown in wrong.items():
+        graph = nx.universe("KR+US") & nx.universe(spec)  # the error is of the wrong one alone
         with pytest.raises(nx.ConfigError) as raised:
-            nx.run_pipeline(nx.Pipeline({"in": nx.universe(spec)}), start=LATE, end=LATE,
-                            snapshot=tiny)  # fmt: skip
+            nx.run_pipeline(nx.Pipeline({"in": graph}), start=LATE, end=LATE, snapshot=tiny)
         lines = str(raised.value).splitlines()
-        assert lines[0].startswith("ConfigError [E16]")
-        assert lines[2] == "  what   universe: unknown market JP; snapshot markets: KR, US"
+        names = "+".join(sorted(set(spec.split("+"))))
+        assert lines[:3] == [
+            "ConfigError [E16]", f"  layer  config — universe of {names!r}",
+            f"  what   universe: unknown market {unknown}; snapshot markets: KR, US",
+        ]  # fmt: skip
         assert lines[5] == "  fix    use one of: KR, US; several joined by +, or 'all'"
-    with pytest.raises(NotImplementedError, match="exclude_microcap"):
+    with pytest.raises(NotImplementedError, match=r"\['exclude_microcap'\]"):
         nx.universe("KR", exclude_microcap=True)
     with pytest.raises(NotImplementedError, match="a list of instrument_id"):
         nx.universe(["KR:T00001"])
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "nexusbt.toml").write_text('[universe]\nexclude = ["spac"]\n', encoding="utf-8")
-    with pytest.raises(NotImplementedError, match="'exclude'"):
+    (tmp_path / "nexusbt.toml").write_text(
+        '[universe]\nexclude = ["spac"]\nexclude_microcap = true\n', encoding="utf-8"
+    )
+    told = r"a universe does not take \['\[universe\] exclude', '\[universe\] exclude_microcap'\]"
+    with pytest.raises(NotImplementedError, match=told):
         nx.universe("KR")
+    with pytest.raises(NotImplementedError, match=told):  # the screen's default universe too
+        nx.screen(nx.Price.close.latest, top=1, save=False, snapshot=tiny)
