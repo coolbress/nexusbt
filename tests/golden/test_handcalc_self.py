@@ -160,6 +160,16 @@ FIRST_BACKTEST = (
     "G-17",  # a 1:10 reverse split: whole shares, the fraction in cash, the NAV unmoved
     "G-122",  # the thin backtest's reverse splits, and an order a split rebases to nothing
     "G-138",  # a pending order's four quantities rebased at a split (INV-18)
+    "G-18",  # a stock dividend: the new shares held and valued, sellable from the pay date
+    "G-46",  # a split and a cash dividend on one ex-date: the dividend on the old holding
+    "G-53",  # integer share arithmetic: exact ratios, no fraction inferred from a float
+    "G-19",  # a cash dividend: a receivable from the ex-date, cash on the pay date
+    "G-20",  # a dividend amount published late: out of nav_decision, in nav_economic
+    "G-130",  # a dividend amount of 0.0 is booked; no amount with known terms is E13
+    "G-48",  # a valuation gain without trades: the bridge is price_pnl alone and closes
+    "G-54",  # the stale valuation price: a split or an ex-date in a halt moves no value
+    "G-132",  # a read that fails after the run began: E14, aborted, nothing sealed
+    "G-134",  # a long-only sleeve at 0 with nothing owed is ruined: n/a (ruin), not -100%
 )
 
 

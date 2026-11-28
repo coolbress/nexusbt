@@ -1,0 +1,26 @@
+# Golden case G-132 (spec 8.2): data that stops being readable during a run. Expected values are
+# literals; `check/G-132.py` holds the same rows, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec deviation").
+id: G-132
+description: >-
+  A run has opened its snapshot and is under way. The `bars` file that holds 2024 is removed,
+  and the read of session 2024-03-04 fails. The run stops with E14 naming the dataset and the
+  file; its row in the index is `aborted`; no `SEALED` marker is written; and nothing that
+  comes after the session loop (a scenario replay, or any later step) runs on what was read
+  before.
+spec: "8.2 G-132; error table E14 (a read of the snapshot that fails after the run began), 5.9.1"
+
+input:
+  removed_after_open: {dataset: bars, holds_year: 2024}
+  failing_read: {session: "2024-03-04"}
+
+# One row per fact. There is no arithmetic in this case: the check restates the rows.
+expected:
+  - {fact: error, value: E14}
+  - {fact: error_names_dataset, value: bars}
+  - {fact: error_names_file, value: true}
+  - {fact: index_row_status, value: aborted}
+  - {fact: sealed_written, value: false}
+  - {fact: scenario_replays_on_earlier_reads, value: 0}
+  - {fact: later_steps_on_earlier_reads, value: 0}
