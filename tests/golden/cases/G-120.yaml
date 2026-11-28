@@ -1,0 +1,84 @@
+# Golden case G-120 (spec 8.2): the cash of the thin backtest. Expected values are literals;
+# `check/G-120.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec deviation").
+id: G-120
+description: >-
+  Five small situations, zero costs, one market, amounts in minor units. (a) With no cash, a
+  sell and a buy decided at the same close both fill at the next open: sells fill first and
+  their proceeds pay for the buy. (b) Ten equal targets sized at the decision close, every open
+  5% higher: every buy is scaled by the same k < 1, the spend stays within the cash, and the
+  rest is cancelled, not carried over. (c) A dividend is one entry, rounded once: 3 shares at
+  0.4 won are 1 won, not three roundings of 0.4. (d) A receivable turning into cash moves no
+  NAV. (e) A pay date on a Saturday pays at the start of the next session, and the receivable
+  is in the NAV from the ex-date until then.
+spec: "8.2 G-120; 5.6.3 (1) and (2), 5.6.7 buy cash allocation, 5.6.1 money (each entry rounded once), 5.6.11 cash dividends"
+
+# What 8.2 gives is each part's numbers; the currencies, the prices of (b), the balances of (d)
+# and the ex-date of (e) are this case's choice and are marked so.
+input:
+  a:
+    currency: USD                   # this case's; minor unit 1 cent
+    cash_minor: 0
+    orders:                         # both decided at the same close, market at the next open
+      - {side: sell, qty: 100, open: 50.00}
+      - {side: buy, qty: 90, open: 50.00}
+  b:
+    currency: KRW                   # this case's; minor unit 1 won, lot 1
+    cash_minor: 1000000
+    targets: 10                     # weight 0.10 each
+    decision_close: 1000            # this case's: every name closes at 1,000 won
+    open: 1050                      # 5% above the decision close
+  c: {currency: KRW, shares: 3, cash_per_share: 0.4, rounding: half_up, withholding: 0}
+  d:
+    currency: USD
+    # This case's balances at the close of t-1: 100 shares at 50.00, cash 10,000.00.
+    cash_minor: 1000000
+    holding: {qty: 100, close: 50.00}
+    receivable_minor: 500000
+  e:
+    currency: USD
+    amount_minor: 100000
+    ex_date: "2016-02-16"           # this case's
+    pay_date: "2016-02-20"          # a Saturday
+
+# One row per value.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (a) sell first: 0 + 100 x 50.00 = 5,000.00; the buy needs 90 x 50.00 = 4,500.00 <= 5,000.00,
+#       so k = 1 and all 90 fill; cash 500.00 = 50,000 cents
+#   (b) T = floor(0.10 x 1,000,000 / 1,000) = 100 shares each; need = 10 x 100 x 1,050 =
+#       1,050,000 > 1,000,000; k = 1,000,000/1,050,000 = 20/21 = 0.952380...;
+#       q = floor(100 x 20/21) = floor(95.23...) = 95 each; spend 10 x 95 x 1,050 = 997,500 <=
+#       1,000,000, so no share is taken off; cancelled 5 each, 50 in all; cash 2,500
+#   (c) 3 x 0.4 = 1.2 -> half_up -> 1 won; rounding per share first: 3 x round(0.4) = 3 x 0 = 0
+#   (d) t-1: 10,000.00 + 100 x 50.00 + 5,000.00 = 20,000.00; t: cash 15,000.00, receivable 0,
+#       holding 5,000.00 -> 20,000.00: the same to the cent
+#   (e) 2016-02-20 is a Saturday, 02-21 a Sunday; the first session on or after it is Monday
+#       2016-02-22: the receivable 1,000.00 is in the NAV from 02-16 to the close of 02-19, and
+#       is cash from the start of 02-22
+expected:
+  - {part: a, metric: cash_after_sell_minor, value: 500000}
+  - {part: a, metric: buy_fill_qty, value: 90}
+  - {part: a, metric: buy_cancelled_qty, value: 0}
+  - {part: a, metric: cash_after_minor, value: 50000}
+  - {part: b, metric: order_qty_each, value: 100}
+  - {part: b, metric: need_minor, value: 1050000}
+  - {part: b, metric: fill_qty_each, value: 95}
+  - {part: b, metric: cancelled_qty_each, value: 5}
+  - {part: b, metric: cancel_reason, value: insufficient_cash}
+  - {part: b, metric: spend_minor, value: 997500}
+  - {part: b, metric: cash_after_minor, value: 2500}
+  - {part: c, metric: entries, value: 1}
+  - {part: c, metric: amount_unrounded, value: 1.2}
+  - {part: c, metric: amount_minor, value: 1}
+  - {part: c, metric: per_share_rounding_wrong, value: 0}
+  - {part: d, metric: nav_before_minor, value: 2000000}
+  - {part: d, metric: cash_at_t_minor, value: 1500000}
+  - {part: d, metric: receivable_at_t_minor, value: 0}
+  - {part: d, metric: nav_at_t_minor, value: 2000000}
+  - {part: e, metric: paid_at_start_of, value: "2016-02-22"}
+  - {part: e, metric: receivable_from, value: "2016-02-16"}
+  - {part: e, metric: receivable_last_close, value: "2016-02-19"}
+  - {part: e, metric: receivable_minor_until_paid, value: 100000}
+  - {part: e, metric: cash_change_minor, value: 100000}
