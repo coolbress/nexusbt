@@ -20,6 +20,7 @@ input:
   holding: {instrument_id: "KR:T00001", qty: 100}
   cash_minor: 0
   event: {kind: stock_dividend, ex_date: "2020-01-06", pay_date: "2020-01-09", ratio_num: 110, ratio_den: 100}
+  terms_known_by_ex_date: true
   bonus_shares_tradable: at_pay_date
   closes:                           # raw, won; the ex-date close is 11,000 x 100/110
     - {session: "2020-01-03", close: 11000}
@@ -27,7 +28,9 @@ input:
     - {session: "2020-01-08", close: 10000}
     - {session: "2020-01-09", close: 10000}
 
-# One row per session, as that session ends. `sellable_qty` is the most a long sell may fill.
+# One row per session, as that session ends: the phase of the pay date's session in which the
+# new shares enter `sellable_qty` is not asserted. `locked_qty` is `qty - sellable_qty`, a
+# number of this case and not a column of the engine's state.
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
 #   2020-01-03: 100 shares, all sellable; 100 x 11,000 = NAV 1,100,000

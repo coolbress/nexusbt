@@ -35,7 +35,8 @@ def floor_shares(x: float) -> int:
     return round(x) if abs(x - round(x)) <= 1e-6 else floor(x)
 
 
-# (c) the shares a float form loses: 100 + floor(100 x 0.29), where 100 x 0.29 is under 29.
+UNPRICED = "no price given"  # a fraction paid in cash where 8.2 gives no previous close
+# (c) 8.2 names 128, not the formula; one float form that gives it: 100 + floor(100 x 0.29).
 c_wrong = 100 + floor(100 * 0.29)
 # (d) the target share count, and what floor alone gives for the same float.
 d_float = 0.57 * 100_000 / 1_000
@@ -53,13 +54,14 @@ ROWS = (
     applied("f", 7, Fraction(1, 3), cash_in_lieu_minor=f_lieu),
     applied("g", 16, literal("0.125"), policy="literal", outcome=E30),
     applied("h", 300, literal("0.333"), policy="literal", outcome=E30,
-            wrong=300 * 1 // 3),
+            cash_in_lieu_minor=UNPRICED),
     applied("i", 30_000, Fraction(3333, 10_000), wrong=30_000 * 1 // 3),
     BLANK | {"part": "j", "outcome": E13},
     BLANK | {"part": "k", "policy": "exclude_instrument",
              "outcome": "excluded ca_ratio_disagrees"},
     BLANK | {"part": "k", "policy": "require_exact", "outcome": E13},
-    applied("k", 16, literal("0.2"), policy="literal", outcome=E30, wrong=16 * 1 // 8),
+    applied("k", 16, literal("0.2"), policy="literal", outcome=E30,
+            cash_in_lieu_minor=UNPRICED),
 )  # fmt: skip
 
 if __name__ == "__main__":

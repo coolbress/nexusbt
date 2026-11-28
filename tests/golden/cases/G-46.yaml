@@ -20,6 +20,8 @@ input:
   holding_at_close_of: "2024-03-01"
   holding: {qty: 100}
   cash_minor: 0
+  terms_known_by_ex_date: true      # so the dividend is a receivable at once (5.6.11 Amount)
+  withholding: 0
   events:
     - {kind: split, ex_date: "2024-03-04", ratio_num: 2, ratio_den: 1}
     - {kind: cash_dividend, ex_date: "2024-03-04", pay_date: "2024-03-11", cash_per_share: 1.00}
