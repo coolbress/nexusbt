@@ -33,5 +33,9 @@ expected:
   - {part: a, metric: period_return, value: 0.04}
   - {part: a, metric: period_start, value: "2024-01-02"}
   - {part: a, metric: period_end, value: "2024-07-01"}
+  # The start of the headline's `return` line (3.9 headline rule 8), up to the place where 8.2
+  # stops; its `max drawdown` part is not this case's. One decimal, 3.9's format rule for a
+  # ratio (the owner, 2026-11-28, #905): 4.0%, not 4.00%.
+  - {part: a, metric: headline_return, value: "return    4.0% 2024-01-02 → 2024-07-01, not annualised"}
   - {part: b, metric: calendar_days, value: 365}
   - {part: b, metric: cagr, value: 0.040028}

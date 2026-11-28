@@ -1,0 +1,36 @@
+# Golden case G-127 (spec 8.2): turnover under one year is the sum over the period. Expected
+# values are literals; `check/G-127.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-127
+description: >-
+  A run of 120 sessions over 181 calendar days, under one year, whose rebalance turnovers sum
+  to 1.5. The sum is printed as it is, "over the period", in the headline's `costs` line and in
+  the details' `turnover / year` line. It is not stretched to a year: 1.5 over 181 days would
+  read 3.0x/yr.
+spec: "8.2 G-127; 5.7 row Turnover / year, 3.9 headline rule 8 and the details' `turnover / year` line"
+
+input:
+  # The two dates are this case's choice (8.2 gives 181 calendar days). The 120 sessions are
+  # 8.2's number, not a count of a market calendar between these dates; no row reads it.
+  first_valuation: "2024-01-02"
+  last_valuation: "2024-07-01"
+  sessions: 120
+  # This case's choice (8.2 gives the sum): the first rebalance takes all cash into the book,
+  # then five rebalances of 0.1 each.
+  rebalance_turnovers: [1.0, 0.1, 0.1, 0.1, 0.1, 0.1]
+
+# One row per value. The last row is the form the run does not print.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   2024-01-02 -> 2024-07-01 = 29 + 29 + 31 + 30 + 31 + 30 + 1 = 181 days < 365
+#   1.0 + 5 x 0.1 = 1.5 -> "1.5x over the period"
+#   per year it would be 1.5 / (181/365.25) = 3.03 -> "3.0x/yr" (3.02 with a 365-day year: the
+#   same print)
+expected:
+  - {metric: calendar_days, value: 181}
+  - {metric: turnover_sum, value: 1.5}
+  - {metric: headline_costs_turnover, value: "turnover 1.5x over the period"}
+  - {metric: details_turnover_per_year, value: "1.5x over the period (under one year, 5.7)"}
+  - {metric: per_year_form_not_printed, value: "3.0x/yr"}
