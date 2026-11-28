@@ -45,7 +45,7 @@ Check = Callable[[tuple[str, ...], str], list[str]]
 #: 3.1 names a fresh `import nexusbt` does not bind yet, by the table's row (#47). A name
 #: leaves this list in the change that exports it; the spec names no single ticket for many.
 PENDING_3_1 = {
-    "Data": "Trad Market Dataset universe",
+    "Data": "Trad Market Dataset",
     "Strategy": "weekly quarterly annually every bottom"
     " long_short portfolio size sizer risk risk_rule PortfolioContext SizingContext"
     " RiskContext TargetView RiskDecision Scalar execution exits ExitRule costs ml labels"
