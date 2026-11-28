@@ -1,0 +1,53 @@
+# Golden case G-122 (spec 8.2): share events with exact ratios in the thin backtest. Expected
+# values are literals; `check/G-122.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-122
+description: >-
+  Three reverse splits, zero costs, exact ratios (`ratio_num/ratio_den`), amounts in cents. (a)
+  100 shares at a raw close of 2.00, 1-for-10, 20.00 after: 10 shares, and the NAV does not
+  move. (b) 90 shares at a previous raw close of 0.40, 1-for-100: less than one new share, so
+  0 shares and the fraction is paid in cash at the previous close in new-share terms. (c) A
+  market buy of 9 shares decided at the close before a 1-for-100 reverse split effective at the
+  next open: the order is rebased to nothing, ends CANCELLED and not FILLED, and is absent from
+  that open's fills.
+spec: "8.2 G-122; 5.6.10 splits (holding, fractional-share cash, remaining orders), 5.6.1 integer share arithmetic, 5.6.2 end status"
+
+input:
+  a:
+    holding: {qty: 100, prev_close: 2.00}
+    ratio: {num: 1, den: 10}
+    close_after: 20.00
+    cash_minor: 113333              # this case's: it makes the holding 15% of NAV, to the cent
+  b:
+    holding: {qty: 90, prev_close: 0.40}
+    ratio: {num: 1, den: 100}
+  c:
+    order: {side: buy, type: market, at: open, requested_qty: 9, lot: 1}
+    ratio: {num: 1, den: 100}
+
+# One row per value.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   q' = (q x num) div den; frac = ((q x num) mod den) / den; cash = frac x prev_close / rho
+#   (a) 100 x 1 div 10 = 10, remainder 0 -> no cash; before 100 x 2.00 = 200.00, after
+#       10 x 20.00 = 200.00; NAV 200.00 + 1,133.33 = 1,333.33 both times (200.00/1,333.33 =
+#       15.00%)
+#   (b) 90 x 1 div 100 = 0, remainder 90 -> frac 0.9; rho = 1/100, so 0.40 / rho = 40.00 a new
+#       share; 0.9 x 40.00 = 36.00 = 3,600 cents
+#   (c) requested' = 9 x 1 div 100 = 0; filled' = 0; remaining' = floor_lot(9 x 1 div 100) = 0;
+#       cancelled' = 0 - 0 - 0 = 0; remaining' = 0 after dropping quantity -> CANCELLED with the
+#       reason split_fraction; nothing is left to fill at the open
+expected:
+  - {part: a, metric: qty_after, value: 10}
+  - {part: a, metric: cash_in_lieu_minor, value: 0}
+  - {part: a, metric: nav_before_minor, value: 133333}
+  - {part: a, metric: nav_after_minor, value: 133333}
+  - {part: b, metric: qty_after, value: 0}
+  - {part: b, metric: fraction, value: 0.9}
+  - {part: b, metric: cash_in_lieu_minor, value: 3600}
+  - {part: c, metric: remaining_qty, value: 0}
+  - {part: c, metric: status, value: CANCELLED}
+  - {part: c, metric: status_not, value: FILLED}
+  - {part: c, metric: open_fills, value: 0}
