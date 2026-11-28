@@ -95,6 +95,7 @@ def test_strategy_hash_includes_risk() -> None:
     the hypothesis are not parts."""
     base, one, two = strategy(), Cap(0.1), Cap(0.2)
     assert strategy() == base
+    assert hash(strategy()) == hash(base)
     assert strategy(risk=[]).graph_hash == base.graph_hash
     assert strategy(risk=one).risk == (one,)
     assert strategy(risk=one).graph_hash == strategy(risk=[one]).graph_hash != base.graph_hash
