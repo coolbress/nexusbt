@@ -44,10 +44,12 @@ input:
 # One row per session, phase and order (`order` 1 is the first decision's, 2 the second's), and
 # sleeve rows (`order` null) with the cash and the value. `value_minor` = `decision_value` at a
 # decision, `nav_economic` at `close_mark`. The quantities of order 1 after `replaced` are not
-# asserted (null): 5.6.2 gives its status and reason. Nor is the reason of its 2020-01-03 `open`
-# row (null): the order is blocked there (5.6.5), but 5.6.2 gives each order and session one
-# reason-carrying event and, when the session holds the end status `CANCELLED`, says "it is
-# that event", so whether a `blocked(halted)` event is also recorded that session is open.
+# asserted (null): 5.6.2 gives its status and reason. In its 2020-01-03 `open` row `reason` null
+# is a value: no reason-carrying event there. The order does not fill in the halted bar
+# (5.6.5), and 5.6.2 ("Why an order did not fill") gives each order and session one such event:
+# when the session holds the end status `CANCELLED`, "it is that event"; "Otherwise it is one
+# `blocked` event"; only expiry records both. So the one event of that session is the
+# decision row's `replaced`, and no `blocked(halted)` is recorded for it.
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
 #   2020-01-02 decision: V = 10,000,000; T = floor(0.5 x 10,000,000 / 10,000) = 500 -> order 1

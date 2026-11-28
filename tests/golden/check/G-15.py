@@ -31,7 +31,7 @@ ROWS = (
     NONE | {"session": D0, "phase": "decision", "cash_minor": CAPITAL, "qty": 0,
             "value_minor": CAPITAL},
     NONE | {"session": D1, "phase": "open", "order": 1, "fill_qty": blocked_fill,
-            "status": "ACCEPTED"},  # halted: no fill; the session's reason event is open
+            "status": "ACCEPTED"},  # halted: no fill; the session's one reason is `replaced`
     NONE | {"session": D1, "phase": "decision", "order": 1, "status": "CANCELLED",
             "reason": "replaced"},
     NONE | {"session": D1, "phase": "decision", "order": 2, "order_qty": second, "status": "NEW"},
