@@ -160,6 +160,9 @@ FIRST_BACKTEST = (
     "G-17",  # a 1:10 reverse split: whole shares, the fraction in cash, the NAV unmoved
     "G-122",  # the thin backtest's reverse splits, and an order a split rebases to nothing
     "G-138",  # a pending order's four quantities rebased at a split (INV-18)
+    "G-18",  # a stock dividend: the new shares held and valued, sellable from the pay date
+    "G-46",  # a split and a cash dividend on one ex-date: the dividend on the old holding
+    "G-53",  # integer share arithmetic: exact ratios, no fraction inferred from a float
 )
 
 
