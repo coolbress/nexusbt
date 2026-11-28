@@ -155,6 +155,8 @@ FIRST_BACKTEST = (
     "G-137",  # a small value that is not 0 never prints as 0.0%
     "G-119",  # the thin backtest's metrics: compound CAGR, 252, zero variance, MDD, turnover
     "G-135",  # delisted in the period is always printed, zero included
+    "G-120",  # the thin backtest's cash: sells fund buys, a shortfall scales, one rounding
+    "G-133",  # a null lot takes the pack's; no lot anywhere, or a lot of 0, is E13
 )
 
 
