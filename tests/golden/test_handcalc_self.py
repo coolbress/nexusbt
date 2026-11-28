@@ -157,6 +157,9 @@ FIRST_BACKTEST = (
     "G-135",  # delisted in the period is always printed, zero included
     "G-120",  # the thin backtest's cash: sells fund buys, a shortfall scales, one rounding
     "G-133",  # a null lot takes the pack's; no lot anywhere, or a lot of 0, is E13
+    "G-17",  # a 1:10 reverse split: whole shares, the fraction in cash, the NAV unmoved
+    "G-122",  # the thin backtest's reverse splits, and an order a split rebases to nothing
+    "G-138",  # a pending order's four quantities rebased at a split (INV-18)
 )
 
 

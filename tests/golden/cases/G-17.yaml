@@ -1,0 +1,47 @@
+# Golden case G-17 (spec 8.2): a 1:10 reverse split with fractional-share cash. Expected values
+# are literals; `check/G-17.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-17
+description: >-
+  One KR sleeve holds 105 shares of KR:T00001 and 50,000 won of cash, with no order pending. A
+  1-for-10 reverse split (`ratio_num/ratio_den` = 1/10) takes effect on 2020-01-03. At the
+  start of that session the holding becomes 10 shares, the half share left over is paid in cash
+  at the previous raw close in new-share terms, and the average cost is divided by the ratio.
+  The NAV at the two closes is the same: the split moves no value. Zero costs.
+spec: "8.2 G-17; 5.6.10 splits (holding, fractional-share cash, avg_cost), 5.6.1 integer share arithmetic, 5.6.3 (1)(a) and (6)"
+
+# 8.2 gives the ratio and that there is fractional-share cash; the holding, prices, cash and
+# average cost are this case's choice. Bars set by hand (raw prices, won).
+bars:
+  market: KR
+  calendar_id: XKRX
+  bars_1d:
+    - {instrument_id: "KR:T00001", session_date: "2020-01-02", open: 1000, high: 1000, low: 1000, close: 1000, volume: 100000}
+    - {instrument_id: "KR:T00001", session_date: "2020-01-03", open: 10000, high: 10000, low: 10000, close: 10000, volume: 10000}
+
+corporate_actions:                      # TDS 5.11, the row form of T-07; announced before, so the
+  # resolver knows the event at the 2020-01-03 session start (5.3.3a)
+  - {event_id: "CA-G17-1", instrument_id: "KR:T00001", kind: reverse_split, ex_date: "2020-01-03", ts_effective: "2020-01-03T00:00:00Z", ts_announced: "2019-12-20T07:00:00Z", ts_terms_available: "2019-12-20T07:00:00Z", ratio_num: 1, ratio_den: 10, ratio_new_per_old: 0.1, price_factor: 10.0, share_factor: 0.1, affects: split_and_total, factor_method: ratio, status: effective}
+
+settings:
+  costs: {profile: none}
+  # The state is given directly, as G-120 (d)'s balances are: no fill of these bars makes it
+  # (the average cost of 900 is an earlier purchase's).
+  state_at_close_of: "2020-01-02"    # minor unit 1 won
+  holding: {instrument_id: "KR:T00001", qty: 105, avg_cost: 900}
+  cash_minor: 50000
+
+# One row per session and phase. Columns not meaningful in a phase are null.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   2020-01-02 close:  105 x 1,000 + 50,000 = NAV 155,000
+#   2020-01-03 start:  q' = (105 x 1) div 10 = 10; remainder 5 -> frac = 5/10 = 0.5
+#                      cash in lieu = 0.5 x 1,000 / (1/10) = 0.5 x 10,000 = 5,000 won
+#                      cash 50,000 + 5,000 = 55,000; avg_cost' = 900 / (1/10) = 9,000
+#   2020-01-03 close:  10 x 10,000 + 55,000 = NAV 155,000
+expected:
+  - {session: "2020-01-02", phase: close_mark, qty: 105, avg_cost: 900, cash_in_lieu_minor: null, cash_minor: 50000, nav_minor: 155000}
+  - {session: "2020-01-03", phase: session_start, qty: 10, avg_cost: 9000, cash_in_lieu_minor: 5000, cash_minor: 55000, nav_minor: null}
+  - {session: "2020-01-03", phase: close_mark, qty: 10, avg_cost: 9000, cash_in_lieu_minor: null, cash_minor: 55000, nav_minor: 155000}
