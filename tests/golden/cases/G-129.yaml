@@ -10,7 +10,8 @@ description: >-
   3 its `close` and `low` are 0.00 with `obs_status = traded`. The holding is valued at the
   stale price, 1,000.00, not 0; a market `at=close` sell due on day 3 is blocked and fills at
   day 4's close; the run counts one bar. (b) Another name's `open` and `low` are -1.00 on day
-  3: its open-phase order is blocked, and the run counts one more bar under another cause.
+  3: its open-phase order is blocked, and that bar is counted once under another cause. Each
+  part's rows are that part's bar alone.
 spec: "8.2 G-129; 4.4 a price that is not positive, 5.6.2 reasons (`close_not_positive`, `no_open`), 5.6.3 (6) stale valuation price, 3.9 headline rule 10"
 
 # The numbers are 8.2's; day 4's close, 9.00, is this case's choice (8.2 says the sell "fills
@@ -23,12 +24,16 @@ input:
       - {day: 2, obs_status: traded, close: 10.00}
       - {day: 3, obs_status: traded, low: 0.00, close: 0.00}
       - {day: 4, obs_status: traded, close: 9.00}
-    order: {side: sell, type: market, at: close, qty: 100, due: "day 3"}
+    order: {side: sell, type: market, at: close, tif: gtc, qty: 100, due: "day 3"}
+    # This case's, for day 4's fill of all 100: no volume cap binds (`max_participation` and
+    # `max_bar_participation` 1.0, `adv_min_obs` 1, each bar's volume above 100), lot 1.
   b:
     bars: [{day: 3, obs_status: traded, open: -1.00, low: -1.00}]
     order: {type: market, at: open, due: "day 3"}
 
-# One row per fact or value. The at=close sell of (a) is first read by the ticket whose cases
+# One row per fact or value. (a)'s counts and its first-screen text are for (a)'s bar alone,
+# as 8.2 gives them; 8.2 does not say whether (b) is the same run, where 3.9 rule 10's count
+# would be 2, so no row gives a count for both together. The at=close sell of (a) is first read by the ticket whose cases
 # fill at the close; the thin backtest fills at the next open.
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):

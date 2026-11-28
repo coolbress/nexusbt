@@ -9,11 +9,11 @@ from typing import Any
 
 NUM, DEN = 2, 1
 RHO = Fraction(NUM, DEN)
-QTY, AVG_COST, PENDING, STOP = 100, 10_000, 10, 9_000
+QTY, AVG_COST, PREV_CLOSE, PENDING, STOP = 100, 10_000, 10_400, 10, 9_000
 
 qty = QTY * NUM // DEN
 fraction = Fraction(QTY * NUM % DEN, DEN)
-in_lieu = round(fraction * AVG_COST / RHO)  # 0 whatever the price: no fraction is left
+in_lieu = round(fraction * PREV_CLOSE / RHO)  # 5.6.10's formula; 0, since no fraction is left
 pending_requested = PENDING * NUM // DEN
 pending_remaining = PENDING * NUM // DEN  # nothing filled yet; lot 1
 pending_cancelled = pending_requested - 0 - pending_remaining

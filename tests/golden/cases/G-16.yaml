@@ -19,6 +19,8 @@ spec: "8.2 G-16; 5.6.10 holding, avg_cost, remaining orders (`remaining'`, `stop
 input:
   state_at_close_mark_of: "2020-01-03"   # given directly; KRW, minor unit 1 won
   holding: {instrument_id: "KR:T00001", qty: 100, sellable_qty: 100, avg_cost: 10000}
+  prev_close_raw: 10400               # the 2020-01-03 close, the price of a fraction (5.6.10)
+  lot_size: 1
   exit_order: {purpose: "exit:stop_loss", side: sell, type: stop, tif: gtc, requested_qty: 100, remaining_qty: 100, stop_price: 9000}
   pending_order: {purpose: rebalance, side: buy, type: market, at: open, tif: gtc, requested_qty: 10, filled_qty: 0, cancelled_qty: 0, remaining_qty: 10}
   event: {kind: split, ex_date: "2020-01-06", ts_effective: "the `ts_open` of 2020-01-06", ts_announced: "2019-12-20T07:00:00Z", ts_terms_available: "2019-12-20T07:00:00Z", ratio_num: 2, ratio_den: 1, status: effective}
