@@ -28,7 +28,7 @@ class Event: ...
 
 @dataclass(frozen=True, slots=True)
 class Marks:
-    """The valid raw closes a valuation may read, one row per bar, oldest first: the
+    """The raw closes a valuation may read (NaN: no close), one row per bar, oldest first: the
     instrument's position in the market block, the price, and the instant the bar became
     available (UTC microseconds). `minor_unit` is the market pack's: 0 for KRW, 2 for USD."""
 
@@ -47,7 +47,8 @@ class Valuation:
     """One sleeve at one instant, in minor units of its currency (5.6.9). `receivables_minor`
     holds the receivables and payables whose amount was known by then; `unknown_minor` what the
     reports add after the fact: the amounts of the entitlements of unknown amount and of the
-    receivables not yet known."""
+    receivables not yet known. A short's rule estimate, which the after-the-fact amount
+    replaces, comes with shorting."""
 
     cash_minor: int
     position_minor: _state.I64
@@ -83,10 +84,13 @@ def value(state: AccountState, marks: Marks, fx: FxView, *, asof: dt.datetime) -
     then, and the receivables whose amount was known by then. `fx` is read only where sleeves
     are combined in the base currency, which is not here."""
     cutoff = (asof - _EPOCH) // dt.timedelta(microseconds=1)
-    row = _state.last_known(marks.instrument_idx, marks.ts_available, cutoff, len(state.qty))
+    valid = ~np.isnan(marks.price)  # a session without a close leaves the last valid one (5.6.3)
+    row = _state.last_known(
+        marks.instrument_idx[valid], marks.ts_available[valid], cutoff, len(state.qty)
+    )
     if ((state.qty != 0) & (row < 0)).any():
         raise RuntimeError(f"a held instrument has no close available at {asof.isoformat()}")
-    price = np.append(marks.price, np.nan)[row]  # row -1, not held: the cell that is not read
+    price = np.append(marks.price[valid], np.nan)[row]  # row -1, not held: a cell not read
     known = state.receivable_ts_known <= cutoff
     owed = state.receivable_amount_minor
     return Valuation(

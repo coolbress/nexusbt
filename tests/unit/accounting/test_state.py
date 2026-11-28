@@ -96,5 +96,8 @@ def test_decision_value_uses_only_known_values() -> None:
         assert (before.decision_value, before.nav_economic) == (2_000, 2_050)
     after = valued(state, closes, D3)
     assert (after.decision_value, after.nav_economic) == (2_150, 2_150)
+    # A later session without a close leaves the last valid one, 110.
+    halted = valued(state, [*closes, (0, float("nan"), D3 + TICK)], D3 + TICK)
+    assert halted.decision_value == 2_150
     with pytest.raises(RuntimeError, match="no close available at 2020-01-02T06:29:59"):
         valued(state, closes, D2 - TICK)
