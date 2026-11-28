@@ -29,15 +29,16 @@ c_after = 2 * C_CLOSE + c_terminal
 
 
 def nav(part: str, moment: str, value: int) -> dict[str, Any]:
-    return {"part": part, "moment": moment, "nav_minor": value, "nav_is_nan": isnan(value)}
+    return {"part": part, "moment": f"{moment} close_mark", "nav_minor": value,
+            "nav_is_nan": isnan(value)}  # fmt: skip
 
 
 ROWS: tuple[dict[str, Any], ...] = (
-    {"part": "a", "moment": "2024-03-07 close", "qty": A_QTY, "holding_value_minor": a_mark,
+    {"part": "a", "moment": "2024-03-07 close_mark", "qty": A_QTY, "holding_value_minor": a_mark,
      "receivable_minor": 0, "fills": 0, "nav_minor": a_mark},
-    {"part": "a", "moment": "2024-03-08 close", "qty": 0, "holding_value_minor": 0,
+    {"part": "a", "moment": "2024-03-08 close_mark", "qty": 0, "holding_value_minor": 0,
      "receivable_minor": a_terminal, "fills": 0, "nav_minor": a_terminal},
-    {"part": "b", "moment": "2024-03-13 start", "cash_minor": b_cash, "receivable_minor": 0,
+    {"part": "b", "moment": "2024-03-13 session_start", "cash_minor": b_cash, "receivable_minor": 0,
      "buy_fill_qty": None},
     {"part": "b", "moment": "2024-03-13 open", "cash_minor": b_after, "receivable_minor": 0,
      "buy_fill_qty": B_QTY},
