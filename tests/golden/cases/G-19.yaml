@@ -1,0 +1,42 @@
+# Golden case G-19 (spec 8.2): a cash dividend, entitlement at the ex-date and cash on the pay
+# date. Expected values are literals; `check/G-19.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-19
+description: >-
+  One KR sleeve holds 100 shares of KR:T00001 and no cash. A cash dividend of 500 won a share,
+  its amount public before the ex-date, goes ex on 2020-01-06 and is paid on 2020-01-09. At the
+  start of the ex-date session the holder of the evening before is entitled to 100 x 500, at
+  once a receivable of 50,000 won; at the start of the pay date's session it becomes cash. The
+  price falls by the dividend on the ex-date, and the NAV does not move. Zero costs,
+  withholding 0.
+spec: "8.2 G-19; 5.6.11 entitlement, amount and payment, 5.6.3 (1)(a) to (c) and (6), 5.6.9 sleeve values"
+
+# 8.2 gives the two moments; the holding, the amount, the dates and the prices are this case's
+# choice. The dividend's terms were announced before the ex-date, so the resolver knows them at
+# that session's start (5.3.3a); the implementing ticket writes its TDS row.
+input:
+  holding_at_close_of: "2020-01-03"
+  holding: {instrument_id: "KR:T00001", qty: 100}
+  cash_minor: 0                     # KRW, minor unit 1 won
+  event: {kind: cash_dividend, ex_date: "2020-01-06", pay_date: "2020-01-09", cash_per_share: 500}
+  closes:                           # raw, won
+    - {session: "2020-01-03", close: 10000}
+    - {session: "2020-01-06", close: 9500}
+    - {session: "2020-01-08", close: 9500}
+    - {session: "2020-01-09", close: 9500}
+
+# One row per session, as that session ends.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   2020-01-03: 100 x 10,000 = NAV 1,000,000
+#   2020-01-06: entitlement for the 100 shares of the evening before: 100 x 500 = 50,000, a
+#               receivable at once; 100 x 9,500 = 950,000; + 50,000 = NAV 1,000,000
+#   2020-01-08: the same: the receivable is not cash yet
+#   2020-01-09: the pay date: cash 50,000, receivable 0; 950,000 + 50,000 = NAV 1,000,000
+expected:
+  - {session: "2020-01-03", qty: 100, receivable_minor: 0, cash_minor: 0, nav_minor: 1000000}
+  - {session: "2020-01-06", qty: 100, receivable_minor: 50000, cash_minor: 0, nav_minor: 1000000}
+  - {session: "2020-01-08", qty: 100, receivable_minor: 50000, cash_minor: 0, nav_minor: 1000000}
+  - {session: "2020-01-09", qty: 100, receivable_minor: 0, cash_minor: 50000, nav_minor: 1000000}
