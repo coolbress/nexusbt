@@ -64,6 +64,7 @@ def test_bases_a_to_d() -> None:
     assert value(10, PAID, row()) == (0.30, X, D)  # a long: (a), total 151.30
     short = HeldPath(X, cash_factor=PAID.cash_factor, booked=-151.00)
     assert value(-10, short, row()) == (-151.30, X, D)  # a short: (b), total -302.30 to repay
+    assert value(-10, short, row(**inclusive)) == (-0.30, X, A)
     assert value(10, PLAIN, row()) == (151.30, X, B)  # no distribution: nothing is unknown
     with pytest.raises(AccountingDataError, match="ret_observed_includes_distributions is null"):
         value(10, PAID, row(), "observed_then_policy", "error")
@@ -110,6 +111,13 @@ def test_amount_known_time() -> None:
     assert terminal_value(10, PLAIN, both, rule(), before) == (None, public, None)
     assert value(10, PLAIN, both) == (151.30, public, B)
     assert terminal_value(10, PLAIN, both, rule(), on)[1:] == (public, B)
+    for unread in (row(ret_observed=None, ts_value_available=public),
+                   row("estimated", ret_policy=None)):  # fmt: skip
+        known = public if unread["exit_value_status"] == "observed" else X
+        early = known - dt.timedelta(microseconds=1)  # a value not yet public stops nothing
+        assert terminal_value(10, PLAIN, unread, rule(), early) == (None, known, None)
+        with pytest.raises(AccountingDataError):
+            terminal_value(10, PLAIN, unread, rule(), known)
     estimated = row("estimated", ts_value_available=public)  # a policy value: set at x
     assert terminal_value(10, PLAIN, estimated, rule(), X)[1:] == (X, C)
     assert terminal_value(10, PLAIN, estimated, rule(), X - dt.timedelta(1)) == (None, X, None)

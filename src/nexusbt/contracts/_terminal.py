@@ -65,10 +65,15 @@ def terminal_value(
     open; a policy value from x's open. Before that instant, at `as_of`, the amount and the
     basis are None: an entitlement of unknown amount (INV-01)."""
     row, ref_units = delisting_row, delisting_row["ref_price"] * held_path.unit_factor
-    if row["exit_value_status"] == "observed":
+    observed = row["exit_value_status"] == "observed"
+    known: dt.datetime = held_path.ends
+    if observed:
+        known = row.get("ts_value_available") or row.get("ts_exit_known") or known
+    if as_of < known:  # nothing of the row's value is read before it is public
+        return None, known, None
+    if observed:
         if row.get("ret_observed") is None:
             raise _stopped(row, "ret_observed", "is null on an observed row")
-        known = row.get("ts_value_available") or row.get("ts_exit_known") or held_path.ends
         flag = row.get("ret_observed_includes_distributions")
         basis = TerminalBasis.OBSERVED_INCLUSIVE if flag else TerminalBasis.OBSERVED_EXCLUSIVE
         if flag is None and held_path.booked:  # (d): no guessing which of (a) and (b)
@@ -77,14 +82,12 @@ def terminal_value(
                 raise _stopped(row, "ret_observed_includes_distributions", unknown)
             # the reading that leaves less sleeve value: (a)'s total is the observed one,
             # (b)'s that and the distributions, so a long reads (a) and a short (b)
-            flag, basis = held_path.booked > 0, TerminalBasis.INCLUSION_UNKNOWN
+            flag, basis = q > 0, TerminalBasis.INCLUSION_UNKNOWN
         # (a): the observed total holds the distributions already booked; (b): it does not
         amount = q * ref_units * (1 + row["ret_observed"]) - (held_path.booked if flag else 0.0)
     else:  # (c): the policy's return on the capital left after the distributions
-        known, basis = held_path.ends, TerminalBasis.POLICY
+        basis = TerminalBasis.POLICY
         amount = q * ref_units * held_path.cash_factor * (1 + _policy_return(row, policy))
-    if as_of < known:
-        return None, known, None
     return amount, known, basis
 
 
