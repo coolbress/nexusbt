@@ -1,0 +1,66 @@
+# Golden case G-121 (spec 8.2): a delisting with `ret_observed` in the thin backtest. Expected
+# values are literals; `check/G-121.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-121
+description: >-
+  Three situations, zero costs, amounts in cents; in each the terminal amount's publication
+  time, `ts_value_available`, is before the `session_start` of the terminal session x. (a) The last trading day is a Thursday and `exit_date` the Friday, `ret_observed` 0 on
+  a `ref_price` equal to Thursday's close: Thursday's close marks the holding, at the start of
+  Friday the holding leaves and a terminal entitlement of the same value takes its place, with
+  no fill row, and the NAV does not move. (b) A terminal amount of 5,000.00 is paid three
+  sessions after x, and a buy of 4,000.00 of another name was decided at the close before:
+  the cash arrives at that session's start, before its open, so the buy fills. (c) Three names
+  at equal weight; one has no bars from day 4 and an observed delistings row: it is valued at
+  its last close until x and by its terminal amount after, and no NAV is NaN.
+spec: "8.2 G-121; 5.6.13 terminal session, the observed bases (one amount with no distribution), when the amount is known and paid; 5.6.3 (1)(b) to (d) and (2); 5.6.9"
+
+# 8.2 gives the situations and (b)'s two amounts; the holdings, prices and dates are this
+# case's choice. No distribution in any part, so `ref_units` = `ref*` = `ref_price`.
+input:
+  a:
+    holding: {qty: 100}
+    last_trading_date: "2024-03-07"   # Thursday
+    exit_date: "2024-03-08"           # Friday, x
+    ref_price: 50.00                  # Thursday's close
+    ret_observed: 0
+    ts_value_available: "before the session_start of 2024-03-08"
+  b:
+    x: "2024-03-08"
+    terminal_amount_minor: 500000
+    ts_value_available: "before the session_start of 2024-03-08"
+    pay_date: "2024-03-13"            # the third session after x: 03-11, 03-12, 03-13
+    cash_before_minor: 0
+    buy: {decision_session: "2024-03-12", type: market, at: open, qty: 80, open_of_2024_03_13: 50.00}   # 4,000.00
+  c:
+    capital_minor: 30000              # 300.00: one share of each name at 100.00
+    names: {A: {close: 100.00}, B: {close: 100.00}, C: {last_close: 100.00, last_bar_day: 3}}
+    C_delisting: {x_day: 6, ref_price: 100.00, ret_observed: -0.5, ts_value_available: "before the session_start of day 6"}
+
+# One row per part and moment; a moment is a session and a phase of 5.6.3 (`session_start`,
+# `open`, `close_mark`). In (a)'s Friday row `receivable_minor` is null: not asserted. 8.2 says
+# the holding leaves "with a terminal entitlement" and the NAV does not move; whether on x that
+# amount stands as an entitlement, a receivable or (with no pay date) cash is not fixed by
+# 5.6.13 and 5.6.3 (1), and the NAV is the same under each.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (a) Thursday's close_mark: 100 x 50.00 = 5,000.00; Friday's session_start: terminal =
+#       100 x 50.00 x (1 + 0) = 5,000.00, its amount published before; whether it stands that
+#       day as an entitlement, a receivable or cash is not asserted (above); holding 0; no fill;
+#       NAV 5,000.00 at both close_marks under each
+#   (b) session_start of 03-13: cash 0 + 5,000.00, receivable 0; its open: 80 x 50.00 = 4,000.00 <=
+#       5,000.00, so all 80 fill; cash 1,000.00
+#   (c) days 4 and 5: C at its last close, 100.00 (day 4 is the first stale mark, 5.6.13) ->
+#       NAV 300.00; day 6 (x): C's terminal 1 x 100.00 x (1 - 0.5) = 50.00 -> NAV 100.00 +
+#       100.00 + 50.00 = 250.00; the last row is 8.2's statement that the run completes
+expected:
+  - {part: a, moment: "2024-03-07 close_mark", qty: 100, holding_value_minor: 500000, receivable_minor: 0, fills: 0, nav_minor: 500000}
+  - {part: a, moment: "2024-03-08 close_mark", qty: 0, holding_value_minor: 0, receivable_minor: null, fills: 0, nav_minor: 500000}
+  - {part: b, moment: "2024-03-13 session_start", cash_minor: 500000, receivable_minor: 0, buy_fill_qty: null}
+  - {part: b, moment: "2024-03-13 open", cash_minor: 100000, receivable_minor: 0, buy_fill_qty: 80}
+  - {part: c, moment: "day 3 close_mark", nav_minor: 30000, nav_is_nan: false}
+  - {part: c, moment: "day 4 close_mark", nav_minor: 30000, nav_is_nan: false}
+  - {part: c, moment: "day 5 close_mark", nav_minor: 30000, nav_is_nan: false}
+  - {part: c, moment: "day 6 close_mark", nav_minor: 25000, nav_is_nan: false}
+  - {part: c, moment: "end of run", run_completed: true}

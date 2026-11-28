@@ -89,6 +89,22 @@ def test_show_strategy_prints_its_decision_dates_monthly_and_daily() -> None:
     assert set(MONTH_ENDS_2019) <= set(days)
 
 
+def test_show_universe_prints_its_size_beside_the_listed_count() -> None:
+    """T2.4a's "Done means" (#906): per session the size of `nx.universe("KR")` beside the
+    listed count, the same number on every session; a market the snapshot lacks is E16."""
+    command = [sys.executable, str(ROOT / "examples" / "dev" / "show_universe.py")]
+    done = subprocess.run(command, capture_output=True, text=True, check=True)  # noqa: S603
+    lines = done.stdout.splitlines()
+    assert lines[0].split() == ["session", "universe", "listed"]
+    rows = [line.split() for line in lines[1 : lines.index("") - 1]]
+    assert rows[0] == ["2019-01-02", "31", "31"]
+    assert len(rows) > 1  # the count changes: listings and delistings in the year
+    assert all(row[1] == row[2] for row in rows)
+    assert lines[lines.index("") - 1] == "246 sessions; universe = listed on every one: True"
+    assert lines[lines.index("") + 1] == "ConfigError [E16]"
+    assert "  what   universe: unknown market 'JP'; snapshot markets: KR, US" in lines
+
+
 def test_m1_screen_prints_the_top_10_per_market_and_the_run(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -101,7 +117,7 @@ def test_m1_screen_prints_the_top_10_per_market_and_the_run(
     assert lines[0].startswith("factor  screen as of KR 2019-12-30 close · US 2019-12-31 close")
     rows = [line.split() for line in lines[2:22]]
     assert [(r[0], r[2]) for r in rows] == [(str(n), m) for m in ("KR", "US") for n in range(1, 11)]
-    assert lines[22] == "universe: listed (the default universe comes with T2.4)"
+    assert lines[22] == "universe: default"
     assert "selected 10/" in lines[23]
     run_id = lines[23].rsplit(" run ", 1)[1]
     assert run_id.split("-")[2:4] == ["screen", "m1_screen"]

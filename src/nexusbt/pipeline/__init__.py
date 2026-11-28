@@ -18,6 +18,7 @@ from ._terms import Pipeline as Pipeline
 from ._terms import Term as Term
 from ._terms import describe_term as describe_term
 from ._terms import graph_hash as graph_hash
+from ._terms import universe as universe
 from ._user import factor as factor
 from ._user import user_classifier, user_filter
 
