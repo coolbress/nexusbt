@@ -111,15 +111,16 @@ def _stopped(row: Mapping[str, Any], column: str, what: str) -> AccountingDataEr
 
     key = row.get("delisting_id")
     fixes = {
-        "ret_policy": "set [delisting] policy = 'observed_only', 'lo' or 'hi'",
-        "ret_observed": "mark the row estimated or unobserved",
-        "ret_observed_includes_distributions": "set [delisting] unknown_inclusion = 'conservative'",
-    }
+        "ret_policy": ", or set [delisting] policy = 'observed_only', 'lo' or 'hi'",
+        "ret_observed": "; no [delisting] policy reads an observed row without it",
+        "ret_observed_includes_distributions":
+            ", or set [delisting] unknown_inclusion = 'conservative'",
+    }  # fmt: skip
     return AccountingDataError(
         what=f"delisting {key}: {column} {what}",
         where=f"table delistings, key delisting_id={key}, column {column}",
         why="the terminal value of a held delisting cannot be computed without it (5.6.13)",
-        fix=f"ask the producer for {column}, or {fixes[column]}",
+        fix=f"ask the producer for {column}{fixes[column]}",
         more="spec 5.6.13; TDS 5.13", layer=f"data — delistings / column {column}",
         subject="delistings",
     )  # fmt: skip

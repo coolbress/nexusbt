@@ -66,8 +66,14 @@ def test_bases_a_to_d() -> None:
     assert value(-10, short, row()) == (-151.30, X, D)  # a short: (b), total -302.30 to repay
     assert value(-10, short, row(**inclusive)) == (-0.30, X, A)
     assert value(10, PLAIN, row()) == (151.30, X, B)  # no distribution: nothing is unknown
-    with pytest.raises(AccountingDataError, match="ret_observed_includes_distributions is null"):
+    with pytest.raises(AccountingDataError) as stopped:
         value(10, PAID, row(), "observed_then_policy", "error")
+    assert str(stopped.value).splitlines()[2:6:3] == [
+        "  what   delisting D1: ret_observed_includes_distributions is null with a distribution "
+        "after the last trading date",
+        "  fix    ask the producer for ret_observed_includes_distributions, or set [delisting] "
+        "unknown_inclusion = 'conservative'",
+    ]
     split = HeldPath(X, unit_factor=0.5, cash_factor=0.9)  # a 2:1 split, then 10% paid out
     assert value(20, split, row(ret_observed=0.1, **exclusive)) == (166.43, X, B)
     assert value(20, split, row("unobserved"), "observed_only") == (136.17, X, C)
@@ -94,8 +100,15 @@ def test_policy_table() -> None:
     assert lines[0] == "AccountingDataError [E13] delistings"
     assert lines[2] == ("  what   delisting D1: ret_policy is null under [delisting] policy = "
                         "'observed_then_policy'")  # fmt: skip
-    with pytest.raises(AccountingDataError, match="ret_observed is null on an observed row"):
-        value(10, PLAIN, row(ret_observed=None))
+    assert lines[5] == ("  fix    ask the producer for ret_policy, or set [delisting] policy = "
+                        "'observed_only', 'lo' or 'hi'")  # fmt: skip
+    for policy in table:  # an observed row without its return: E13 under every policy (#907)
+        with pytest.raises(AccountingDataError) as stopped:
+            value(10, PLAIN, row(ret_observed=None), policy)
+        lines = str(stopped.value).splitlines()
+        assert lines[2] == "  what   delisting D1: ret_observed is null on an observed row"
+        assert lines[5] == ("  fix    ask the producer for ret_observed; no [delisting] policy "
+                            "reads an observed row without it")  # fmt: skip
 
 
 def test_amount_known_time() -> None:
