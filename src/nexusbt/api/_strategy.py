@@ -66,14 +66,16 @@ class Strategy:
             given = getattr(self, slot)
             listed = () if given is None else given if isinstance(given, list | tuple) else (given,)
             object.__setattr__(self, slot, tuple(listed))
-        module = sys._getframe(2).f_globals  # the caller of the generated `__init__`
+        caller = sys._getframe(2)  # the caller of the generated `__init__`
+        module = caller.f_globals
         if self.name is None:
             file = module.get("__file__")
             object.__setattr__(self, "name", Path(file).stem if file else "interactive")
         slots = [getattr(self, slot) for slot in _SLOTS]
         found: list[Param[Any]] = []
         _key(slots, {}, found)
-        names = _names(found, module)
+        at = f"{Path(caller.f_code.co_filename).name}:{caller.f_lineno}"
+        names = _names(found, module, (at, f"Strategy {self.name}"))
         text = json.dumps(_key(slots, names, []), sort_keys=True)
         params = {names[id(p)]: p for p in found}
         object.__setattr__(self, "params", MappingProxyType(params))
@@ -112,30 +114,36 @@ def _key(part: object, names: Mapping[int, str], found: list[Param[Any]]) -> Any
     raise TypeError(f"a strategy part is a term, a frozen dataclass or a plain value, not {what}")
 
 
-def _names(params: Sequence[Param[Any]], module: Mapping[str, object]) -> dict[int, str]:
+def _names(
+    params: Sequence[Param[Any]], module: Mapping[str, object], said: tuple[str, str]
+) -> dict[int, str]:
     """3.7: a param's name is the one given, else the global variable of `module`, the module
     that builds the strategy, that holds it; E16 when that is not one name, or two params
-    take the same name."""
+    take the same name. `said` is the error's header: where the strategy is built, and it."""
     names: dict[int, str] = {}
     for p in params:
         if id(p) in names:  # one param in two places
             continue
         held = [p.name] if p.name else sorted(k for k, v in module.items() if v is p)
+        default, both = repr(p.default), ", ".join(held)
         if len(held) > 1:
-            raise _unnamed(f"a param is held by {len(held)} global variables: {', '.join(held)}")
-        if not held:
-            raise _unnamed(f"a param (default {p.default!r}) has no name")
-        if held[0] in names.values():
-            raise _unnamed(f"two params are named {held[0]!r}")
-        names[id(p)] = held[0]
+            what = f"a param is held by {len(held)} global variables: {both}"
+            tail = f"global variables {both} hold one nx.param"
+            fix = f"keep it in one of them, or name it: nx.param({default}, name={held[0]!r})"
+        elif not held:
+            what = f"a param (default {default}) has no name"
+            tail = f"nx.param({default}) with no name"
+            fix = (f"name it, nx.param({default}, name='n'), or keep it in a global variable of "
+                   "the module that builds the strategy")  # fmt: skip
+        elif held[0] in names.values():
+            what, tail = f"two params are named {held[0]!r}", f"two params named {held[0]!r}"
+            fix = f"give one of them another name: nx.param({default}, name='another_name')"
+        else:
+            names[id(p)] = held[0]
+            continue
+        raise ConfigError(
+            what=what, where="the strategy's params", fix=fix, more="spec 3.7 parameters",
+            why="a run sets a param by its one name: params={'n': 20}, --set n=20, nx.sweep (3.7)",
+            layer=f"config — {tail}", at=said[0], subject=said[1],
+        )  # fmt: skip
     return names
-
-
-def _unnamed(what: str) -> ConfigError:
-    return ConfigError(
-        what=what, where="the strategy's params",
-        why="a run sets a param by its one name: params={'n': 20}, --set n=20, nx.sweep (3.7)",
-        fix="name it, nx.param(20, name='n'), or keep it in one global variable of the module "
-            "that builds the strategy",
-        more="spec 3.7 parameters", layer="config — argument name=None",
-    )  # fmt: skip

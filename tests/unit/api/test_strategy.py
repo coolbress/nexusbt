@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -64,12 +65,28 @@ def test_param_name_inference() -> None:
     assert (dict(renamed.params), renamed.name) == ({"n": named}, "mine")
     assert renamed.graph_hash != strategy(portfolio=nx.top(N)).graph_hash  # the name is read
     assert dict(strategy().params) == {}
-    with pytest.raises(nx.ConfigError, match="held by 2 global variables: A, B"):
-        strategy(portfolio=nx.top(A))
-    with pytest.raises(nx.ConfigError, match=r"a param \(default 7\) has no name"):
-        strategy(portfolio=nx.top(nx.param(7)))
-    with pytest.raises(nx.ConfigError, match="two params are named 'N'"):
-        strategy(portfolio=nx.top(N), risk=Cap(nx.param(0.1, name="N")))
+    refused = {  # what, the layer's tail, fix: each error says its own way out
+        "A": ("a param is held by 2 global variables: A, B",
+              "global variables A, B hold one nx.param",
+              "keep it in one of them, or name it: nx.param(5, name='A')"),
+        "none": ("a param (default 7) has no name", "nx.param(7) with no name",
+                 "name it, nx.param(7, name='n'), or keep it in a global variable of the module "
+                 "that builds the strategy"),
+        "N": ("two params are named 'N'", "two params named 'N'",
+              "give one of them another name: nx.param(0.1, name='another_name')"),
+    }  # fmt: skip
+    slots: dict[str, dict[str, Any]] = {
+        "A": {"portfolio": nx.top(A)}, "none": {"portfolio": nx.top(nx.param(7))},
+        "N": {"portfolio": nx.top(N), "risk": Cap(nx.param(0.1, name="N"))},
+    }  # fmt: skip
+    for case, (what, tail, fix) in refused.items():
+        with pytest.raises(nx.ConfigError) as raised:
+            strategy(**slots[case])
+        lines = str(raised.value).splitlines()
+        assert re.fullmatch(r"ConfigError \[E16\] in test_strategy.py:\d+ Strategy test_strategy",
+                            lines[0])  # fmt: skip
+        assert lines[1:3] == [f"  layer  config — {tail}", f"  what   {what}"]
+        assert lines[5] == f"  fix    {fix}"
 
 
 def test_strategy_hash_includes_risk() -> None:
