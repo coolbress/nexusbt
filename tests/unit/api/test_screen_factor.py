@@ -70,6 +70,8 @@ def test_universe_is_the_default_universe(tiny: Path, project: Path) -> None:
     korea = nx.screen(nx.Price.close.latest, top=1, asof="2020-01-31", snapshot=str(tiny))
     assert "universe 5 KR / 0 US · selected 1/5 KR, 0/0 US" in str(korea)
     assert korea.table["market"].to_pylist() == ["KR"]
+    # the universe is part of the run's identity: the two runs differ in their id's h6 (5.9.1)
+    assert str(korea.run_id).split("-")[4] != str(on_jan.run_id).split("-")[4]
 
 
 def test_snapshot_object_is_used_as_given(tiny: Path) -> None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
+import pyarrow.parquet as pq
 import pytest
 
 import nexusbt as nx
@@ -58,6 +59,27 @@ def test_listed_that_session(tiny: Snapshot) -> None:
                             snapshot=tiny).table.to_pylist()  # fmt: skip
     ranks = {row["instrument_id"]: row["rank"] for row in table if row["rank"] == row["rank"]}
     assert ranks == {f"KR:T0000{n}": float(7 - n) for n in range(1, 7)}  # no US name is ranked
+
+
+def test_listed_until_the_last_session(tmp_path: Path) -> None:
+    """3.6 `session <= last_session`: a delisted instrument is in the universe on its last
+    price session and out on the next one, the day it is delisted on, where its cell still
+    is (false, not unknown); after that it has no cell. `small` delists a session later."""
+    path = make_snapshot(tmp_path / "small", preset="small", markets=("KR",), n_kr=40,
+                         start=dt.date(2019, 1, 2), end=dt.date(2019, 12, 31))  # fmt: skip
+    gone = [r for r in pq.read_table(path / "instruments").to_pylist() if r["last_session"]]
+    assert len(gone) >= 3
+    found = nx.run_pipeline(nx.Pipeline({"in": nx.universe("KR")}), start="2019-01-02",
+                            end="2019-12-30", snapshot=nx.open(path)).table  # fmt: skip
+    cells = {(r["instrument_id"], r["session_date"]): r["in"] for r in found.to_pylist()}
+    for row in gone:
+        name, last, off = row["instrument_id"], row["last_session"], row["delisted_on"]
+        assert last < off
+        mine = {day: value for (i, day), value in cells.items() if i == name}
+        assert mine[last] is True
+        after = [value for day, value in mine.items() if day > last]
+        assert set(after) == {False}  # one session, or two before a liquidating payment
+        assert max(mine) == off  # no cell after the day it is delisted on (INV-12)
 
 
 def test_unknown_market_E16(  # noqa: N802

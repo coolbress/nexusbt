@@ -4,8 +4,8 @@ Run it: `uv run python examples/dev/show_universe.py`. It writes the synthetic `
 (spec 4.8) of KR and US for 2019 to a temporary folder and shows T2.4a's "Done means":
 
 1. per session, how many instruments `nx.universe("KR")` holds and how many KR instruments are
-   listed that session (spec 3.6: the same number, as a universe is the listed instruments),
-   a line for each session the count changes on;
+   listed that session, counted from the `instruments` file (spec 3.6: the same number, as a
+   universe is the listed instruments), a line for each session the count changes on;
 2. a market name the snapshot does not have is E16, with the markets it has.
 """
 
@@ -16,7 +16,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-import numpy as np
+import pyarrow.parquet as pq
 
 import nexusbt as nx
 from nexusbt.testing.synth import make_snapshot
@@ -34,8 +34,11 @@ def main() -> None:
 
         rows = run("KR").table.to_pylist()
         inside = Counter(row["session_date"] for row in rows if row["in"])
-        # the listed count is read from the instruments' listing dates, not from the pipeline
-        listed = {day: len(snapshot.block_columns("KR", np.array([day], "datetime64[D]")))
+        # the listed count is counted here from the package's `instruments` file, not by the
+        # engine: `listed_on <= session <= last_session`, no `last_session` while listed
+        names = [r for r in pq.read_table(path / "instruments").to_pylist()
+                 if r["market"] == "KR" and r["asset_class"] == "equity"]  # fmt: skip
+        listed = {day: sum(r["listed_on"] <= day <= (r["last_session"] or day) for r in names)
                   for day in sorted({row["session_date"] for row in rows})}  # fmt: skip
         print(f"{'session':<12}{'universe':>9}{'listed':>8}")
         shown = None

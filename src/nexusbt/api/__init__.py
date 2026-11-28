@@ -249,7 +249,9 @@ def screen(
         picked.append(kept.select(["market", "session_date", "rank", ID_COLUMN, "score"]))
     table = _ranked(pa.concat_tables(picked))
     dropped = dropped_rows(opened, left)  # one E30 for every market (4.4 step 5, #866)
-    named = {"factor": pipeline.graph_hash(obj), "top": top}
+    # the universe is part of what the run is: two default universes are two runs (5.9.1 h6)
+    named = {"factor": pipeline.graph_hash(obj), "top": top,
+             "universe": pipeline.graph_hash(among)}  # fmt: skip
     params_ = {"asof": None if asof is None else str(asof), "top": top}
     if not common.get("save", True):
         return Screen(table, True, days, sizes, selected, opened.id)
