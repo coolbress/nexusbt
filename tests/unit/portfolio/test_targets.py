@@ -72,6 +72,13 @@ def test_fewer_finite_scores_than_n_weigh_one_over_k() -> None:
     assert [(r[1], r[3]) for r in picked(ten, 10)] == [(f"N{i}", 0.25) for i in (3, 2, 1, 0)]
 
 
+def test_a_param_counts_at_its_default() -> None:
+    """3.7 `top(n: int | Param)`: a param no run has set selects its default number (#909)."""
+    rule = nx.top(nx.param(2, name="n"))
+    found = build_targets(frame({"A": 3.0, "B": 9.0, "C": 1.0}), rule, GRID)[0].table
+    assert found["instrument_id"].to_pylist() == ["B", "A"]
+
+
 @pytest.mark.parametrize(("tiebreak", "order"), [(None, [2, 1, 3]), ("id", [1, 2, 3])])
 def test_tiebreak_stable_across_decisions(tiebreak: str | None, order: list[int]) -> None:
     """3.7: the tie key reads the id alone, so three equal scores come in the same order at
