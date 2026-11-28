@@ -1,0 +1,59 @@
+# Golden case G-124 (spec 8.2): annualised ratios under one year, and the zero-variance bound.
+# Expected values are literals; `check/G-124.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-124
+description: >-
+  (a) 60 sessions over 87 calendar days whose daily returns have a sample standard deviation of
+  1%: volatility is still computed, 1% x sqrt(252), and it and the Sharpe carry the label
+  "under one year: 60 sessions". (b) A cash-only KR sleeve of 100,000,000 won earning
+  `cash_rate_bps` 350 with `day_count` 365. Interest is booked half-up to the won at each
+  session start, while rf_t is not rounded, so r_t - rf_t is that rounding alone: its standard
+  deviation is under the bound eps of 5.7 and the Sharpe is "n/a (zero variance)", where the
+  plain ratio would print 3.63. Part (b) is first read by T4.19; M1b books no cash interest.
+spec: "8.2 G-124; 5.7 rows Volatility and Sharpe, 5.6.3 (1)(0) cash interest"
+
+input:
+  a: {sessions: 60, calendar_days: 87, daily_return_std: 0.01}
+  b:
+    capital_minor: 100000000        # KRW, minor unit 1 won
+    cash_rate_bps: 350
+    day_count: 365
+    rounding: half_up
+    # The sessions are this case's choice (8.2 gives the day counts 1, 1, 1, 1, 3): Monday
+    # 2024-01-08 is the run's first session and has no accrual; each later session start
+    # accrues the calendar days since the previous session.
+    sessions: ["2024-01-08", "2024-01-09", "2024-01-10", "2024-01-11", "2024-01-12", "2024-01-15"]
+
+# (a): one row per value. (b): one row per session with an accrual, then the summary rows.
+# Excess returns, their standard deviation and eps are given to 3 significant digits.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (a) 0.01 x sqrt(252) = 0.01 x 15.874508 = 0.158745 (15.87%); 87 days < 365 -> the label
+#   (b) interest = half_up(cash x 0.035 x days / 365); r = interest / cash before;
+#       rf = 0.035 x days / 365; r - rf = (interest - the unrounded interest) / cash before
+#       01-09: 100,000,000 x 0.035 / 365 = 9,589.0411 -> 9,589; -0.0411/100,000,000 = -4.11e-10
+#       01-10: 100,009,589 -> 9,589.9606 -> 9,590; +0.0394/100,009,589 = 3.94e-10
+#       01-11: 100,019,179 -> 9,590.8802 -> 9,591; +0.1198/100,019,179 = 1.20e-9
+#       01-12: 100,028,770 -> 9,591.7999 -> 9,592; +0.2001/100,028,770 = 2.00e-9
+#       01-15: 100,038,362 x 0.035 x 3 / 365 = 28,778.1589 -> 28,778; -0.1589/100,038,362 =
+#              -1.59e-9; cash after 100,067,140
+#       mean = (-4.110 + 3.941 + 11.980 + 20.008 - 15.887)e-10 / 5 = 3.186e-10
+#       deviations (e-10) -7.296, 0.754, 8.794, 16.822, -19.073; squares sum 777.89;
+#       / 4 = 194.47; sqrt = 13.945 -> std 1.39e-9
+#       eps = 0.5 / 100,000,000 x sqrt(5/4) = 5e-9 x 1.118034 = 5.59e-9; 1.39e-9 <= 5.59e-9
+#       the plain ratio: 3.186e-10 / 1.3945e-9 x 15.874508 = 3.63
+expected:
+  - {part: a, metric: volatility, value: 0.158745}
+  - {part: a, metric: volatility_label, value: "under one year: 60 sessions"}
+  - {part: a, metric: sharpe_label, value: "under one year: 60 sessions"}
+  - {part: b, session: "2024-01-09", days: 1, interest_minor: 9589, cash_minor: 100009589, excess_return: -4.11e-10}
+  - {part: b, session: "2024-01-10", days: 1, interest_minor: 9590, cash_minor: 100019179, excess_return: 3.94e-10}
+  - {part: b, session: "2024-01-11", days: 1, interest_minor: 9591, cash_minor: 100028770, excess_return: 1.20e-9}
+  - {part: b, session: "2024-01-12", days: 1, interest_minor: 9592, cash_minor: 100038362, excess_return: 2.00e-9}
+  - {part: b, session: "2024-01-15", days: 3, interest_minor: 28778, cash_minor: 100067140, excess_return: -1.59e-9}
+  - {part: b, metric: excess_std, value: 1.39e-9}
+  - {part: b, metric: epsilon, value: 5.59e-9}
+  - {part: b, metric: sharpe, value: "n/a (zero variance)"}
+  - {part: b, metric: plain_ratio_not_printed, value: 3.63}
