@@ -4,6 +4,7 @@ from the spec's own text."""
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 from collections.abc import Callable
 from dataclasses import replace
@@ -12,8 +13,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import nexusbt.accounting as acct
 from nexusbt.accounting import AccountState
 from nexusbt.execution import _orders as o
+from nexusbt.execution import _sizing as z
 from nexusbt.execution._orders import Side, Status
 
 pytestmark = pytest.mark.unit
@@ -155,3 +158,44 @@ def test_ten_buys_then_one_sell_leave_integer_zero() -> None:
     locked = replace(table((Side.SELL, 7)), qty=np.array([7]), sellable_qty=np.array([5]))
     with pytest.raises(AssertionError, match=r"SELL 7 crosses the holding 7 \(sellable 5\)"):
         o.fill(locked, 0, 7)
+
+
+def closes(x: float, y: float, day: int) -> tuple[acct.Marks, dt.datetime]:
+    """The two instruments' raw closes of `day`, and the instant they became available."""
+    at = dt.datetime(1970, 1, 1, tzinfo=dt.UTC) + dt.timedelta(days=day)
+    seen = np.full(2, day * 86_400_000_000)
+    return acct.Marks(np.arange(2, dtype=np.int32), np.array([x, y]), seen, 0), at
+
+
+def test_frozen_shares_from_decision_value() -> None:
+    # Cash 400,000 won and 60 shares of X at 10,000: V is 1,000,000 won, not the cash.
+    state = replace(AccountState.start(2, 400_000), qty=np.array([60, 0]))
+    marks, at = closes(10_000.0, 2_500.0, 1)
+    v = acct.value(state, marks, acct.FxView(), asof=at).decision_value
+    assert v == 1_000_000
+    target = z.target_shares(np.array([0.5, 0.5]), v, marks.price, np.ones(2, np.int64), 0)
+    assert target.tolist() == [50, 200]  # 500,000 won each (the cash alone would buy 80 of Y)
+    state = z.place(state, target, marks.price, 2)
+    assert state.order_side.tolist() == [Side.SELL, Side.BUY]
+    assert state.order_requested_qty.tolist() == [10, 200]
+    assert state.order_remaining_qty.tolist() == [10, 200]
+    assert state.order_status.tolist() == [Status.NEW] * 2
+    assert state.order_eligible_from_session.tolist() == [2, 2]
+    # The next closes give another V and other targets; the waiting orders keep theirs.
+    marks, at = closes(12_000.0, 2_000.0, 2)
+    v = acct.value(state, marks, acct.FxView(), asof=at).decision_value
+    assert v == 1_120_000
+    again = z.target_shares(np.array([0.5, 0.5]), v, marks.price, np.ones(2, np.int64), 0)
+    assert again.tolist() == [46, 280]
+    assert state.order_requested_qty.tolist() == [10, 200]
+
+
+def test_decision_price_recorded() -> None:
+    # Long 10 of X to short 5, and a buy of 3 of Y: each order carries the raw close of the
+    # decision row of its own instrument, both legs of the sign change included.
+    state = replace(AccountState.start(2, 0), qty=np.array([10, 0]))
+    state = z.place(state, np.array([-5, 3]), np.array([12.2, 50.0]), 7)
+    assert state.order_side.tolist() == [Side.SELL, Side.SELL_SHORT, Side.BUY]
+    assert state.order_requested_qty.tolist() == [10, 5, 3]
+    assert state.order_instrument_idx.tolist() == [0, 0, 1]
+    assert state.order_decision_price.tolist() == [12.2, 12.2, 50.0]
