@@ -37,7 +37,8 @@ def test_need_in_integer_minor_units_terminates() -> None:
     # 1e-6 (5.6.1), and step (2) takes it back: cash is not taken below 0.
     assert allocate([1], [10_000_000.0], 9_999_999) == [0]
     # Cash 5,000 won and 2 shares at 10,000: they need 20,000, so k = 0.25 and 0.5 of a share
-    # is 0. With 10,000 of cash k = 0.5 buys 1, and with 9,999 that 1 is taken back.
+    # is 0. With 10,000 of cash k = 0.5 buys 1; with 9,999, k x f = 0.9999 is further than
+    # 1e-6 from 1 and is 0 in step (1) too. Only the 9,999,999 above reaches step (2).
     assert allocate([2], [10_000.0], 5_000) == [0]
     assert (allocate([2], [10_000.0], 10_000), allocate([2], [10_000.0], 9_999)) == ([1], [0])
     assert allocate([2], [10.0], -5) == [0]  # cash below 0 buys nothing, and it ends
