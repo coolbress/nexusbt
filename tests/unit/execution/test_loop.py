@@ -13,7 +13,7 @@ from nexusbt.accounting import AccountState
 from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
-from nexusbt.execution._loop import PHASES
+from nexusbt.execution._loop import PHASES, one_reason
 from nexusbt.execution._orders import At, Side, Status, Tif
 
 pytestmark = pytest.mark.unit
@@ -137,6 +137,17 @@ def test_phase_order_skeleton() -> None:
         step_session(owed, None, decided, config)
     # `import nexusbt` binds the name (#911 Decisions).
     assert str(nx.describe(nx.execution)).startswith("Status           | Allowed transitions")
+
+
+def test_one_reason_reads_a_rebase_that_cancelled() -> None:
+    # 5.6.2: a session's `blocked` is not recorded where quantity left the order; a rebase is
+    # such an event only with `split_fraction` (#914 Decisions, 6).
+    waits = o.OrderEvent(0, "blocked", "halted", 0, Status.ACCEPTED)
+    for reason, kept in ((None, 2), ("split_fraction", 1)):
+        rebased = o.OrderEvent(0, "order_rebased", reason, int(reason is not None), Status.ACCEPTED)
+        events = [(Phase.SESSION_START, rebased), (Phase.OPEN, waits)]
+        assert len(one_reason(events)) == kept
+        assert one_reason(events)[0] == (Phase.SESSION_START, rebased)
 
 
 def test_new_stock_dividend_shares_sell_at_the_pay_dates_open() -> None:

@@ -8,6 +8,7 @@ import datetime as dt
 import re
 from collections.abc import Callable
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -217,3 +218,62 @@ def test_decision_price_recorded() -> None:
     assert state.order_requested_qty.tolist() == [10, 5, 3]
     assert state.order_instrument_idx.tolist() == [0, 0, 1]
     assert state.order_decision_price.tolist() == [12.2, 12.2, 50.0]
+
+
+def told(events: list[o.OrderEvent]) -> list[tuple[str, str | None, int, str]]:
+    return [(e.kind, e.reason, e.qty, e.status.name) for e in events]
+
+
+def test_rebase_keeps_the_status_and_names_split_fraction() -> None:
+    # #914 Decisions, 5 and 6: a buy of 10 and a 1-for-3 consolidation is 3 / 0 / 0 / 3, still
+    # ACCEPTED, no reason; a buy of 100 in lots of 10 is 33 / 0 / 3 / 30, `split_fraction`.
+    state, events = o.rebase(table((Side.BUY, 10)), 0, Fraction(1, 3), 1)
+    assert (quantities(state), told(events)) == (
+        (3, 0, 0, 3),
+        [("order_rebased", None, 0, "ACCEPTED")],
+    )
+    state, events = o.rebase(table((Side.BUY, 100)), 0, Fraction(1, 3), 10)
+    assert quantities(state) == (33, 0, 3, 30)
+    assert told(events) == [("order_rebased", "split_fraction", 3, "ACCEPTED")]
+    # It ends CANCELLED when 30 of the 33 fill: the last reducing reason is the rebase's.
+    state, event = o.fill(state, 0, 30)
+    assert (quantities(state), event.status) == ((33, 30, 3, 0), Status.CANCELLED)
+    # A NEW order keeps NEW; a cancelled quantity already there is converted, not counted again.
+    new = table((Side.BUY, 100), status=Status.NEW)
+    new, _ = o.qty_cancelled(new, 0, 40, "insufficient_cash")
+    state, events = o.rebase(new, 0, Fraction(2, 1), 1)
+    assert (quantities(state), told(events)) == (
+        (200, 0, 80, 120),
+        [("order_rebased", None, 0, "NEW")],
+    )
+
+
+def test_rebase_of_partly_filled_orders() -> None:
+    # #914's cases to cover: 100 with 40 filled across a 2-for-1 split is 200 / 80 / 0 / 120;
+    # 10 with 5 filled across a 1-for-3 consolidation is 3 / 1 / 1 / 1, the 1 `split_fraction`.
+    cases = ((100, 40, Fraction(2, 1), (200, 80, 0, 120), None),
+             (10, 5, Fraction(1, 3), (3, 1, 1, 1), "split_fraction"))  # fmt: skip
+    for asked, filled, ratio, after, reason in cases:
+        state, _ = o.fill(table((Side.BUY, asked)), 0, filled)
+        state, events = o.rebase(state, 0, ratio, 1)
+        assert (quantities(state), told(events)) == (
+            after, [("order_rebased", reason, after[2], "PARTIALLY_FILLED")])  # fmt: skip
+    # 4 with 3 filled, 1-for-3, is 1 / 1 / 0 / 0: 5.6.2 reads FILLED and 5.6.10 CANCELLED.
+    state, _ = o.fill(table((Side.BUY, 4)), 0, 3)
+    with pytest.raises(NotImplementedError, match=r"5\.6\.2 reads FILLED and 5\.6\.10 CANCELLED"):
+        o.rebase(state, 0, Fraction(1, 3), 1)
+
+
+def test_rebase_to_nothing_ends_cancelled() -> None:
+    # G-122 (c): 9 shares 1-for-100 is 0 / 0 / 0 / 0, and the order ends CANCELLED, not FILLED;
+    # nothing went to `cancelled_qty`, so the rebase itself carries no reason.
+    state, events = o.rebase(table((Side.BUY, 9)), 0, Fraction(1, 100), 1)
+    assert quantities(state) == (0, 0, 0, 0)
+    assert told(events) == [("order_rebased", None, 0, "ACCEPTED"),
+                            ("CANCELLED", "split_fraction", 0, "CANCELLED")]  # fmt: skip
+    # 10 in lots of 10 at 1-for-3 is 3 / 0 / 3 / 0: both events name the fraction.
+    state, events = o.rebase(table((Side.BUY, 10)), 0, Fraction(1, 3), 10)
+    assert (quantities(state), [e.reason for e in events]) == (
+        (3, 0, 3, 0), ["split_fraction", "split_fraction"])  # fmt: skip
+    with pytest.raises(AssertionError, match="is not rebased"):
+        o.rebase(state, 0, Fraction(2, 1), 1)  # an ended order

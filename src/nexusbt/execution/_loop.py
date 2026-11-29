@@ -220,8 +220,14 @@ def step_session(state: AccountState, orders: None, session: SessionInputs,
         state, made = run(state, session, config)
         after.append(state)
         events += [(phase, event) for event in made]
-    # 5.6.2, one reason a session: where quantity left the order, that event is the reason and
-    # the `blocked` one is not recorded; an expiry keeps it, before `EXPIRED`.
-    left = {e.order_seq for _, e in events if e.kind in ("CANCELLED", "REJECTED", "qty_cancelled")}
-    told = tuple((p, e) for p, e in events if e.kind != "blocked" or e.order_seq not in left)
-    return StepResult(state, tuple(after), told, value_minor(state, session))
+    return StepResult(state, tuple(after), one_reason(events), value_minor(state, session))
+
+
+def one_reason(events: list[tuple[Phase, OrderEvent]]) -> tuple[tuple[Phase, OrderEvent], ...]:
+    """5.6.2, one reason a session: where quantity left the order, that event is the reason and
+    the `blocked` one is not recorded; an expiry keeps it, before `EXPIRED`. A rebase is such
+    an event only when it put quantity into `cancelled_qty` (#914 Decisions, 6)."""
+    gone = ("CANCELLED", "REJECTED", "qty_cancelled")
+    left = {e.order_seq for _, e in events
+            if e.kind in gone or (e.kind == "order_rebased" and e.reason)}  # fmt: skip
+    return tuple((p, e) for p, e in events if e.kind != "blocked" or e.order_seq not in left)
