@@ -376,6 +376,132 @@ def test_G46_split_and_dividend_same_day() -> None:  # noqa: N802 - plan T3.9's 
     assert (read[day_before], read[ex]) == (int(state.qty[0]), int(after.qty[0]))
 
 
+def paying(eid: str, cash: float, ex: str, pay: str) -> dict[str, Any]:
+    """A cash dividend of X going ex at the open of `ex` (00:00 UTC), its amount known well
+    before: the TDS row the dividend cases leave to the implementing ticket."""
+    known = dt.datetime(2000, 1, 1, tzinfo=dt.UTC)
+    return {"event_id": eid, "instrument_id": "X", "kind": "cash_dividend",
+            "ts_effective": dt.datetime.fromisoformat(f"{ex}T00:00:00+00:00"),
+            "ts_announced": known, "ts_terms_available": known, "cash_per_share": cash,
+            "pay_date": dt.date.fromisoformat(pay), "status": "effective",
+            "revision_of": None}  # fmt: skip
+
+
+def run_sessions(state: AccountState, rows: list[dict[str, Any]], closes: dict[str, float],
+                 minor_unit: int = 0, calendar: tuple[str, ...] = (),
+                 ) -> dict[str, tuple[AccountState, int]]:  # fmt: skip
+    """The sessions of `closes` through the loop: each one's state and value at its end. The
+    calendar is `calendar`, or those sessions, with the one before the run in front."""
+    days = tuple(map(dt.date.fromisoformat, calendar or closes))
+    opens = [dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in days]
+    before, seen = actions_at(rows, opens[0] - dt.timedelta(days=1)), {}
+    for day, close in closes.items():
+        n, bar = days.index(dt.date.fromisoformat(day)), np.array([float(close)])
+        now = actions_at(rows, opens[n])
+        inputs = SessionInputs(n, bar, bar, bar, np.ones(1, np.int64), minor_unit, actions=now,
+                               before=before, instruments=("X",), prev_mark=bar,
+                               calendar=days)  # fmt: skip
+        result = step_session(state, None, inputs, SimConfig())
+        state, before = result.state, now
+        seen[day] = (state, result.value_minor)
+    return seen
+
+
+def shares(qty: int, cash_minor: int = 0) -> AccountState:
+    held = np.array([qty])
+    return dataclasses.replace(AccountState.start(1, cash_minor), qty=held, sellable_qty=held)
+
+
+def owed(state: AccountState) -> int:
+    return int(state.receivable_amount_minor.sum())
+
+
+def session_rows(seen: dict[str, tuple[AccountState, int]]) -> list[dict[str, Any]]:
+    """The loop's sessions as the rows of G-19 and G-46."""
+    return [{"session": day, "qty": int(s.qty[0]), "receivable_minor": owed(s),
+             "cash_minor": s.cash_minor, "nav_minor": worth}
+            for day, (s, worth) in seen.items()]  # fmt: skip
+
+
+def test_G19() -> None:  # noqa: N802 - plan T3.10a's name
+    """G-19, every row, through the session loop: the receivable of 50,000 won from the
+    ex-date's start is not cash before the pay date's, and the NAV does not move."""
+    case = yaml.safe_load((CASES / "G-19.yaml").read_text(encoding="utf-8"))
+    given, event = case["input"], case["input"]["event"]
+    rows = [paying("G19", event["cash_per_share"], event["ex_date"], event["pay_date"])]
+    closes = {c["session"]: c["close"] for c in given["closes"]}
+    week = tuple(f"2020-01-{d}" for d in ("03", "06", "07", "08", "09"))
+    seen = run_sessions(shares(given["holding"]["qty"]), rows, closes, calendar=week)
+    assert session_rows(seen) == case["expected"]
+    assert len(seen) == 4
+
+
+def g120(part: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """G-120's input of `part` and its expected values by metric."""
+    case = yaml.safe_load((CASES / "G-120.yaml").read_text(encoding="utf-8"))
+    rows = {r["metric"]: r["value"] for r in case["expected"] if r["part"] == part}
+    return case["input"][part], rows
+
+
+def test_G120_dividend_rounded_once() -> None:  # noqa: N802 - plan T3.10a's name
+    """G-120 (c): 3 shares at 0.4 won are one entry of 1 won. The value before rounding has
+    no row (#945, place 12) and is not read."""
+    given, expected = g120("c")
+    rows = [paying("G120c", given["cash_per_share"], "2020-01-06", "2020-01-08")]
+    closes = {"2020-01-06": 1000.0, "2020-01-07": 1000.0}
+    state = run_sessions(shares(given["shares"]), rows, closes)["2020-01-06"][0]
+    per_share = round_minor(np.array([given["cash_per_share"]])).item()
+    assert {"entries": len(state.receivable_amount_minor), "amount_minor": owed(state),
+            "per_share_rounding_wrong": given["shares"] * per_share} == expected  # fmt: skip
+
+
+def test_G120_receivable_to_cash_leaves_nav() -> None:  # noqa: N802 - plan T3.10a's name
+    """G-120 (d): the receivable of 5,000.00 is cash at the start of t; the NAV is the same
+    to the cent. The dividend that makes it is this test's: 50.00 on each of the 100."""
+    given, expected = g120("d")
+    qty, close = given["holding"]["qty"], given["holding"]["close"]
+    each = given["receivable_minor"] / 100 / qty
+    rows = [paying("G120d", each, "2016-02-16", "2016-02-18")]
+    closes = dict.fromkeys(("2016-02-16", "2016-02-17", "2016-02-18"), close)
+    seen = run_sessions(shares(qty, given["cash_minor"]), rows, closes, minor_unit=2)
+    (before, was), (after, worth) = seen["2016-02-17"], seen["2016-02-18"]
+    assert owed(before) == given["receivable_minor"]
+    assert {"nav_before_minor": was, "cash_at_t_minor": after.cash_minor,
+            "receivable_at_t_minor": owed(after), "nav_at_t_minor": worth} == expected  # fmt: skip
+
+
+def test_G120_pay_date_on_a_weekend() -> None:  # noqa: N802 - plan T3.10a's name
+    """G-120 (e): a pay date on Saturday 2016-02-20 pays at Monday's start; until then the
+    receivable is in the NAV. 100 shares at 10.00 a share are this test's."""
+    given, expected = g120("e")
+    rows = [paying("G120e", given["amount_minor"] / 100 / 100, given["ex_date"], given["pay_date"])]
+    closes = dict.fromkeys(("2016-02-16", "2016-02-17", "2016-02-18", "2016-02-19",
+                            "2016-02-22"), 10.0)  # fmt: skip
+    seen = run_sessions(shares(100), rows, closes, minor_unit=2)
+    due = [day for day, (s, _) in seen.items() if owed(s)]
+    paid = next(day for day, (s, _) in seen.items() if s.cash_minor)
+    assert all(worth == 100 * 1000 + given["amount_minor"] for _, worth in seen.values())
+    assert {"paid_at_start_of": paid, "receivable_from": due[0], "receivable_last_close": due[-1],
+            "receivable_minor_until_paid": owed(seen[due[-1]][0]),
+            "cash_change_minor": seen[paid][0].cash_minor} == expected  # fmt: skip
+
+
+def test_G130_amount_of_zero_is_a_zero_receivable() -> None:  # noqa: N802 - plan T3.10a's name
+    """G-130 (a): `cash_per_share` 0.0 books a receivable of 0 cents, and no error."""
+    case = yaml.safe_load((CASES / "G-130.yaml").read_text(encoding="utf-8"))
+    given, (row,) = case["input"], [r for r in case["expected"] if r["part"] == "a"]
+    rows = [paying("G130a", given["a"]["cash_per_share"], "2020-01-06", "2020-01-09")]
+    seen = run_sessions(shares(given["entitled_qty"]), rows, {"2020-01-06": 10.0,
+                        "2020-01-09": 10.0}, minor_unit=2)  # fmt: skip
+    state, worth = seen["2020-01-06"]
+    assert len(state.receivable_amount_minor) == 1
+    assert row == {"part": "a", "moment": "ex_date", "entitled_qty": int(state.qty[0]),
+                   "amount_minor": owed(state), "booked": "receivable",
+                   "in_decision_value": worth == int(state.qty[0]) * 1000 + owed(state),
+                   "error": None}  # fmt: skip
+    assert seen["2020-01-09"][0].receivable_amount_minor.tolist() == []  # paid, as any other
+
+
 def test_G48_appreciation_without_trades() -> None:  # noqa: N802 - plan T3.3's name
     case = yaml.safe_load((CASES / "G-48.yaml").read_text(encoding="utf-8"))
     given, (expected,) = case["input"], case["expected"]
