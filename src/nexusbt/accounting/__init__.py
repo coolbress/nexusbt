@@ -67,7 +67,24 @@ class Valuation:
 
 
 @dataclass(frozen=True, slots=True)
-class BridgeRows: ...
+class BridgeRows:
+    """5.6.9's bridge columns of one sleeve and day, in minor units; `fx` is of the
+    base-currency aggregation."""
+
+    price_pnl: int = 0
+    distributions: int = 0
+    action_corrections: int = 0
+    costs: int = 0
+    financing: int = 0
+    external_flows: int = 0
+    fx: int = 0
+    rounding: int = 0
+
+    @property
+    def total(self) -> int:
+        """The sum INV-06 holds equal to the day's change of `nav_economic`."""
+        return (self.price_pnl + self.distributions + self.action_corrections + self.costs
+                + self.financing + self.external_flows + self.fx + self.rounding)  # fmt: skip
 
 
 def apply_session_start(
@@ -84,13 +101,16 @@ def value(state: AccountState, marks: Marks, fx: FxView, *, asof: dt.datetime) -
     then, and the receivables whose amount was known by then. `fx` is read only where sleeves
     are combined in the base currency, which is not here."""
     cutoff = (asof - _EPOCH) // dt.timedelta(microseconds=1)
-    valid = ~np.isnan(marks.price)  # a session without a close leaves the last valid one (5.6.3)
+    # Oldest first whatever order the rows came in; a session without a close, or with one that
+    # is not a number, leaves the last valid one (5.6.3).
+    rows = np.argsort(marks.ts_available, kind="stable")
+    rows = rows[np.isfinite(marks.price[rows])]
     row = _state.last_known(
-        marks.instrument_idx[valid], marks.ts_available[valid], cutoff, len(state.qty)
+        marks.instrument_idx[rows], marks.ts_available[rows], cutoff, len(state.qty)
     )
     if ((state.qty != 0) & (row < 0)).any():
         raise RuntimeError(f"a held instrument has no close available at {asof.isoformat()}")
-    price = np.append(marks.price[valid], np.nan)[row]  # row -1, not held: a cell not read
+    price = np.append(marks.price[rows], np.nan)[row]  # row -1, not held: a cell not read
     known = state.receivable_ts_known <= cutoff
     owed = state.receivable_amount_minor
     return Valuation(
@@ -102,4 +122,10 @@ def value(state: AccountState, marks: Marks, fx: FxView, *, asof: dt.datetime) -
 
 
 def bridge(prev: Valuation, cur: Valuation, events: Sequence[Event]) -> BridgeRows:
-    raise NotImplementedError
+    """The day's bridge row of one sleeve (5.6.9, INV-06), from the valuation before to this
+    one. Each row is computed on its own, none as what the others leave, so that `total`
+    against the change of `nav_economic` is a check. Without events the day has one amount,
+    the change in the holdings' values; an event's row comes with the ticket that books it."""
+    if events:
+        raise NotImplementedError("the bridge rows of events")
+    return BridgeRows(price_pnl=int((cur.position_minor - prev.position_minor).sum()))
