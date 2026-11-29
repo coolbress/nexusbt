@@ -53,6 +53,32 @@ class AccountState:
     ruined: bool = False
     ruined_session: int = -1
     reserved_minor: int = 0  # short collateral (5.6.7)
+    # The order table (5.6.2), one cell per order; its codes and its state machine are
+    # `nexusbt.execution`'s. The two string tables are the side dictionaries of the ids.
+    _: dataclasses.KW_ONLY
+    order_seq: I64
+    order_instrument_idx: I32
+    order_purpose: I8
+    order_side: I8
+    order_type: I8
+    order_at: I8
+    order_tif: I8
+    order_limit_price: F64
+    order_stop_price: F64
+    order_max_age_sessions: I32  # -1: none
+    order_requested_qty: I64
+    order_filled_qty: I64
+    order_cancelled_qty: I64
+    order_remaining_qty: I64
+    order_trigger_state: I8
+    order_status: I8
+    order_oco_group: I64
+    order_eligible_from_session: I32
+    order_age_sessions: I32
+    order_decision_price: F64
+    order_decision_id_idx: I32
+    order_id: pa.Array
+    decision_id: pa.Array
 
     @classmethod
     def start(cls, n_instruments: int, cash_minor: int) -> AccountState:
@@ -62,12 +88,15 @@ class AccountState:
             return np.full(n, fill, dtype)
 
         n = n_instruments
+        kinds = {"I8": np.int8, "I32": np.int32, "I64": np.int64, "F64": np.float64}
+        orders = {f.name: cells(kinds[f.type]) if f.type in kinds else pa.array([], pa.string())
+                  for f in dataclasses.fields(cls) if f.kw_only}  # fmt: skip
         return cls(
             cash_minor, cells(np.int64, n), cells(np.int64, n), cells(np.int32, n, -1),
             cells(np.float64, n, np.nan), cells(np.float64, n, np.nan), cells(np.int32, n, -1),
             cells(np.int8), cells(np.int32), cells(np.int64), cells(np.int32), cells(np.bool_),
             cells(np.int64), pa.array([], pa.string()), cells(np.int32), cells(np.int64),
-            cells(np.int64), cells(np.int64),
+            cells(np.int64), cells(np.int64), **orders,
         )  # fmt: skip
 
 

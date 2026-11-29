@@ -1797,7 +1797,7 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 
 `Order`(주문 표의 한 행): `order_id`(= sha256(decision_id, instrument_id, purpose, seq)[:16]), `decision_id`, `sleeve_id`, `instrument_id`, `purpose`(rebalance / exit:<rule>), `side`(buy / sell / sell_short / buy_to_cover; 한 주문은 보유 부호를 넘지 않는다 — 롱 10주 → 숏 5주로 가는 의도는 `sell 10` + `sell_short 5` 두 주문이고 여는 쪽은 줄이는 쪽이 끝난 뒤에만 체결, 5.6.7), `type`(market / limit / stop / stop_limit), `at`(open/close; market만), `limit_price`, `stop_price`, `tif`(day/gtc), `max_age_sessions`(`int | None`; 탈출 주문은 늘 None), 수량 넷 `requested_qty`, `filled_qty`, `cancelled_qty`, `remaining_qty`(INV-18: `requested = filled + cancelled + remaining`), `trigger_state`(`untriggered` / `triggered`; stop·stop_limit만), `oco_group`(탈출 주문), `ts_created`, `eligible_from_session`, `age_sessions`, `status`, `decision_price`(판단 행 `row_m(d)`의 원 종가; 탈출 주문은 그 주문을 만든 세션의 원 종가) [SC-11].
 
-세 가지를 따로 둔다: **생애 상태**(`status`, 아래 표), **발동 상태**(`trigger_state`), **수량 회계**(네 수량). 일부 취소(현금 부족, 분할 단주)는 상태 전이가 아니라 수량 사건(`qty_cancelled(reason, qty)`)이고 `cancelled_qty`를 늘리고 `remaining_qty`를 줄인다. `remaining_qty = 0`이 되면 끝 상태로 간다: `filled_qty = requested_qty`면 `FILLED`, 아니면 `CANCELLED`(마지막 줄인 이유).
+세 가지를 따로 둔다: **생애 상태**(`status`, 아래 표), **발동 상태**(`trigger_state`), **수량 회계**(네 수량). 일부 취소(현금 부족, 분할 단주)는 상태 전이가 아니라 수량 사건(`qty_cancelled(reason, qty)`)이고 `cancelled_qty`를 늘리고 `remaining_qty`를 줄인다. `remaining_qty = 0`이 되면 끝 상태로 간다: `filled_qty = requested_qty`이고 `requested_qty > 0`이면 `FILLED`, 아니면 `CANCELLED`(마지막 줄인 이유); 그래서 분할이나 병합이 수량 0으로 리베이스한 주문은 0 가운데 0을 채운 `FILLED`가 아니라 `CANCELLED(split_fraction)`으로 끝난다(5.6.10; G-122 (c), G-138 (c)) [#911, 결정 2026-11-29]. **취소된 주문은 남은 수량을 두지 않는다** [#911, 결정 2026-11-29]: 새 판단이 교체한 주문(`replaced`)처럼 통째로 `CANCELLED`가 되는 주문은 `remaining_qty`를 `cancelled_qty`로 옮기고 `filled_qty`는 그대로 둔다: 체결이 없는 500주 주문은 500 / 0 / 500 / 0(requested / filled / cancelled / remaining)으로, 200주가 체결된 주문은 500 / 200 / 300 / 0으로 끝난다. 그래서 `remaining_qty > 0`은 언제나 아직 체결될 수 있는 주문을 뜻한다.
 
 | 상태 | 들어가는 조건 |
 |---|---|
@@ -1807,7 +1807,7 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 | `PARTIALLY_FILLED` | 일부 체결, 남은 수량 > 0 |
 | `FILLED` | 남은 수량 0 (끝) |
 | `CANCELLED` | 새 판단이 교체(`replaced`), 같은 판단의 새 주문표가 대체(`superseded`, 5.9.6 규칙 1), 슬리브 파산(`ruined`, 리밸런싱 주문만), 보유 소멸(`position_closed`), OCO 상대가 보유를 0으로 만듦(`oco`), 상장폐지(`delisted`), 남은 수량 전부가 수량 사건으로 줄어 0(`insufficient_cash` 등) (끝; `filled_qty`는 그대로 기록) |
-| `EXPIRED` | day 주문 세션 끝, **리밸런싱** GTC가 `max_age_sessions` 도달(기본 20). `purpose = exit:*` 주문은 만료되지 않는다(P-STATE가 exit → EXPIRED 전이를 금지) (끝) |
+| `EXPIRED` | day 주문 세션 끝, **리밸런싱** GTC가 `max_age_sessions` 도달(기본 20: 한 달쯤의 거래일이고, 설정 `[execution] max_order_age_sessions`로 바꿀 수 있다; 나이는 거래 정지 중에도 센다 [#911, 결정 2026-11-28]). `purpose = exit:*` 주문은 만료되지 않는다(P-STATE가 exit → EXPIRED 전이를 금지) (끝) |
 | `REJECTED` | 수량이 단위 반올림 뒤 0, 종목이 집행 세션에 존재하지 않음 (끝) |
 
 허용 전이: NEW→ACCEPTED|CANCELLED|REJECTED, ACCEPTED→TRIGGERED|PARTIALLY_FILLED|FILLED|CANCELLED|EXPIRED, TRIGGERED→PARTIALLY_FILLED|FILLED|CANCELLED|EXPIRED, PARTIALLY_FILLED→PARTIALLY_FILLED|FILLED|CANCELLED|EXPIRED. 발동된 주문의 PARTIALLY_FILLED는 `trigger_state = triggered`를 유지한다. 다른 전이와 INV-18 위반은 `AssertionError`(엔진 버그). 상태와 별도로 세션별 사건 `blocked(reason)`를 남긴다(이유는 아래 표). 환매가 숏 크기를 넘는 몫은 수량 사건 `qty_cancelled(over_cover)`. 주문 의도를 아예 만들지 않은 경우는 판단 사건 `order_suppressed(reason)`(small / band / band_entry / override / ruined), 가격을 격자에 맞춘 경우는 주문 사건 `price_rounded`(원값 `*_unrounded`). `no_open` = 그 행의 `open`이 null, `no_range` = `high`나 `low`가 null(행의 null; bars에 그 값이 하나도 없는 것은 4.4 3단계의 일).
