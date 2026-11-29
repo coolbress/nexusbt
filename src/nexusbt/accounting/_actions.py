@@ -58,7 +58,9 @@ def convert_holding(
             raise NotImplementedError("a fraction's cash without a previous raw close")
         unrounded = _ratios.cash_in_lieu(held, fraction, ratio, prev_close, minor_unit)
     paid = int(_state.round_minor(np.array([unrounded]))[0])
-    cash, _ = _state.book(state.cash_minor, paid)  # mandatory: booked even when cash is short
+    cash, shortfall = _state.book(state.cash_minor, paid)
+    if shortfall:  # 5.6.7's list of mandatory obligations does not name it
+        raise NotImplementedError("a short's fraction paid beyond the cash")
     locked = qty - held if qty > held > 0 and locked_until_session > session else 0
     columns = {name: getattr(state, name).copy() for name in (
         "qty", "sellable_qty", "locked_until_session", "avg_cost", "high_water_close",
@@ -67,8 +69,9 @@ def convert_holding(
     columns["sellable_qty"][i] = max(qty - locked, 0)  # a long holding's
     if locked:
         columns["locked_until_session"][i] = locked_until_session
-    for name in ("avg_cost", "high_water_close"):  # `price / ratio`, by the exact ratio
-        columns[name][i] = columns[name][i] * ratio.denominator / ratio.numerator
+    for name in ("avg_cost", "high_water_close"):
+        if math.isfinite(price := float(columns[name][i])):  # the float64 nearest `price / ratio`
+            columns[name][i] = float(Fraction(price) / ratio)
     if qty == 0:  # nothing is held: the cells of an instrument that never was
         columns["avg_cost"][i] = columns["high_water_close"][i] = np.nan
         columns["opened_session"][i] = -1

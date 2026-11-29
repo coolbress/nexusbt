@@ -65,7 +65,10 @@ def event_ratio(event_id: str, ratio_num: int | None, ratio_den: int | None,
     if decimal is None:
         raise e13("no exact ratio and no f64 ratio to read literally", fix=FIX_LITERAL)
     if not (math.isfinite(decimal) and decimal > 0):  # 5.6.1 (1): a ratio is positive
-        raise e13(f"the decimal ratio {float(decimal)!r}, which is not a positive finite number")
+        raise e13(f"the decimal ratio {float(decimal)!r}, which is not a positive finite number",
+                  why="a share ratio is a positive number, and under decimal_ratio = 'literal'"
+                  " the decimal is read as it is written (5.6.1)",
+                  column="share_factor, ratio_new_per_old")  # fmt: skip
     # `repr` is the shortest notation that reads back as the same float; `Decimal` writes an
     # exponent out, so 0.333 is 333/1000 and 1e-05 is 1/100000. The 1 of `1 + r` is added to
     # the fraction: as a float64 sum, 1 + 0.14 would read back as 1.1400000000000001.
@@ -81,8 +84,10 @@ def decimal_column(kind: str, share_factor: float | None,
                    ratio_new_per_old: float | None) -> tuple[float | None, bool]:  # fmt: skip
     """`event_ratio`'s `decimal` and `plus_one` for a row (5.6.10, 4.6): `share_factor`, and
     where the row has none, for a split-type kind, `ratio_new_per_old`, to which a stock
-    dividend or a bonus issue adds the old share."""
-    if share_factor is not None or kind not in SPLIT_TYPE:
+    dividend or a bonus issue adds the old share. Another kind's ratio is 5.6.12's."""
+    if kind not in SPLIT_TYPE:
+        raise NotImplementedError(f"the decimal ratio of a {kind}: 5.6.12")
+    if share_factor is not None:
         return share_factor, False
     return ratio_new_per_old, ratio_new_per_old is not None and kind in SPLIT_TYPE[3:]
 
@@ -107,6 +112,7 @@ def cash_in_lieu(qty: int, fraction: Fraction, ratio: Fraction, prev_close: floa
     return sign * float(fraction / ratio) * prev_close * 10.0**minor_unit
 
 
+WHY = "share quantities are computed from the exact ratio only (5.6.1, TDS 5.11 A010)"
 FIX = ("correct the row in the producer's package and build it again; a missing or disagreeing"
        " ratio follows [corporate_actions] decimal_ratio (5.6.1)")  # fmt: skip
 #: 5.6.1 (1): "fix: the default `exclude_instrument`, or a package with the ratio", in the
@@ -116,13 +122,14 @@ FIX_LITERAL = ("use the default [corporate_actions] decimal_ratio = 'exclude_ins
 
 
 def _e13(event_id: str, snapshot: str, producer: str, what: str,
-         fix: str = FIX) -> AccountingDataError:  # fmt: skip
+         fix: str = FIX, why: str = WHY,
+         column: str = "ratio_num, ratio_den") -> AccountingDataError:  # fmt: skip
     return AccountingDataError(
         what=f"corporate action {event_id} has {what}",
         where=f"snapshot {snapshot} corporate_actions, event_id={event_id}",
-        why="share quantities are computed from the exact ratio only (5.6.1, TDS 5.11 A010)",
+        why=why,
         fix=fix,
         more="spec 5.6.1 and 5.6.10; tds check <package> --level full",
-        layer=f"data — snapshot {snapshot} / corporate_actions / column ratio_num, ratio_den"
+        layer=f"data — snapshot {snapshot} / corporate_actions / column {column}"
         f" / producer {producer}",
     )

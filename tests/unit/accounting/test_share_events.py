@@ -31,7 +31,10 @@ def test_average_cost_that_does_not_divide() -> None:
     assert state.avg_cost[0] == 1000 / 3 == 333.3333333333333
     assert state.high_water_close[0] == 1000 / 3
     assert (state.cash_minor, change.cash_in_lieu_minor, change.locked_qty) == (0, 0, 0)
-    assert state.avg_cost[0] * 300 == pytest.approx(100 * 1000.0, abs=1e-9)  # the cost is kept
+    # The quotient is rounded once: 13,437.29 by 3/7 is 31,353.67666666667, where the product
+    # by 7 divided by 3 in floats gives 31,353.676666666666.
+    state, _ = convert_holding(holding(30, 13437.29), 0, Fraction(3, 7), 1.0, 0, session=5)
+    assert state.avg_cost[0] == 31353.67666666667 != 13437.29 * 7 / 3
 
 
 def test_stock_dividend_fraction_is_paid_in_cash() -> None:
@@ -55,6 +58,9 @@ def test_short_holding_pays_the_fraction_and_locks_nothing() -> None:
     state, change = convert_holding(holding(-100), 0, Fraction(110, 100), 1000.0, 0, session=5,
                                     locked_until_session=8)  # fmt: skip
     assert (int(state.qty[0]), change.locked_qty, int(state.sellable_qty[0])) == (-110, 0, 0)
+    # 5.6.7 does not list the fraction among the obligations booked beyond the cash.
+    with pytest.raises(NotImplementedError, match="paid beyond the cash"):
+        convert_holding(holding(-7, 900.0, 500), 0, Fraction(1, 3), 1000.0, 0, session=5)
 
 
 def test_holding_converted_to_nothing_leaves_empty_cells() -> None:
@@ -74,6 +80,13 @@ def test_new_shares_are_locked_until_their_session() -> None:
     assert int(unlock(state, 7).sellable_qty[0]) == 100
     opened = unlock(state, 8)
     assert (int(opened.sellable_qty[0]), int(opened.locked_until_session[0])) == (110, -1)
+    # Each instrument by its own session, and a locked holding partly sold: 40 held, 30 sellable.
+    three = replace(AccountState.start(3, 0), qty=np.array([40, 220, 50]),
+                    sellable_qty=np.array([30, 200, 50]),
+                    locked_until_session=np.array([4, 6, -1], np.int32))  # fmt: skip
+    due = unlock(three, 4)
+    assert due.sellable_qty.tolist() == [40, 200, 50]
+    assert due.locked_until_session.tolist() == [-1, 6, -1]
     for until in (-1, 5):
         free, change = convert_holding(holding(100), 0, Fraction(110, 100), 11_000.0, 0,
                                        session=5, locked_until_session=until)  # fmt: skip

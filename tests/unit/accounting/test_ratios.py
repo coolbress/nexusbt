@@ -93,11 +93,15 @@ def test_invalid_exact_ratio_rejected_E13() -> None:  # noqa: N802 - plan T3.9's
     # #914 Decisions, 10 (a): under `literal` a decimal that is no positive finite number
     # stops, where 0.0 once read as the ratio 0 and took a holding to nothing.
     for decimal, shown in ((0.0, "0.0"), (-0.5, "-0.5"), (math.nan, "nan"), (math.inf, "inf")):
-        with pytest.raises(AccountingDataError) as raised:
-            event_ratio("CA-7", None, None, decimal, LITERAL)
-        assert raised.value.parts["what"] == (
-            f"corporate action CA-7 has the decimal ratio {shown}, which is not a positive"
-            " finite number")  # fmt: skip
+        for plus_one in (False, True):  # a stock dividend's r is the decimal read, not 1 + r
+            with pytest.raises(AccountingDataError) as raised:
+                event_ratio("CA-7", None, None, decimal, LITERAL, plus_one=plus_one)
+            assert raised.value.parts["what"] == (
+                f"corporate action CA-7 has the decimal ratio {shown}, which is not a positive"
+                " finite number")  # fmt: skip
+    assert raised.value.layer == ("data — snapshot - / corporate_actions / column share_factor,"
+                                  " ratio_new_per_old / producer -")  # fmt: skip
+    assert raised.value.parts["why"].startswith("a share ratio is a positive number")
 
 
 def test_literal_reads_share_factor_then_new_per_old() -> None:
@@ -109,7 +113,8 @@ def test_literal_reads_share_factor_then_new_per_old() -> None:
     assert decimal_column("stock_dividend", 1.1, 0.14) == (1.1, False)
     assert decimal_column("bonus_issue", None, 0.5) == (0.5, True)
     assert decimal_column("stock_dividend", None, None) == (None, False)
-    assert decimal_column("rights_issue", None, 0.2) == (None, False)
+    with pytest.raises(NotImplementedError, match="ratio of a stock_merger"):
+        decimal_column("stock_merger", None, 0.5)
     # (c): the 1 is added exactly. 1 + 0.14 as a float64 is 1.1400000000000001.
     assert repr(1 + 0.14) == "1.1400000000000001"
     found = event_ratio("e", None, None, 0.14, LITERAL, plus_one=True)
