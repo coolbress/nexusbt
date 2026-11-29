@@ -5,6 +5,7 @@ from the spec's own text."""
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -42,17 +43,35 @@ def test_allowed_transitions_only() -> None:
     assert len(allowed) == 16  # 3 from NEW, 5 from ACCEPTED, 4 each from the other two
     assert [s.name for s in Status] == ["NEW", "ACCEPTED", "TRIGGERED", "PARTIALLY_FILLED",
                                         "FILLED", "CANCELLED", "EXPIRED", "REJECTED"]  # fmt: skip
+    table_pairs = {(a.name, b.name) for a, to in o.TRANSITIONS.items() for b in to}
+    assert table_pairs == allowed
+    # Each function that enters a status does so only along that list, from every status.
+    enter: dict[Status, Callable[[AccountState], tuple[AccountState, o.OrderEvent]]]
+    enter = {Status.ACCEPTED: lambda s: o.move(s, 0, Status.ACCEPTED),
+             Status.TRIGGERED: lambda s: o.move(s, 0, Status.TRIGGERED),
+             Status.PARTIALLY_FILLED: lambda s: o.fill(s, 0, 200),
+             Status.FILLED: lambda s: o.fill(s, 0, 500),
+             Status.CANCELLED: lambda s: o.cancel(s, 0, "replaced")}  # fmt: skip
     for was in Status:
-        for to in Status:
+        for to, call in enter.items():
             state = table((Side.BUY, 500), status=was)
             if (was.name, to.name) in allowed:
-                assert Status(o.move(state, 0, to)[0].order_status[0]) is to
+                assert Status(call(state)[0].order_status[0]) is to
             else:
-                with pytest.raises(AssertionError, match=f"{was.name} -> {to.name} is not a"):
-                    o.move(state, 0, to)
-    # A fill is a transition too: an order not yet accepted cannot fill.
-    with pytest.raises(AssertionError, match="NEW -> FILLED"):
-        o.fill(table((Side.BUY, 500), status=Status.NEW), 0, 500)
+                with pytest.raises(AssertionError, match=r"is not a transition|is an end status"):
+                    call(state)
+    # A status that says something about the quantities is not entered without them, an
+    # ended order takes no quantity event, and a trigger is kept.
+    for to in (Status.PARTIALLY_FILLED, Status.FILLED, Status.CANCELLED, Status.EXPIRED,
+               Status.REJECTED):  # fmt: skip
+        with pytest.raises(AssertionError, match=f"{to.name} is not entered without"):
+            o.move(table((Side.BUY, 500)), 0, to)
+    ended = o.cancel(table((Side.BUY, 500)), 0, "replaced")[0]
+    with pytest.raises(AssertionError, match="CANCELLED is an end status"):
+        o.qty_cancelled(ended, 0, 1, "insufficient_cash")
+    stop = o.fill(o.move(table((Side.BUY, 500)), 0, Status.TRIGGERED)[0], 0, 200)[0]
+    assert (int(stop.order_status[0]), int(stop.order_trigger_state[0])) == (
+        Status.PARTIALLY_FILLED, o.TriggerState.TRIGGERED)  # fmt: skip
     names = set(re.findall(r"^\| `(\w+)` \| (?:`|a |an |the )", SPEC, re.M))
     assert names >= o.REASONS
     assert len(o.REASONS) == 41
@@ -130,3 +149,7 @@ def test_ten_buys_then_one_sell_leave_integer_zero() -> None:
     more, _ = o.fill(more, 0, 7)
     with pytest.raises(AssertionError, match="SELL 8 crosses the holding 7"):
         o.fill(more, 1, 8)
+    # Nor does it take shares that are not sellable: 7 held, 5 of them sellable.
+    locked = replace(table((Side.SELL, 7)), qty=np.array([7]), sellable_qty=np.array([5]))
+    with pytest.raises(AssertionError, match=r"SELL 7 crosses the holding 7 \(sellable 5\)"):
+        o.fill(locked, 0, 7)

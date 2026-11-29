@@ -88,6 +88,8 @@ def _apply(state: AccountState, row: int, kind: str, reason: str | None, to: Sta
                   for k in ("requested", "filled", "cancelled", "remaining")]  # fmt: skip
     requested, done, gone, left = quantities
     moved = filled + cancelled
+    if not TRANSITIONS[was]:
+        raise AssertionError(f"order {seq}: {was.name} is an end status")
     if min(quantities) < 0 or requested != done + gone + left or not 0 <= moved <= left:
         raise AssertionError(f"order {seq}: INV-18 broken: {quantities}, moving {moved}")
     if reason is not None and reason not in REASONS:
@@ -106,8 +108,18 @@ def _apply(state: AccountState, row: int, kind: str, reason: str | None, to: Sta
 
 
 def move(state: AccountState, row: int, to: Status) -> tuple[AccountState, OrderEvent]:
-    """A status transition that moves no quantity, such as `NEW` to `ACCEPTED`."""
-    return _apply(state, row, to.name, None, to)
+    """A status transition that moves no quantity: to `ACCEPTED`, or to `TRIGGERED`, which
+    also sets the trigger state for good. The other statuses say something about the
+    quantities, so each is entered by the function that moves them."""
+    if to not in (Status.ACCEPTED, Status.TRIGGERED):
+        seq = int(state.order_seq[row])
+        raise AssertionError(f"order {seq}: {to.name} is not entered without its quantities")
+    state, event = _apply(state, row, to.name, None, to)
+    if to is Status.TRIGGERED:
+        triggered = state.order_trigger_state.copy()
+        triggered[row] = TriggerState.TRIGGERED
+        state = dataclasses.replace(state, order_trigger_state=triggered)
+    return state, event
 
 
 def qty_cancelled(
@@ -127,8 +139,10 @@ def cancel(state: AccountState, row: int, reason: str) -> tuple[AccountState, Or
 
 def fill(state: AccountState, row: int, qty: int) -> tuple[AccountState, OrderEvent]:
     """`qty` shares fill: the order's quantities, its status (`PARTIALLY_FILLED` while some
-    remains) and the holding, whose sign an order does not cross. Shares bought are sellable at
-    once (the immediate-settlement model). The price, the cash and `avg_cost` are the fill's."""
+    remains) and the holding, whose sign an order does not cross and of which a sell takes
+    no more than is sellable; that the caller's quantity respects both is `blocked` and
+    `over_cover`'s work. Shares bought are sellable at once (the immediate-settlement model).
+    The price, the cash and `avg_cost` are the fill's."""
     seq, side = int(state.order_seq[row]), Side(int(state.order_side[row]))
     left = int(state.order_remaining_qty[row]) - qty
     to = Status.PARTIALLY_FILLED if left > 0 else None
@@ -140,9 +154,12 @@ def fill(state: AccountState, row: int, qty: int) -> tuple[AccountState, OrderEv
     signed = qty if side in (Side.BUY, Side.BUY_TO_COVER) else -qty
     kept = {Side.BUY: held >= 0, Side.SELL: held + signed >= 0, Side.SELL_SHORT: held <= 0,
             Side.BUY_TO_COVER: held + signed <= 0}  # fmt: skip
-    if not kept[side]:
-        raise AssertionError(f"order {seq}: {side.name} {qty} crosses the holding {held}")
     holding, sellable = state.qty.copy(), state.sellable_qty.copy()
+    if not kept[side] or (side is Side.SELL and qty > sellable[i]):
+        raise AssertionError(
+            f"order {seq}: {side.name} {qty} crosses the holding {held} (sellable {sellable[i]})"
+        )
     holding[i] += signed
-    sellable[i] += signed
+    if side in (Side.BUY, Side.SELL):  # the sellable quantity is a long holding's
+        sellable[i] += signed
     return dataclasses.replace(state, qty=holding, sellable_qty=sellable), event
