@@ -18,7 +18,7 @@ import nexusbt.accounting as acct
 from nexusbt.accounting import AccountState
 from nexusbt.execution import _orders as o
 from nexusbt.execution import _sizing as z
-from nexusbt.execution._orders import Side, Status
+from nexusbt.execution._orders import OrderType, Purpose, Side, Status
 
 pytestmark = pytest.mark.unit
 SPEC = (Path(__file__).parents[3] / "docs/spec/engine-spec-v3.4.md").read_text(encoding="utf-8")
@@ -235,7 +235,7 @@ def test_rebase_keeps_the_status_and_names_split_fraction() -> None:
     state, events = o.rebase(table((Side.BUY, 100)), 0, Fraction(1, 3), 10)
     assert quantities(state) == (33, 0, 3, 30)
     assert told(events) == [("order_rebased", "split_fraction", 3, "ACCEPTED")]
-    # It ends CANCELLED when 30 of the 33 fill: the last reducing reason is the rebase's.
+    # It ends CANCELLED, not FILLED, when 30 of the 33 fill: the 3 the rebase took stay cancelled.
     state, event = o.fill(state, 0, 30)
     assert (quantities(state), event.status) == ((33, 30, 3, 0), Status.CANCELLED)
     # A NEW order keeps NEW; a cancelled quantity already there is converted, not counted again.
@@ -277,3 +277,9 @@ def test_rebase_to_nothing_ends_cancelled() -> None:
         (3, 0, 3, 0), ["split_fraction", "split_fraction"])  # fmt: skip
     with pytest.raises(AssertionError, match="is not rebased"):
         o.rebase(state, 0, Fraction(2, 1), 1)  # an ended order
+    # A price, or an exit order's size (5.6.2a (3)), is not converted here: it stops.
+    limit = replace(table((Side.BUY, 10)), order_type=np.array([OrderType.LIMIT], np.int8))
+    exit_ = replace(table((Side.BUY, 10)), order_purpose=np.array([Purpose.EXIT], np.int8))
+    for other in (limit, exit_):
+        with pytest.raises(NotImplementedError, match=r"across a share event: T3\.6"):
+            o.rebase(other, 0, Fraction(2, 1), 1)

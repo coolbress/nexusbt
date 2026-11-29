@@ -199,6 +199,10 @@ def rebase(state: AccountState, row: int, ratio: Fraction,
     requested, done, gone, left = (int(getattr(state, f"order_{k}_qty")[row]) for k in names)
     if not TRANSITIONS[was] or lot <= 0 or requested != done + gone + left:
         raise AssertionError(f"order {seq}: {was.name}, lot {lot}, is not rebased")
+    if state.order_type[row] != OrderType.MARKET or state.order_purpose[row] != Purpose.REBALANCE:
+        raise NotImplementedError(
+            "a limit or stop price, or an exit order, across a share event: T3.6"
+        )
     num, den = ratio.numerator, ratio.denominator
     after = [requested * num // den, done * num // den, 0, (left * num // den) // lot * lot]
     after[2] = after[0] - after[1] - after[3]  # never below 0: floor(a) + floor(b) <= floor(a + b)
