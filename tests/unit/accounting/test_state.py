@@ -53,12 +53,25 @@ def test_money_is_integer_minor_units() -> None:
 
 def test_minor_unit_rounding_half_up() -> None:
     # Half-even would give 0, 2, 2 for the first three, and 0 and -2 for the two negatives.
-    amounts = np.array([0.5, 1.5, 2.5, 2.4999999, -0.5, -2.5, 0.0])
+    amounts = np.array([0.5, 1.5, 2.5, 2.49, -0.5, -2.5, 0.0])
     rounded = round_minor(amounts)
     assert rounded.dtype == np.int64
     assert rounded.tolist() == [1, 2, 3, 2, -1, -3, 0]
     # Once, on the entry (G-120 (c)): 3 shares x 0.4 won is 1 won, not 3 x round(0.4) = 0.
     assert round_minor(np.array([3 * 0.4])).tolist() == [1]
+    # 1e-6 or less short of a half is the half (#910 Decisions): 1 share at 1.005 dollars is
+    # 100.49999999999999 cents as a float64 and 101 cents booked; further below, it is not.
+    assert 1.005 * 100 == 100.49999999999999
+    short = np.array([1.005 * 100, -1.005 * 100, 100.4999995, 100.499998, 0.4999995])
+    assert round_minor(short).tolist() == [101, -101, 101, 100, 1]
+    # The same through a valuation, each holding on its own: 1.005, 3 x 1.005 and 0.285 dollars.
+    held = valued(replace(AccountState.start(3, 0), qty=np.array([1, 3, 1])),
+                  [(0, 1.005, D3), (1, 1.005, D3), (2, 0.285, D3)], D3, minor_unit=2)  # fmt: skip
+    assert held.position_minor.tolist() == [101, 302, 29]
+    # Per position, then added (5.6.9): two holdings of 12.5 cents are 13 + 13, not 25.
+    pair = valued(replace(AccountState.start(2, 0), qty=np.array([1, 1])),
+                  [(0, 0.125, D3), (1, 0.125, D3)], D3, minor_unit=2)  # fmt: skip
+    assert pair.decision_value == 26
 
 
 def test_decision_value_excludes_unknown_entitlements() -> None:

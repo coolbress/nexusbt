@@ -19,6 +19,8 @@ I32 = npt.NDArray[np.int32]
 I64 = npt.NDArray[np.int64]
 F64 = npt.NDArray[np.float64]
 Flags = npt.NDArray[np.bool_]
+#: 5.6.1: how far below a half, in minor units, an amount still rounds up (#910 Decisions).
+HALF_TOLERANCE = 1e-6
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -71,10 +73,13 @@ class AccountState:
 
 def round_minor(unrounded: F64) -> I64:
     """An entry's amount, in minor units before rounding, rounded once and half up: a half goes
-    away from zero. The mode every entry of M1b takes; a pack's `[rounding]` comes with T3.23."""
+    away from zero, and a value 1e-6 or less short of a half is the half (a float64 product such
+    as 1.005 x 100 = 100.49999999999999 is 101). The mode every entry of M1b takes; a pack's
+    `[rounding]` comes with T3.23."""
     size = np.abs(unrounded)
     whole = np.floor(size)
-    rounded: I64 = (np.sign(unrounded) * (whole + (size - whole >= 0.5))).astype(np.int64)
+    up = size - whole >= 0.5 - HALF_TOLERANCE
+    rounded: I64 = (np.sign(unrounded) * (whole + up)).astype(np.int64)
     return rounded
 
 
