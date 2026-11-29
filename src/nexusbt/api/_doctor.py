@@ -72,7 +72,7 @@ def _demo(data_root: str | None, new_family: str | None) -> str:
         raise _refused("--demo with --new-family", "run them as two commands", one)
     if TOML.exists():
         raise _refused(f"{TOML} already exists", "keep it, or delete it and run init again")
-    if DEMO.exists():
+    if DEMO.exists() or DEMO.is_symlink():  # a link to nowhere is a name taken too
         fix = f"keep it and run init --data-root {DEMO}, or delete it and run init --demo again"
         raise _refused(f"{DEMO} already exists", fix, one, where=f"{DEMO} in the working folder")
     from nexusbt.testing import synth  # exchange_calendars: loaded for this command only

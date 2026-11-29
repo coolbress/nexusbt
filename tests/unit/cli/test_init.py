@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import uuid
 from contextlib import closing
@@ -134,7 +135,11 @@ def test_demo_writes_snapshot_that_opens(
         assert main(["init", "--demo", *argv]) == 1
         said = capsys.readouterr().err.splitlines()
         assert (said[2], said[5]) == (f"  what   {what}", f"  fix    {fix}")
-    assert [p.name for p in tmp_path.iterdir()] == ["demo-snapshot"]  # no file, no `.writing`
+    shutil.rmtree(tmp_path / "demo-snapshot")
+    (tmp_path / "demo-snapshot").symlink_to("nowhere")  # a link to nothing: the name is taken
+    assert main(["init", "--demo"]) == 1
+    assert "demo-snapshot already exists" in capsys.readouterr().err
+    assert [p.name for p in tmp_path.iterdir()] == ["demo-snapshot"]  # nothing generated
 
 
 def test_init_writes_the_family_when_the_data_root_is_not_there(project: Path) -> None:
