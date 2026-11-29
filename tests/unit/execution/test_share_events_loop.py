@@ -1,0 +1,120 @@
+"""Spec 5.6.3 (1)(a), 5.6.10, 5.3.3a (6): the session loop reads the resolver at a session's
+start and applies the share events that take effect there (T3.9, #914). One instrument X in
+won, sessions Monday 1 to Wednesday 3 of 2020-01-06; every expected number is by hand."""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+from typing import Any
+
+import numpy as np
+import pyarrow as pa
+import pytest
+
+from nexusbt.accounting import AccountState
+from nexusbt.contracts import ActionsAt, ResolvedActions, SessionInputs
+from nexusbt.execution import SimConfig, step_session
+from nexusbt.execution import _orders as o
+from nexusbt.execution._orders import Side
+from nexusbt_tds.actions import resolve
+
+pytestmark = pytest.mark.unit
+NAN = float("nan")
+OPEN = {n: dt.datetime(2020, 1, 5 + n, tzinfo=dt.UTC) for n in (1, 2, 3)}  # 09:00 in Seoul
+
+
+def event(eid: str, kind: str, day: int, num: int, den: int, **more: Any) -> dict[str, Any]:
+    """A `corporate_actions` row effective at the open of session `day`, known well before."""
+    known = dt.datetime(2019, 12, 20, 7, tzinfo=dt.UTC)
+    return {"event_id": eid, "instrument_id": "X", "kind": kind, "ts_effective": OPEN[day],
+            "ts_announced": known, "ts_terms_available": known, "ratio_num": num,
+            "ratio_den": den, "status": "effective", "revision_of": None,
+            "cash_per_share": None} | more  # fmt: skip
+
+
+def at(day: int, rows: list[dict[str, Any]]) -> ActionsAt:
+    keys = dict.fromkeys(k for r in rows for k in r)  # every column, not the first row's alone
+    table = pa.Table.from_pylist([dict.fromkeys(keys) | r for r in rows])
+    return ActionsAt(OPEN[day], ResolvedActions(resolve(table, OPEN[day]).chains))
+
+
+def step(state: AccountState, day: int, rows: list[dict[str, Any]], prev_mark: float,
+         mark: float) -> AccountState:  # fmt: skip
+    """Session `day`, halted (no open, no close) and valued at `mark`."""
+    bar = np.array([NAN])
+    inputs = SessionInputs(day, bar, bar, np.array([mark]), np.ones(1, np.int64), 0,
+                           actions=at(day, rows), before=at(day - 1, rows) if day > 1 else None,
+                           instruments=("X",), prev_mark=np.array([prev_mark]))  # fmt: skip
+    return step_session(state, None, inputs, SimConfig()).state
+
+
+def held(qty: int) -> AccountState:
+    shares = np.array([qty])
+    return dataclasses.replace(AccountState.start(1, 0), qty=shares, sellable_qty=shares)
+
+
+def test_fraction_at_the_last_valid_close() -> None:
+    # #914 Decisions, 12: 7 shares, Monday's close 1,000, Tuesday halted, a 1-for-3 consolidation
+    # on Wednesday: 2 shares and a third of a new share at 1,000 x 3, 1,000 won.
+    rows = [event("C", "reverse_split", 3, 1, 3)]
+    state = step(step(held(7), 2, rows, 1000.0, 1000.0), 3, rows, 1000.0, 3000.0)
+    assert (int(state.qty[0]), state.cash_minor) == (2, 1_000)
+    # Decisions, 15: a 2-for-1 split on Tuesday, halted, makes 14 shares and the stale mark
+    # 1,000 x 0.5; Wednesday's fraction, two thirds of a new share, is paid at 500 x 3, 1,000
+    # won: 4 x 1,500 + 1,000 = 7,000, what 7 shares at 1,000 were worth.
+    rows = [event("S", "split", 2, 2, 1), *rows]
+    tuesday = step(held(7), 2, rows, 1000.0, 500.0)
+    assert (int(tuesday.qty[0]), tuesday.cash_minor) == (14, 0)
+    state = step(tuesday, 3, rows, 500.0, 1500.0)
+    assert (int(state.qty[0]), state.cash_minor) == (4, 1_000)
+    assert 4 * 1500 + state.cash_minor == 7 * 1000
+
+
+def test_terms_published_late() -> None:
+    # 5.3.3a (6): a 2-for-1 split effective Monday whose terms come out at noon is applied at
+    # the start of Tuesday, the first session after; Monday keeps the old quantity.
+    noon = dt.datetime(2020, 1, 6, 3, tzinfo=dt.UTC)
+    rows = [event("S", "split", 1, 2, 1, ts_announced=None, ts_terms_available=noon)]
+    monday = step(held(100), 1, rows, 20_000.0, 10_000.0)
+    assert int(monday.qty[0]) == 100
+    tuesday = step(monday, 2, rows, 10_000.0, 10_000.0)
+    assert (int(tuesday.qty[0]), int(tuesday.sellable_qty[0])) == (200, 200)
+    assert int(step(tuesday, 3, rows, 10_000.0, 10_000.0).qty[0]) == 200  # once only
+    # Monday's close is already in the new shares' terms: a fraction is not priced with it.
+    rows = [event("C", "reverse_split", 1, 1, 3, ts_announced=None, ts_terms_available=noon)]
+    with pytest.raises(NotImplementedError, match="without a previous raw close"):
+        step(step(held(7), 1, rows, 1000.0, 3000.0), 2, rows, 3000.0, 3000.0)
+
+
+def test_pending_order_rebased_at_the_session_start() -> None:
+    # A buy of 10 decided on Monday, due Tuesday, across a 1-for-3 consolidation on Tuesday:
+    # 3 / 0 / 0 / 3 and still NEW at the rebase, then accepted (#914 Decisions, 5 and 6).
+    rows = [event("C", "reverse_split", 2, 1, 3)]
+    state = o.add(held(0), instrument_idx=0, side=Side.BUY, requested_qty=10,
+                  decision_price=1000.0, eligible_from_session=2)  # fmt: skip
+    bar = np.array([NAN])
+    inputs = SessionInputs(2, bar, bar, np.array([3000.0]), np.ones(1, np.int64), 0,
+                           actions=at(2, rows), before=at(1, rows), instruments=("X",),
+                           prev_mark=np.array([1000.0]))  # fmt: skip
+    result = step_session(state, None, inputs, SimConfig())
+    kinds = [(e.kind, e.reason, e.status.name) for _, e in result.events][:2]
+    assert kinds == [("order_rebased", None, "NEW"), ("ACCEPTED", None, "ACCEPTED")]
+    assert int(result.state.order_requested_qty[0]) == 3
+
+
+def test_what_the_loop_does_not_apply_stops() -> None:
+    # A version that changes after it took effect (5.3.3a (7)), and a held name's cash
+    # dividend (T3.10a); a dividend on a name not held reads nothing.
+    first = event("S", "split", 1, 2, 1)
+    later = dt.datetime(2020, 1, 6, 3, tzinfo=dt.UTC)  # Monday, after the open
+    amended = event("S2", "split", 1, 3, 1, revision_of="S", ts_announced=later,
+                    ts_terms_available=later)  # fmt: skip
+    monday = step(held(100), 1, [first], 10_000.0, 5_000.0)
+    with pytest.raises(NotImplementedError, match=r"5\.3\.3a \(7\)"):
+        step(monday, 2, [first, amended], 5_000.0, 5_000.0)
+    dividend = event("D", "cash_dividend", 2, 1, 1, ratio_num=None, ratio_den=None,
+                     cash_per_share=100.0)  # fmt: skip
+    with pytest.raises(NotImplementedError, match=r"cash dividends are T3\.10a"):
+        step(held(100), 2, [dividend], 10_000.0, 10_000.0)
+    assert int(step(held(0), 2, [dividend], 10_000.0, 10_000.0).qty[0]) == 0

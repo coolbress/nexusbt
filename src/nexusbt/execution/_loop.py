@@ -11,6 +11,7 @@ costs, corporate actions and receivables, the ruin check.
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -62,9 +63,26 @@ def _rows(state: AccountState, *statuses: Status) -> list[int]:
 def _session_start(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
     """(0) the accrual, which books nothing in M1b (#901); then an order is `ACCEPTED` at the
     start of its `eligible_from_session`. New stock-dividend shares whose pay date's session
-    this is become sellable (5.6.10). Corporate actions and receivables are not here."""
+    this is become sellable (5.6.10), and (a) the share events that take effect convert the
+    holdings and rebase their orders. Receivables are not here."""
     state = _actions.unlock(state, session.session)
-    events = []
+    events: list[OrderEvent] = []
+    found: list[_actions.Due] = []
+    if session.actions is not None:
+        read = (session.actions, session.before, session.instruments, state.qty)
+        found, others = _actions.due_events(*read, config.decimal_ratio)
+        if others:
+            raise NotImplementedError(f"a held name's {others[0]}: cash dividends are T3.10a")
+    for due in found:
+        i = due.instrument_idx
+        marks = session.prev_mark  # 5.6.10's `prev_close_raw`, unknown after late terms
+        price = math.nan if due.late or marks is None else float(marks[i])
+        state, _ = _actions.convert_holding(state, i, due.ratio, price, session.minor_unit,
+                                            session=session.session)  # fmt: skip
+        live = np.isin(state.order_status, (Status.NEW, *_WAITING))
+        for row in np.flatnonzero(live & (state.order_instrument_idx == i)).tolist():
+            state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
+            events += made
     for row in _rows(state, Status.NEW):
         if state.order_eligible_from_session[row] <= session.session:
             state, event = o.move(state, row, Status.ACCEPTED)

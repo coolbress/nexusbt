@@ -1,8 +1,8 @@
 """A share event on a holding (spec 5.6.10): splits, reverse splits, stock dividends, bonus
 issues and capital reductions, by the exact ratio of `_ratios`.
 
-Which events take effect in a session, and the session a pay date falls in, are the caller's
-(5.3.3a, 5.6.3 (1)(a)); the pending orders of the instrument are rebased beside this.
+`due_events` reads which take effect at a session's start from the resolver (5.3.3a, 5.6.3
+(1)(a)); the pending orders of the instrument are rebased beside this, by the session loop.
 """
 
 from __future__ import annotations
@@ -15,6 +15,73 @@ import numpy as np
 
 from nexusbt.accounting import _ratios, _state
 from nexusbt.accounting._state import AccountState
+from nexusbt.contracts import ActionsAt, DecimalRatioPolicy, Resolution
+
+#: The kinds this module converts a holding for; the others are named where they stop.
+_CONVERTED = frozenset({"split", "reverse_split", "capital_reduction"})
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Due:
+    """A share event that takes effect on a holding at a session's start. `late`: its terms
+    were published after it took effect (5.3.3a (6)), so the previous session's close is
+    already in the new shares' terms."""
+
+    chain_id: str
+    instrument_idx: int
+    ratio: Fraction
+    late: bool
+
+
+def _applies(r: Resolution | None, at: ActionsAt | None) -> bool:
+    """`r`'s quantity effect has taken effect by `at`'s session start (5.3.3a (3), (4), (6))."""
+    if r is None or at is None or not r.effective or r.terms_pending or r.ts_effective is None:
+        return False
+    return r.ts_effective <= at.ts_open
+
+
+def due_events(
+    now: ActionsAt,
+    before: ActionsAt | None,
+    instruments: tuple[str, ...],
+    held: _state.I64,
+    policy: DecimalRatioPolicy,
+) -> tuple[list[Due], list[str]]:
+    """The share events whose quantity effect takes effect at `now`'s session: they apply at its
+    start and did not at `before`'s, the previous session's; and the chains of another kind
+    that take effect on a holding, which other tickets book (cash dividends: T3.10a). An event
+    of 5.6.10 not built yet, two on one instrument, a version changed after it took effect and
+    an event without an exact ratio stop with `NotImplementedError`."""
+    found: list[Due] = []
+    others: list[str] = []
+    for chain_id, r in now.actions.chains.items():
+        was = None if before is None else before.actions.chains.get(chain_id)
+        if not _applies(r, now):
+            continue
+        if _applies(was, before):
+            if was != r:
+                raise NotImplementedError("a version that changes after it took effect: 5.3.3a (7)")
+            continue
+        i = instruments.index(r.instrument_id)
+        effects, kind = r.effects, r.kind or ""
+        if kind not in _ratios.SPLIT_TYPE:
+            others += [chain_id] if held[i] != 0 else []
+            continue
+        if kind not in _CONVERTED or effects.cash_per_share is not None:
+            raise NotImplementedError(f"a {kind} with new shares or cash: T3.9, next")
+        if effects.ratio_num is None or effects.ratio_den is None:
+            raise NotImplementedError("an event without an exact ratio in the loop: T3.9b")
+        exact = _ratios.event_ratio(r.event_id or chain_id, effects.ratio_num, effects.ratio_den,
+                                    None, policy).ratio  # fmt: skip
+        if exact is None:  # an exact ratio is used as given, under every policy
+            raise AssertionError(f"{chain_id}: an exact ratio that converts nothing")
+        late = (
+            before is not None and r.ts_effective is not None and r.ts_effective <= before.ts_open
+        )
+        found.append(Due(chain_id, i, exact, late))
+    if len({d.instrument_idx for d in found}) < len(found):
+        raise NotImplementedError("two share events of one instrument at one session: T3.9, next")
+    return found, others
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

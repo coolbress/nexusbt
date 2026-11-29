@@ -138,6 +138,8 @@ package version follows the `tds_version` it checks (`1.0.x`), tagged
 - `tds_draft` in `tds.json` (TDS 4.2, 10.5): the date of the draft text a package follows,
   `2026-11-18`; `tds manifest build` and `tds import csv` write it, and a value that is not a
   `YYYY-MM-DD` date is TDS-M001. It is not in the semantic hash
+- `actions.Resolution.kind`: the chosen version's `kind`, so the engine tells a split from a
+  stock dividend, whose new shares it locks (spec 5.6.10)
 - `actions.Resolution.affects`: the chosen version's `affects`, so the engine picks the events
   of `C_split` and `C_total` from the resolver's result (spec 5.3.3)
 - `tds check` checks `tds.json` against its JSON schema, `tds/schemas/manifest/1.0.json`, at every
