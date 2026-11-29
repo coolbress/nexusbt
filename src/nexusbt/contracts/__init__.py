@@ -390,6 +390,10 @@ class ActionEffects(Protocol):
     def ratio_den(self) -> int | None: ...
     @property
     def cash_per_share(self) -> float | None: ...
+    @property
+    def pay_date(self) -> dt.date | None: ...
+    @property
+    def pay_date_status(self) -> str | None: ...
 
 
 class Resolution(Protocol):
@@ -466,6 +470,7 @@ class SessionInputs:
     instruments: tuple[str, ...] = ()
     prev_mark: npt.NDArray[np.float64] | None = None
     held_at_starts: tuple[tuple[int, dt.datetime, npt.NDArray[np.int64]], ...] = ()
+    calendar: tuple[dt.date, ...] = ()  # the market's session dates by position, for pay dates
 
 
 @dataclass(frozen=True, slots=True)

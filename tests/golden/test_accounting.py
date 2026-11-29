@@ -313,6 +313,40 @@ def test_G45_split_ratio_revised() -> None:  # noqa: N802 - plan T3.9's name
     assert (int(after_start.qty[0]), int(after_start.order_requested_qty[0])) != (200, 60)
 
 
+def test_G34() -> None:  # noqa: N802 - plan T3.9's name
+    """G-34, every row, through the session loop: (a) a bonus issue's 50 new shares valued and
+    not sellable before the pay date; (b) a paid capital reduction, 80 shares and 100,000 won a
+    receivable from the effective session, cash at the pay date (#914 Decisions, 8). Sessions
+    are positions in a weekday calendar from 2020-01-02 and open at 00:00 UTC."""
+    case = yaml.safe_load((CASES / "G-34.yaml").read_text(encoding="utf-8"))
+    calendar = tuple(dt.date(2020, 1, d) for d in (2, 3, 6, 7, 8, 9))
+    rows = []
+    for part in "ab":
+        given = case["input"][part]
+        event = given["event"] | {"event_id": part, "instrument_id": "X", "revision_of": None}
+        event["ts_effective"] = dt.datetime(2020, 1, 6, tzinfo=dt.UTC)  # its session's open
+        event["pay_date"] = dt.date.fromisoformat(event["pay_date"])
+        for k in ("ts_announced", "ts_terms_available"):
+            event[k] = dt.datetime.fromisoformat(event[k])
+        shares = np.array([given["holding"]["qty"]])
+        state = dataclasses.replace(AccountState.start(1, 0), qty=shares, sellable_qty=shares)
+        before, last = actions_at([event], dt.datetime(2020, 1, 2, tzinfo=dt.UTC)), None
+        for close in given["closes"]:
+            day = dt.date.fromisoformat(close["session"])
+            now = actions_at([event], dt.datetime(day.year, day.month, day.day, tzinfo=dt.UTC))
+            price = np.array([float(close["close"])])
+            inputs = SessionInputs(calendar.index(day), price, price, price, np.ones(1, np.int64),
+                                   0, actions=now, before=before, instruments=("X",),
+                                   prev_mark=last, calendar=calendar)  # fmt: skip
+            result = step_session(state, None, inputs, SimConfig())
+            state, before, last = result.state, now, price
+            owed, worth = int(state.receivable_amount_minor.sum()), result.value_minor
+            rows.append({"part": part, "session": close["session"], "qty": int(state.qty[0]),
+                         "sellable_qty": int(state.sellable_qty[0]), "receivable_minor": owed,
+                         "cash_minor": state.cash_minor, "nav_minor": worth})  # fmt: skip
+    assert rows == case["expected"]
+
+
 def test_G46_split_and_dividend_same_day() -> None:  # noqa: N802 - plan T3.9's name
     """G-46's holding: the 2-for-1 split makes 200 shares at the ex-date's start (#914 Decisions,
     8). The cash dividend beside it is the resolver's other chain, left to T3.10a (#915), which

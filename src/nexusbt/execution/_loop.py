@@ -11,6 +11,7 @@ costs, corporate actions and receivables, the ruin check.
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import math
 from collections.abc import Callable
 from typing import TYPE_CHECKING
@@ -18,7 +19,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from nexusbt.accounting import AccountState, _actions, _state
-from nexusbt.contracts import OrderTypePolicy, Phase, SessionInputs, SnapshotError
+from nexusbt.contracts import (
+    BonusSharesTradablePolicy,
+    OrderTypePolicy,
+    Phase,
+    SessionInputs,
+    SnapshotError,
+)
 from nexusbt.execution import _orders as o
 from nexusbt.execution import _step
 from nexusbt.execution._orders import At, OrderEvent, OrderType, Purpose, Side, Status, Tif
@@ -29,6 +36,7 @@ if TYPE_CHECKING:
 
 Made = tuple[AccountState, list[OrderEvent]]
 _WAITING = (Status.ACCEPTED, Status.TRIGGERED, Status.PARTIALLY_FILLED)
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -44,14 +52,14 @@ class StepResult:
 
 
 def value_minor(state: AccountState, session: SessionInputs) -> int:
-    """Cash and each holding at the session's valuation price (5.6.9's `decision_value` of a
-    sleeve that is owed nothing)."""
-    if len(state.receivable_kind) or len(state.entitlement_qty):
-        raise NotImplementedError("receivables and entitlements in the session loop")
+    """Cash, each holding at the session's valuation price and the receivables, whose amounts
+    the loop books known (5.6.9's `decision_value`). Entitlements of unknown amount: T3.10a."""
+    if len(state.entitlement_qty):
+        raise NotImplementedError("entitlements in the session loop: T3.10a")
     if not (session.mark[state.qty != 0] > 0).all():  # NaN is not above 0
         raise AssertionError(f"session {session.session}: a holding has no valuation price")
     held = _state.position_values(state.qty, session.mark, session.minor_unit)
-    return state.cash_minor + int(held.sum())
+    return state.cash_minor + int(held.sum()) + int(state.receivable_amount_minor.sum())
 
 
 def _rows(state: AccountState, *statuses: Status) -> list[int]:
@@ -64,11 +72,14 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     """(0) the accrual, which books nothing in M1b (#901); then an order is `ACCEPTED` at the
     start of its `eligible_from_session`. New stock-dividend shares whose pay date's session
     this is become sellable (5.6.10), and (a) the share events that take effect convert the
-    holdings and rebase their orders. Receivables are not here."""
+    holdings and rebase their orders, a capital reduction's cash a receivable; (c) the
+    receivables whose pay session this is are paid."""
     state = _actions.unlock(state, session.session)
     events: list[OrderEvent] = []
     found: list[_actions.Due] = []
+    opened_us = 0  # the session's start, when a receivable's amount is known by
     if session.actions is not None:
+        opened_us = (session.actions.ts_open - _EPOCH) // dt.timedelta(microseconds=1)
         if session.before is None:
             raise AssertionError("the resolver at a session's start without the one before it")
         read = (session.actions, session.before, session.instruments, state.qty)
@@ -91,14 +102,19 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             if then is None or not reached or (since | (state.order_filled_qty[live] > 0)).any():
                 raise NotImplementedError("a late share event without the effective session's"
                                           " holding, or with an order decided since")  # fmt: skip
+            if due.books and int(then[i]):  # its new shares or cash on that holding
+                raise NotImplementedError(f"a {due.kind} applied after its effective session")
             state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,
                                            session=session.session, then=int(then[i]))  # fmt: skip
         else:
-            state, _ = _actions.convert_holding(state, i, due.ratio, price, session.minor_unit,
-                                                session=session.session)  # fmt: skip
+            lock = config.bonus_shares_tradable is BonusSharesTradablePolicy.AT_PAY_DATE
+            state = _actions.book_due(state, due, price, session.minor_unit,
+                                      session=session.session, ts_open_us=opened_us,
+                                      calendar=session.calendar, lock_new=lock)  # fmt: skip
         for row in np.flatnonzero(live).tolist():
             state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
             events += made
+    state = _actions.pay(state, session.session)  # (c)
     for row in _rows(state, Status.NEW):
         if state.order_eligible_from_session[row] <= session.session:
             state, event = o.move(state, row, Status.ACCEPTED)
@@ -156,6 +172,8 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                 events.append(OrderEvent(seq, "blocked", why, 0, waits))
                 continue
             fills = int(qty[row])
+            if side[row] == Side.SELL and fills > state.sellable_qty[i]:  # locked new shares
+                raise NotImplementedError("a sell beyond the sellable quantity: not_sellable")
             if buys[row]:  # 5.6.7: within the cash the sells before it have left
                 if bought is None:
                     if state.cash_minor < 0:
