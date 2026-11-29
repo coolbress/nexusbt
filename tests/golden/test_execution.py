@@ -33,6 +33,7 @@ def test_G15() -> None:  # noqa: N802 - plan T3.4's name
     weights = {t["decision"]: t["weight"] for t in case["input"]["targets"]}
     state, last_close = AccountState.start(1, settings["capital_minor"]), math.nan
     seen: dict[tuple[str, str], tuple[AccountState, AccountState, dict[int, str | None], int]] = {}
+    why: list[tuple[str, str, int, str, str | None]] = []
     for n, bar in enumerate(case["bars"]["bars_1d"], start=1):
         day = bar["session_date"]
         price = {k: np.array([math.nan if bar[k] is None else bar[k]]) for k in ("open", "close")}
@@ -42,6 +43,7 @@ def test_G15() -> None:  # noqa: N802 - plan T3.4's name
                                np.array([settings["lot_size"]]), 0, target)  # fmt: skip
         result = step_session(state, None, inputs, config)
         states, v = result.after, result.value_minor
+        why += [(day, p.name, e.order_seq, e.kind, e.reason) for p, e in result.events if e.reason]
         for phase in Phase:
             reasons = {e.order_seq: e.reason for p, e in result.events if p is phase}
             before = states[phase - 1] if phase else state
@@ -60,6 +62,8 @@ def test_G15() -> None:  # noqa: N802 - plan T3.4's name
         filled_before = int(before.order_filled_qty[k]) if k < len(before.order_seq) else 0
         assert row["fill_qty"] in (None, int(after.order_filled_qty[k]) - filled_before)
     assert len(case["expected"]) == 9
+    # The case's note: the one reason-carrying event of the run is the decision's `replaced`.
+    assert why == [("2020-01-03", "DECISION", 0, "CANCELLED", "replaced")]
     # The quantities the case leaves null: the replaced order keeps nothing remaining, and the
     # one that filled has nothing left (#911 Decisions; requested / filled / cancelled /
     # remaining).
