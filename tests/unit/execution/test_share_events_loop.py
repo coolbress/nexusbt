@@ -15,6 +15,8 @@ import pytest
 from nexusbt.accounting import AccountState
 from nexusbt.contracts import ActionsAt, ResolvedActions, SessionInputs
 from nexusbt.execution import SimConfig, step_session
+from nexusbt.execution import _orders as o
+from nexusbt.execution._orders import Side
 from nexusbt_tds.actions import resolve
 
 pytestmark = pytest.mark.unit
@@ -95,6 +97,22 @@ def test_terms_published_late() -> None:
     rows = [event("C", "reverse_split", 1, 1, 3, ts_announced=None, ts_terms_available=noon)]
     with pytest.raises(NotImplementedError, match="without a previous raw close"):
         step(step(held(7), 1, rows, 1000.0, 3000.0), 2, rows, 3000.0, 3000.0, monday=7)
+
+
+def test_pending_order_rebased_at_the_session_start() -> None:
+    # A buy of 10 decided on Monday, due Tuesday, across a 1-for-3 consolidation on Tuesday:
+    # 3 / 0 / 0 / 3 and still NEW at the rebase, then accepted (#914 Decisions, 5 and 6).
+    rows = [event("C", "reverse_split", 2, 1, 3)]
+    state = o.add(held(0), instrument_idx=0, side=Side.BUY, requested_qty=10,
+                  decision_price=1000.0, eligible_from_session=2)  # fmt: skip
+    bar = np.array([NAN])
+    inputs = SessionInputs(2, bar, bar, np.array([3000.0]), np.ones(1, np.int64), 0,
+                           actions=at(2, rows), before=at(1, rows), instruments=("X",),
+                           prev_mark=np.array([1000.0]))  # fmt: skip
+    result = step_session(state, None, inputs, SimConfig())
+    kinds = [(e.kind, e.reason, e.status.name) for _, e in result.events][:2]
+    assert kinds == [("order_rebased", None, "NEW"), ("ACCEPTED", None, "ACCEPTED")]
+    assert int(result.state.order_requested_qty[0]) == 3
 
 
 def test_what_the_loop_does_not_apply_stops() -> None:

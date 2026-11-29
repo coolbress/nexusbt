@@ -132,8 +132,8 @@ def test_phase_order_skeleton() -> None:
             step_session(start, None, inputs, knobs)
     with pytest.raises(AssertionError, match="session 1: a holding has no valuation price"):
         step_session(held, None, session(1, off, off), config)  # 10 X held, no price for X
-    owed = replace(start, receivable_kind=np.array([0], np.int8))
-    with pytest.raises(NotImplementedError, match="receivables and entitlements"):
+    owed = replace(start, entitlement_qty=np.array([10]))
+    with pytest.raises(NotImplementedError, match="entitlements in the session loop"):
         step_session(owed, None, decided, config)
     # `import nexusbt` binds the name (#911 Decisions).
     assert str(nx.describe(nx.execution)).startswith("Status           | Allowed transitions")

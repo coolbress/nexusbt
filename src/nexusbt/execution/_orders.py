@@ -192,8 +192,9 @@ def rebase(state: AccountState, row: int, ratio: Fraction,
     `remaining'` rounded down to whole lots and `cancelled'` what is left (INV-18). The status
     does not change (#914 Decisions, 5). The event's `qty` is what the rebase put into
     `cancelled_qty` beyond the old one converted, and it carries `split_fraction` only when
-    that is more than 0 (Decisions, 6). An order left with nothing remaining ends
-    `CANCELLED(split_fraction)`, a second event. The ratio is the caller's to record."""
+    that is more than 0 (Decisions, 6). An order left with nothing remaining ends, a second
+    event: `FILLED` when all it asks filled, else `CANCELLED(split_fraction)` (Decisions,
+    18). The ratio is the caller's to record."""
     seq, was = int(state.order_seq[row]), Status(int(state.order_status[row]))
     names = ("requested", "filled", "cancelled", "remaining")
     requested, done, gone, left = (int(getattr(state, f"order_{k}_qty")[row]) for k in names)
@@ -206,11 +207,6 @@ def rebase(state: AccountState, row: int, ratio: Fraction,
     num, den = ratio.numerator, ratio.denominator
     after = [requested * num // den, done * num // den, 0, (left * num // den) // lot * lot]
     after[2] = after[0] - after[1] - after[3]  # never below 0: floor(a) + floor(b) <= floor(a + b)
-    if after[3] == 0 and after[1] == after[0] > 0:
-        raise NotImplementedError(
-            "a rebase that drops what remains of an order with all the rest filled:"
-            " 5.6.2 reads FILLED and 5.6.10 CANCELLED"
-        )
     columns: dict[str, Any] = {f"order_{k}_qty": getattr(state, f"order_{k}_qty").copy()
                                for k in names}  # fmt: skip
     for name, value in zip(names, after, strict=True):
@@ -218,7 +214,9 @@ def rebase(state: AccountState, row: int, ratio: Fraction,
     state = dataclasses.replace(state, **columns)
     moved = after[2] - gone * num // den
     events = [OrderEvent(seq, "order_rebased", "split_fraction" if moved > 0 else None, moved, was)]
-    if after[3] == 0:  # nothing is left to fill: the end status of 5.6.2 (#911 Decisions)
-        state, event = _apply(state, row, Status.CANCELLED.name, "split_fraction", Status.CANCELLED)
+    if after[3] == 0:  # nothing left to fill: 5.6.2's end status (#914 Decisions, 18)
+        to = end_status(after[0], after[1])
+        why = "split_fraction" if to is Status.CANCELLED else None
+        state, event = _apply(state, row, to.name, why, to)
         events.append(event)
     return state, events

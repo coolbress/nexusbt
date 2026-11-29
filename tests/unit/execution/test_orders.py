@@ -258,10 +258,12 @@ def test_rebase_of_partly_filled_orders() -> None:
         state, events = o.rebase(state, 0, ratio, 1)
         assert (quantities(state), told(events)) == (
             after, [("order_rebased", reason, after[2], "PARTIALLY_FILLED")])  # fmt: skip
-    # 4 with 3 filled, 1-for-3, is 1 / 1 / 0 / 0: 5.6.2 reads FILLED and 5.6.10 CANCELLED.
+    # #914 Decisions, 18: 4 with 3 filled, 1-for-3, is 1 / 1 / 0 / 0 and ends FILLED; nothing
+    # went to `cancelled_qty`, so neither event carries a reason.
     state, _ = o.fill(table((Side.BUY, 4)), 0, 3)
-    with pytest.raises(NotImplementedError, match=r"5\.6\.2 reads FILLED and 5\.6\.10 CANCELLED"):
-        o.rebase(state, 0, Fraction(1, 3), 1)
+    state, events = o.rebase(state, 0, Fraction(1, 3), 1)
+    assert (quantities(state), told(events)) == ((1, 1, 0, 0), [
+        ("order_rebased", None, 0, "PARTIALLY_FILLED"), ("FILLED", None, 0, "FILLED")])  # fmt: skip
 
 
 def test_rebase_to_nothing_ends_cancelled() -> None:
