@@ -92,14 +92,18 @@ def terminal_value(
 
 
 def _policy_return(row: Mapping[str, Any], policy: TerminalRule) -> float:
-    """The table's column for an exit that was not observed; a null range is `ret_lo = -1`,
-    `ret_hi = 0` (5.6.13 "A null range")."""
+    """The table's column for an exit that was not observed; an unobserved row's null range
+    is `ret_lo = -1`, `ret_hi = 0` (5.6.13 "A null range"), an estimated row's is E13."""
     if policy.policy == "observed_only":
         return 0.0
-    if policy.policy == "lo":
-        return -1.0 if row.get("ret_lo") is None else float(row["ret_lo"])
-    if policy.policy == "hi":
-        return 0.0 if row.get("ret_hi") is None else float(row["ret_hi"])
+    for name, assumed in (("lo", -1.0), ("hi", 0.0)):
+        if policy.policy == name:
+            if row.get(f"ret_{name}") is not None:
+                return float(row[f"ret_{name}"])
+            if row["exit_value_status"] == "estimated":  # the producer owed it (#907)
+                under = f"is null on an estimated row under [delisting] policy = '{name}'"
+                raise _stopped(row, f"ret_{name}", under)
+            return assumed
     if row.get("ret_policy") is None:
         under = "is null under [delisting] policy = 'observed_then_policy'"
         raise _stopped(row, "ret_policy", under)
@@ -110,7 +114,10 @@ def _stopped(row: Mapping[str, Any], column: str, what: str) -> AccountingDataEr
     from nexusbt.contracts import AccountingDataError
 
     key = row.get("delisting_id")
+    no_range = ", or set [delisting] policy = 'observed_then_policy' or 'observed_only'"
     fixes = {
+        "ret_lo": no_range,
+        "ret_hi": no_range,
         "ret_policy": ", or set [delisting] policy = 'observed_only', 'lo' or 'hi'",
         "ret_observed": "; no [delisting] policy reads an observed row without it",
         "ret_observed_includes_distributions":

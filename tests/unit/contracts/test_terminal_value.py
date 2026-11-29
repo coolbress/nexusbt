@@ -81,8 +81,9 @@ def test_bases_a_to_d() -> None:
 
 def test_policy_table() -> None:
     """5.6.13's table: an observed row takes `ret_observed` under every policy; an estimated
-    or unobserved one `ret_policy` (E13 when null), 0, `ret_lo` or `ret_hi`. A null range is
-    `ret_lo = -1`, `ret_hi = 0`. The policies are the 3.11 key's, no other."""
+    or unobserved one `ret_policy` (E13 when null), 0, `ret_lo` or `ret_hi`. An unobserved
+    row's null range is `ret_lo = -1`, `ret_hi = 0`; an estimated row's is E13 under the policy
+    that reads it. The policies are the 3.11 key's, no other."""
     table = {"observed_then_policy": -0.3, "observed_only": 0.0, "lo": -0.6, "hi": -0.1}
     assert set(table) == {p.value for p in contracts.DelistingPolicy}
     for policy, r in table.items():
@@ -102,6 +103,16 @@ def test_policy_table() -> None:
                         "'observed_then_policy'")  # fmt: skip
     assert lines[5] == ("  fix    ask the producer for ret_policy, or set [delisting] policy = "
                         "'observed_only', 'lo' or 'hi'")  # fmt: skip
+    for policy in ("lo", "hi"):  # an estimated row owes the range the policy reads (#907)
+        gap = row("estimated", ret_lo=None, ret_hi=None)
+        with pytest.raises(AccountingDataError) as stopped:
+            value(10, PLAIN, gap, policy)
+        lines = str(stopped.value).splitlines()
+        assert lines[2] == (f"  what   delisting D1: ret_{policy} is null on an estimated row "
+                            f"under [delisting] policy = '{policy}'")  # fmt: skip
+        assert lines[5] == (f"  fix    ask the producer for ret_{policy}, or set [delisting] "
+                            "policy = 'observed_then_policy' or 'observed_only'")  # fmt: skip
+        assert value(10, PLAIN, gap, "observed_only") == (151.30, X, C)  # reads no range
     for policy in table:  # an observed row without its return: E13 under every policy (#907)
         with pytest.raises(AccountingDataError) as stopped:
             value(10, PLAIN, row(ret_observed=None), policy)
