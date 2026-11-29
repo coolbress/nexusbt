@@ -47,11 +47,13 @@ def order_legs(target: I64, held: I64) -> list[tuple[int, Side, int]]:
             for i in np.flatnonzero(qty > 0)]  # fmt: skip
 
 
-def place(state: AccountState, target: I64, price: F64, eligible_from: int) -> AccountState:
-    """The table with the decision's rebalance orders, `NEW`: one market order at the open per
-    leg of `order_legs`, eligible from the session `eligible_from`, each carrying the raw close
-    it was sized with as `decision_price`."""
+def place(state: AccountState, target: I64, price: F64, eligible_from: int,
+          **cells: int) -> AccountState:  # fmt: skip
+    """The table with the decision's rebalance orders, `NEW`: one market order per leg of
+    `order_legs`, eligible from the session `eligible_from`, each carrying the price it was
+    sized with as `decision_price` (5.6.2). `cells` are the cells every one of them takes,
+    such as `at`, `tif` and `max_age_sessions`."""
     for i, side, qty in order_legs(target, state.qty):
-        state = add(state, instrument_idx=i, side=side, requested_qty=qty,
+        state = add(state, instrument_idx=i, side=side, requested_qty=qty, **cells,
                     decision_price=price[i], eligible_from_session=eligible_from)  # fmt: skip
     return state

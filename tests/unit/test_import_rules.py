@@ -411,3 +411,5 @@ def test_step_seam_signatures_arrow_only() -> None:
         2, 1, 0, 4, 3]  # fmt: skip
     amounts = _step.cash_amounts(sides[:2], np.array([300, 7]), np.array([10_000.0, 12.5]), 0)
     assert amounts.tolist() == [-3_000_000, 88]  # a buy is a debit; 87.5 rounds half up
+    unpriced = np.array([np.inf, np.nan])  # nothing fills there, so the cell is not read
+    assert _step.cash_amounts(sides[:2], np.array([0, 0]), unpriced, 0).tolist() == [0, 0]
