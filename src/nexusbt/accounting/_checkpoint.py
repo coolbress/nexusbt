@@ -49,6 +49,8 @@ def load(ipc: bytes) -> AccountState:
         if not pa.types.is_list(column.type):
             return column[0].as_py()
         values = column.values
-        return values if pa.types.is_string(values.type) else values.to_numpy(False)
+        if not pa.types.is_primitive(values.type):  # the ids: an Arrow array of strings
+            return values
+        return np.array(values.to_numpy(zero_copy_only=False))  # its own cells, writable
 
     return AccountState(**{name: cell(name) for name in table.column_names})

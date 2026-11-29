@@ -76,6 +76,7 @@ def test_columnar_state_checkpoint_arrow() -> None:
         was, now = getattr(state, name), getattr(restored, name)
         if isinstance(was, np.ndarray):
             assert now.dtype == was.dtype, name
+            assert now.flags.writeable, name
             assert np.array_equal(now, was, equal_nan=was.dtype.kind == "f"), name
         else:
             assert now == was, name
