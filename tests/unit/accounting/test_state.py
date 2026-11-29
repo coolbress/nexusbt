@@ -14,7 +14,7 @@ import pyarrow as pa
 import pytest
 import yaml
 
-from nexusbt.accounting import AccountState, FxView, Marks, Valuation, value
+from nexusbt.accounting import AccountState, FxView, Marks, Valuation, bridge, value
 from nexusbt.accounting._checkpoint import dump, load
 from nexusbt.accounting._state import book, round_minor
 from nexusbt.contracts import Phase
@@ -126,6 +126,12 @@ def test_minor_unit_rounding_half_up() -> None:
     pair = valued(replace(AccountState.start(2, 0), qty=np.array([1, 1])),
                   [(0, 0.125, D3), (1, 0.125, D3)], D3, minor_unit=2)  # fmt: skip
     assert pair.decision_value == 26
+    # The bridge's price_pnl is the change of those rounded values (5.6.9, #910 Decisions): one
+    # share from 0.124 to 0.125 dollars is 12 cents, then 13; the product, 0.1 cent, would be 0.
+    one = replace(AccountState.start(1, 0), qty=np.array([1]))
+    day = [(0, 0.124, D2), (0, 0.125, D3)]
+    rows = bridge(valued(one, day, D2, minor_unit=2), valued(one, day, D3, minor_unit=2), [])
+    assert (rows.price_pnl, rows.rounding, rows.total) == (1, 0, 1)
 
 
 def test_decision_value_excludes_unknown_entitlements() -> None:
