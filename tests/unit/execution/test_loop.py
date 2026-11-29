@@ -10,7 +10,7 @@ import pytest
 
 import nexusbt as nx
 from nexusbt.accounting import AccountState
-from nexusbt.contracts import ExecutionAtPolicy, Phase, SessionInputs
+from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution._loop import PHASES
 from nexusbt.execution._orders import At, Side, Status, Tif
@@ -112,9 +112,18 @@ def test_phase_order_skeleton() -> None:
     # What the skeleton does not do yet stops the run.
     with pytest.raises(NotImplementedError, match="the ruin check"):
         step_session(AccountState.start(2, 0), None, decided, config)
-    limit = replace(made, order_type=np.array([1], np.int8))
-    with pytest.raises(NotImplementedError, match="limit and stop orders"):
-        step_session(limit, None, decided, config)
+    code = np.array([1], np.int8)  # a limit order, an exit order
+    for other in (replace(made, order_type=code), replace(made, order_purpose=code)):
+        with pytest.raises(NotImplementedError, match="limit, stop and exit orders"):
+            step_session(other, None, decided, config)
+    short = session(1, [100, 50], [100, 50], weight=[-0.5, 0])
+    asked = (decided, replace(config, order_type=OrderTypePolicy.LIMIT)), (short, config), (
+        decided, replace(config, information_lag_sessions=1))  # fmt: skip
+    for inputs, knobs in asked:
+        with pytest.raises(NotImplementedError, match="limit orders, an information lag and short"):
+            step_session(start, None, inputs, knobs)
+    with pytest.raises(AssertionError, match="session 1: a holding has no valuation price"):
+        step_session(held, None, session(1, off, off), config)  # 10 X held, no price for X
     owed = replace(start, receivable_kind=np.array([0], np.int8))
     with pytest.raises(NotImplementedError, match="receivables and entitlements"):
         step_session(owed, None, decided, config)

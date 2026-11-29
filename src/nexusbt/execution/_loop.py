@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from nexusbt.accounting import AccountState, _state
-from nexusbt.contracts import Phase, SessionInputs
+from nexusbt.contracts import OrderTypePolicy, Phase, SessionInputs
 from nexusbt.execution import _orders as o
 from nexusbt.execution import _step
 from nexusbt.execution._orders import At, OrderEvent, OrderType, Purpose, Status, Tif
@@ -45,6 +45,8 @@ def value_minor(state: AccountState, session: SessionInputs) -> int:
     sleeve that is owed nothing)."""
     if len(state.receivable_kind) or len(state.entitlement_qty):
         raise NotImplementedError("receivables and entitlements in the session loop")
+    if not (session.mark[state.qty != 0] > 0).all():  # NaN is not above 0
+        raise AssertionError(f"session {session.session}: a holding has no valuation price")
     held = _state.position_values(state.qty, session.mark, session.minor_unit)
     return state.cash_minor + int(held.sum())
 
@@ -91,9 +93,12 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
 
 
 def _intraday(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
-    """Limit, stop and stop_limit orders by the H/L rules: none exists before T3.6."""
-    if (state.order_type[_rows(state, Status.NEW, *_WAITING)] != OrderType.MARKET).any():
-        raise NotImplementedError("limit and stop orders: T3.6")
+    """Limit, stop and stop_limit orders by the H/L rules: none exists before T3.6, and no
+    exit order, which the other phases would pass over."""
+    live = np.isin(state.order_status, (Status.NEW, *_WAITING))
+    other = (state.order_type != OrderType.MARKET) | (state.order_purpose != Purpose.REBALANCE)
+    if (live & other).any():
+        raise NotImplementedError("limit, stop and exit orders: T3.6")
     return state, []
 
 
@@ -120,6 +125,9 @@ def _decision(state: AccountState, session: SessionInputs, config: SimConfig) ->
     intents of 5.6.7 join the table, sized with V and the valuation prices of this session."""
     if session.weight is None:
         return state, []
+    market = config.order_type is OrderTypePolicy.MARKET and not config.information_lag_sessions
+    if not market or (session.weight < 0).any():
+        raise NotImplementedError("limit orders, an information lag and short targets")
     value = value_minor(state, session)
     if value <= 0:
         raise NotImplementedError("a sleeve worth 0 or less at a decision: the ruin check")
