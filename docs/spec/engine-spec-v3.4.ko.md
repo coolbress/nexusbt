@@ -1273,8 +1273,8 @@ write: orders.to_csv("orders/{date}.csv")   apply to paper book: nx.fill(book, o
 
 | TDS `kind` | 엔진 처리 (5.6.x) | 가격 조정(5.3.3) |
 |---|---|---|
-| `split`, `reverse_split`, `capital_reduction`(주식 병합; `ratio_new_per_old` 있음, `cash_per_share` null) | 5.6.10 비율 ρ = `ratio_num/ratio_den`(정본, TDS v1.4 필수); 없으면 `decimal_ratio`가 정한다(5.6.1) — 사용자가 `decimal_ratio = "literal"`을 고른 경우만 `ratio_new_per_old`의 십진 표기(5.6.1) | `price_factor` |
-| `stock_dividend`, `bonus_issue` | 5.6.10 비율 ρ = `ratio_num/ratio_den`(정본, TDS v1.4 필수); 없으면 `decimal_ratio`가 정한다(5.6.1) — 사용자가 `decimal_ratio = "literal"`을 고른 경우만 `1 + ratio_new_per_old`(5.6.1, G-53); 신주 매도 잠김 | `price_factor` |
+| `split`, `reverse_split`, `capital_reduction`(주식 병합; `ratio_new_per_old` 있음, `cash_per_share` null) | 5.6.10 비율 ρ = `ratio_num/ratio_den`(정본, TDS v1.4 필수); 없으면 `decimal_ratio`가 정한다(5.6.1) — 사용자가 `decimal_ratio = "literal"`을 고른 경우만 `share_factor`의 십진 표기, 그 행에 `share_factor`가 없으면 `ratio_new_per_old`의 십진 표기(5.6.10의 순서)(5.6.1); 0, 음수, 숫자가 아닌 값, 무한대인 소수는 E13(주인, 2026-11-29, #914) | `price_factor` |
+| `stock_dividend`, `bonus_issue` | 5.6.10 비율 ρ = `ratio_num/ratio_den`(정본, TDS v1.4 필수); 없으면 `decimal_ratio`가 정한다(5.6.1) — 사용자가 `decimal_ratio = "literal"`을 고른 경우만 `share_factor`의 십진 표기, 그 행에 `share_factor`가 없으면 `1 + ratio_new_per_old`(5.6.10의 순서)(5.6.1, G-53): 적힌 그대로의 소수 `ratio_new_per_old`에 정확히 1을 더한 값이며, float64로 더한 값을 다시 읽지 않는다(0.14는 57/50; float64의 1 + 0.14는 1.1400000000000001). 0, 음수, 숫자가 아닌 값, 무한대인 소수는 E13(주인, 2026-11-29, #914); 신주 매도 잠김 | `price_factor` |
 | `capital_reduction` 중 현금이 있는 것(유상 감자: `cash_per_share` 있음) | 5.6.10(ρ) + 현금 `q·cash_per_share` 미수금(지급일) | `price_factor` |
 | `cash_dividend`, `special_dividend`, `return_of_capital` | 5.6.11 (자본 반환도 같은 권리·미수·지급 경로, 원천징수는 `cash_dividend`·`special_dividend`에만) | `price_factor` (`affects = total_only`) |
 | `stock_merger`, `mixed_merger` | 5.6.12 주식 합병(혼합 = 주식 + `cash_per_share`) | 옛 종목은 사라짐(`price_factor = 1`) |
@@ -2010,7 +2010,7 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 - `avg_cost' = avg_cost/ρ`, `high_water' = high_water/ρ`.
 - 남은 주문: `remaining' = floor_lot(remaining·ρ)`(정수 산술), `limit/stop' = price/ρ`를 격자에 다시 맞춤(5.6.4a). 수량 회계는 사건 `order_rebased(ρ)`로 남기고 `requested`·`filled`·`cancelled`도 같은 ρ로 바꾼 값을 함께 기록한다(단주 반올림 차이는 `cancelled_qty`로; INV-18 유지: `filled' = (filled·num) div den`, `remaining'` = 위처럼 `(remaining·num) div den`의 `floor_lot`, `requested' = (requested·num) div den`이고, `cancelled' = requested' − filled' − remaining'`이 결코 0 아래로 가지 않고 그 차이를 받는다; 수량을 떨어낸 재조정으로 `remaining' = 0`이 된 주문은 `FILLED`가 아니라 이유 `split_fraction`으로 `CANCELLED`로 끝난다 [#874]; 시험 G-138). 탈출 주문은 5.6.2a(3)으로 재조정.
 - 숏 보유에 주식배당·무상증자가 생기면 같은 비율로 숏 수량이 늘어난다(빌린 주식의 권리를 대여자에게 갚음; 신주 잠김은 숏에 해당 없음).
-- 주식배당 신주(`b·q`)는 `bonus_shares_tradable = at_pay_date`면 `pay_date`까지 `sellable_qty`에 넣지 않는다(지급일 없으면 바로) [A-16].
+- 주식배당 신주(`b·q`)는 `bonus_shares_tradable = at_pay_date`면 `pay_date`까지 `sellable_qty`에 넣지 않는다(지급일 없으면 바로) [A-16]. 신주는 지급일 세션의 `session_start`에 5.6.3 (1)의 다른 항목과 함께 `sellable_qty`에 들어가므로, 그 세션의 시가에 체결되는 주문이 신주를 팔 수 있다(주인, 2026-11-29, #914).
 
 #### 5.6.11 현금배당 [11.4.3 (4)(5)(6), R-60]
 - **권리**: 배당락 세션 t 시작에 직전 종가 기준 보유 q에 대해 생긴다(지급일 보유가 아님). 그 금액은 `q·D`이고, `D = cash_per_share`는 그날의 주식 수 변경 사건 전에 들고 있던 1주당 금액이다(TDS 5.11): 같은 세션에 효력이 나는 분할은 보유를 바꾸지만(5.6.3 (1)(a)) q와 그래서 금액은 전날 저녁 그대로 둔다; `D = 0.0`은 오류가 아니라 0인 권리와 미수금을 기입한다 [#874]. 시험 G-46. 권리·의무 수량은 이 보유로 고정된다 — 조건이 늦게 공개돼도, 그 사이 팔거나 환매해도 그대로(5.3.3a(4)). **q < 0(숏)이면 의무**: 금액 `q·D`(음수, 원천징수 없이 세전 전액 — 대체 배당), 같은 권리·미수·지급 경로로 지급일에 현금에서 빠진다(사건 `dividend_short`). 숏 배당을 빠뜨리면 숏 수익이 부풀어 오른다(#310). `gross_or_net = "net"`인 배당의 숏 의무는 세전 금액이 필요하다: `[dividends] withholding[시장] = w > 0`이면 `D_gross = D/(1 − w)`로 복원하고 E30 건수, w가 0이면 세전 금액을 정할 수 없으므로 `AccountingDataError`(E13, "short dividend obligation needs a gross amount").

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from nexusbt.accounting import AccountState, _state
+from nexusbt.accounting import AccountState, _actions, _state
 from nexusbt.contracts import OrderTypePolicy, Phase, SessionInputs, SnapshotError
 from nexusbt.execution import _orders as o
 from nexusbt.execution import _step
@@ -61,7 +61,9 @@ def _rows(state: AccountState, *statuses: Status) -> list[int]:
 
 def _session_start(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
     """(0) the accrual, which books nothing in M1b (#901); then an order is `ACCEPTED` at the
-    start of its `eligible_from_session`. Corporate actions and receivables are not here."""
+    start of its `eligible_from_session`. New stock-dividend shares whose pay date's session
+    this is become sellable (5.6.10). Corporate actions and receivables are not here."""
+    state = _actions.unlock(state, session.session)
     events = []
     for row in _rows(state, Status.NEW):
         if state.order_eligible_from_session[row] <= session.session:

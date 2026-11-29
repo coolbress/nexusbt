@@ -36,13 +36,16 @@ class EventRatio:
 
 def event_ratio(event_id: str, ratio_num: int | None, ratio_den: int | None,
                 decimal: float | None, policy: DecimalRatioPolicy, *,
-                snapshot_id: str = "-", producer: str = "-") -> EventRatio:  # fmt: skip
+                plus_one: bool = False, snapshot_id: str = "-",
+                producer: str = "-") -> EventRatio:  # fmt: skip
     """5.6.1 (1) for one event that needs a ratio: which events do is the caller's to know (a
     capital reduction without one changes no quantity). `decimal` is the f64 column its exact
-    ratio is the quotient of, None when the row has none. E13: an exact ratio with one part
-    missing or not positive; no usable exact ratio under `require_exact`; under `literal`, no
-    decimal to read. `snapshot_id` and `producer` are the snapshot's id and its producer's
-    name, for the error's `where` and `layer` lines (6.6); "-" where the caller has none."""
+    ratio is the quotient of, None when the row has none; with `plus_one` the ratio is
+    `1 + decimal` (`decimal_column`). E13: an exact ratio with one part missing or not
+    positive; no usable exact ratio under `require_exact`; under `literal`, no decimal to
+    read, or one that is not a positive finite number. `snapshot_id` and `producer` are the
+    snapshot's id and its producer's name, for the error's `where` and `layer` lines (6.6);
+    "-" where the caller has none."""
     e13 = functools.partial(_e13, event_id, snapshot_id, producer)
     if (ratio_num is None) != (ratio_den is None):
         raise e13("only one of ratio_num and ratio_den")
@@ -50,7 +53,8 @@ def event_ratio(event_id: str, ratio_num: int | None, ratio_den: int | None,
         cause = "ca_ratio_missing"
     elif ratio_num <= 0 or ratio_den <= 0:
         raise e13(f"the exact ratio {ratio_num}/{ratio_den}, which is not positive")
-    elif decimal is None or math.isclose(ratio_num / ratio_den, decimal, rel_tol=REL_TOL):
+    elif decimal is None or math.isclose(ratio_num / ratio_den, plus_one + decimal,
+                                         rel_tol=REL_TOL):  # fmt: skip
         return EventRatio(Fraction(ratio_num, ratio_den))
     else:
         cause = "ca_ratio_disagrees"  # in doubt: handled as an event without one (#188)
@@ -60,9 +64,27 @@ def event_ratio(event_id: str, ratio_num: int | None, ratio_den: int | None,
         raise e13("no exact ratio, or one off its f64 column")
     if decimal is None:
         raise e13("no exact ratio and no f64 ratio to read literally", fix=FIX_LITERAL)
+    if not (math.isfinite(decimal) and decimal > 0):  # 5.6.1 (1): a ratio is positive
+        raise e13(f"the decimal ratio {float(decimal)!r}, which is not a positive finite number")
     # `repr` is the shortest notation that reads back as the same float; `Decimal` writes an
-    # exponent out, so 0.333 is 333/1000 and 1e-05 is 1/100000.
-    return EventRatio(Fraction(Decimal(repr(float(decimal)))), literal=True, cause=cause)
+    # exponent out, so 0.333 is 333/1000 and 1e-05 is 1/100000. The 1 of `1 + r` is added to
+    # the fraction: as a float64 sum, 1 + 0.14 would read back as 1.1400000000000001.
+    read = Fraction(Decimal(repr(float(decimal)))) + plus_one
+    return EventRatio(read, literal=True, cause=cause)
+
+
+#: The kinds 5.6.10 calls split-type; the last two gain `ratio_new_per_old` new shares a share.
+SPLIT_TYPE = ("split", "reverse_split", "capital_reduction", "stock_dividend", "bonus_issue")
+
+
+def decimal_column(kind: str, share_factor: float | None,
+                   ratio_new_per_old: float | None) -> tuple[float | None, bool]:  # fmt: skip
+    """`event_ratio`'s `decimal` and `plus_one` for a row (5.6.10, 4.6): `share_factor`, and
+    where the row has none, for a split-type kind, `ratio_new_per_old`, to which a stock
+    dividend or a bonus issue adds the old share."""
+    if share_factor is not None or kind not in SPLIT_TYPE:
+        return share_factor, False
+    return ratio_new_per_old, ratio_new_per_old is not None and kind in SPLIT_TYPE[3:]
 
 
 def convert(qty: int | np.int64, ratio: Fraction) -> tuple[int, Fraction]:
