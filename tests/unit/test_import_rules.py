@@ -23,6 +23,7 @@ re-exports the 3.1 surface (2.3) and is outside the graph; the ban still applies
 from __future__ import annotations
 
 import ast
+import dataclasses
 import inspect
 import json
 import math
@@ -368,3 +369,17 @@ def test_kernel_seam_signatures_arrow_only() -> None:
     ]
     assert arrow_only(npt.NDArray[np.bool_])
     assert arrow_only(pa.Array)
+
+
+def test_state_seam_signatures_arrow_only() -> None:
+    """2.4, 5.6.1: `nx.accounting._state` exchanges only arrays, scalars and integer codes. The
+    state it books into carries the sleeve's `ruined`, and an entry's `shortfall` comes back as
+    an integer code beside the cash (5.6.7)."""
+    from nexusbt.accounting import _state
+
+    assert set(seam_callables(_state)) == {"round_minor", "book", "position_values", "last_known"}
+    assert seam_violations(_state) == []
+    kinds = {f.name: f.type for f in dataclasses.fields(_state.AccountState)}
+    assert (kinds["cash_minor"], kinds["ruined"], kinds["ruined_session"]) == ("int", "bool", "int")
+    assert typing.get_type_hints(_state.book)["return"] == tuple[int, int]
+    assert _state.book(0, -1) == (-1, 1)  # cash after, shortfall

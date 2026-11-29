@@ -1,0 +1,55 @@
+# Golden case G-30 (spec 8.2): orders and receivables left at the end of the run are reported.
+# Expected values are literals; `check/G-30.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-30
+description: >-
+  One KR sleeve holds 100 shares of KR:T00001 and no cash; zero costs. A cash dividend of 500
+  won a share went ex on 2020-01-06 and is paid on 2020-01-15, after the run. The decision of
+  2020-01-07 targets 0.5, which makes a GTC market sell of 48 for the next open. The next
+  session, 2020-01-08, is the run's last, and the name is halted in it: the sell is blocked and
+  carried over. The run stops after that session's `close_mark`: nothing is liquidated, the
+  order is still open, and the dividend is still a receivable. Both are reported.
+spec: "8.2 G-30; 5.6.14 end of run, 5.6.3 (2), (6), 5.6.5, 5.6.7 quantities fixed at the decision, 5.6.9 `decision_value`, 5.6.11"
+
+# 8.2 gives the situation; the numbers are this case's choice. The open order comes from a
+# session the spec fixes: 5.6.14 stops the run "after the close valuation of the last session"
+# and does not say whether that session's `decision` phase runs, so no order is made there (if
+# it runs with the same target, the order is replaced by one of the same side and quantity).
+input:
+  state_at_close_mark_of: "2020-01-03"   # given directly; KRW, minor unit 1 won
+  holding: {instrument_id: "KR:T00001", qty: 100}
+  cash_minor: 0
+  last_session: "2020-01-08"
+  event: {kind: cash_dividend, ex_date: "2020-01-06", pay_date: "2020-01-15", cash_per_share: 500, gross_or_net: gross, ts_announced: "2019-12-20T07:00:00Z", ts_terms_available: "2019-12-20T07:00:00Z", status: effective}
+  withholding: 0
+  bars:
+    - {session_date: "2020-01-07", obs_status: traded, close: 9500}
+    - {session_date: "2020-01-08", obs_status: halted, close: null}
+  targets:
+    - {decision: "2020-01-07", instrument_id: "KR:T00001", weight: 0.5}
+  execution: {at: open, order: market, tif: gtc, lot: 1}
+
+# One row per value at the end of the run. The names are this case's: 5.6.14 names
+# `final_open_orders` and "unpaid receivables" in `metrics.json` and gives neither a shape nor
+# the other keys, so the rows say what is left, not how the file spells it.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   receivable 100 x 500 = 50,000 from the 2020-01-06 session_start, unpaid at the end: its
+#   pay date is after the last session
+#   2020-01-07 decision: decision_value = 0 + 100 x 9,500 + 50,000 = 1,000,000;
+#   T = floor(0.5 x 1,000,000 / 9,500) = floor(52.63...) = 52; order = 52 - 100 = -48: sell 48
+#   2020-01-08 open: halted -> blocked, 0 filled, carried over (GTC)
+#   2020-01-08 close_mark: the stale price 9,500: 100 x 9,500 + 50,000 = 1,000,000; a GTC
+#   order is not expired there (5.6.3 (6): day orders, and GTC at `max_age_sessions`); the end
+#   no forced liquidation: the holding stays 100
+expected:
+  - {metric: final_qty, value: 100}
+  - {metric: final_cash_minor, value: 0}
+  - {metric: final_nav_minor, value: 1000000}
+  - {metric: final_open_orders, value: 1}
+  - {metric: open_order_side, value: sell}
+  - {metric: open_order_remaining_qty, value: 48}
+  - {metric: unpaid_receivables_minor, value: 50000}
+  - {metric: forced_liquidation_fills, value: 0}
