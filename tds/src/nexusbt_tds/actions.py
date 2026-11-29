@@ -69,6 +69,9 @@ class Resolution:
     effects: Effects = Effects()
     affects: str | None = None  # the version's adjusted series: C_split, C_total or none (5.11)
     kind: str | None = None  # the version's `kind` (5.11), which accounting reads (spec 5.6.10)
+    # The row's own `share_factor`, which `effects.share_factor` replaces with an exact ratio;
+    # `decimal_ratio = "literal"` reads it (spec 5.6.1). None while the terms are pending.
+    share_factor_column: float | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -145,6 +148,7 @@ def _resolve(chain_id: str, versions: list[Row], cutoff: dt.datetime | None) -> 
         stale_announced=row["status"] == "announced" and after, terms_pending=pending,
         late_discovered=_ts_known(first) > first["ts_effective"], effects=effects,
         affects=row.get("affects"), kind=row["kind"],
+        share_factor_column=None if pending or not effective else row.get("share_factor"),
     )  # fmt: skip
 
 

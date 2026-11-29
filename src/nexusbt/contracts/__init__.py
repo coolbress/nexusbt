@@ -394,6 +394,10 @@ class ActionEffects(Protocol):
     def pay_date(self) -> dt.date | None: ...
     @property
     def pay_date_status(self) -> str | None: ...
+    @property
+    def currency(self) -> str | None: ...
+    @property
+    def ratio_new_per_old(self) -> float | None: ...
 
 
 class Resolution(Protocol):
@@ -416,6 +420,8 @@ class Resolution(Protocol):
     def affects(self) -> str | None: ...
     @property
     def kind(self) -> str | None: ...
+    @property
+    def share_factor_column(self) -> float | None: ...
     @property
     def effects(self) -> ActionEffects: ...
 
@@ -471,6 +477,7 @@ class SessionInputs:
     prev_mark: npt.NDArray[np.float64] | None = None
     held_at_starts: tuple[tuple[int, dt.datetime, npt.NDArray[np.int64]], ...] = ()
     calendar: tuple[dt.date, ...] = ()  # the market's session dates by position, for pay dates
+    currency: str | None = None  # the market's, which a corporate action's cash is checked by
 
 
 @dataclass(frozen=True, slots=True)

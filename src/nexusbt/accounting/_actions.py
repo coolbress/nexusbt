@@ -41,6 +41,8 @@ class Due:
     cash_per_share: float | None = None
     pay_date: dt.date | None = None
     pay_status: str | None = None
+    currency: str | None = None  # of `cash_per_share`; none: the instrument's (TDS 5.11)
+    free: Fraction | None = None  # the ratio of the sellable shares, where others share the date
 
     @property
     def books(self) -> bool:
@@ -59,8 +61,9 @@ def _booked(r: Resolution) -> tuple[object, ...]:
     """What the loop books from a version: the ratio, and for new shares or cash the cash, the
     pay date and its status, which a later version may not change unseen (5.3.3a (7))."""
     e, paid = r.effects, r.kind in _NEW_SHARES or r.effects.cash_per_share is not None
-    return (r.kind, e.ratio_num, e.ratio_den) + ((e.cash_per_share, e.pay_date,
-                                                    e.pay_date_status) if paid else ())  # fmt: skip
+    cash = (e.cash_per_share, e.currency, e.pay_date, e.pay_date_status)
+    ratio = (r.kind, e.ratio_num, e.ratio_den, r.share_factor_column, e.ratio_new_per_old)
+    return ratio + (cash if paid else ())
 
 
 def due_events(
@@ -98,18 +101,35 @@ def due_events(
         cash = effects.cash_per_share if kind == "capital_reduction" else None
         if effects.cash_per_share is not None and cash is None:
             raise NotImplementedError(f"a {kind} with cash: 4.6 names a capital reduction's only")
-        if effects.ratio_num is None or effects.ratio_den is None:
-            raise NotImplementedError("an event without an exact ratio in the loop: T3.9b")
+        # 5.6.1 (1): the exact ratio, or by `decimal_ratio` the decimal of 5.6.10's column
+        decimal, plus = _ratios.decimal_column(kind, r.share_factor_column,
+                                               effects.ratio_new_per_old)  # fmt: skip
         exact = _ratios.event_ratio(r.event_id or chain_id, effects.ratio_num, effects.ratio_den,
-                                    None, policy).ratio  # fmt: skip
-        if exact is None:  # an exact ratio is used as given, under every policy
-            raise AssertionError(f"{chain_id}: an exact ratio that converts nothing")
+                                    decimal, policy, plus_one=plus).ratio  # fmt: skip
+        if exact is None:  # excluded from v(e) on (5.6.1): T3.9b
+            raise NotImplementedError("an event without an exact ratio in the loop: T3.9b")
         at = r.ts_effective or now.ts_open  # never None here: `_applies` read it
         found.append(Due(chain_id, i, exact, at <= before.ts_open, at, kind, cash,
-                         effects.pay_date, effects.pay_date_status))  # fmt: skip
-    if len({d.instrument_idx for d in found}) < len(found):
-        raise NotImplementedError("two share events of one instrument at one session: T3.9, next")
-    return found, others
+                         effects.pay_date, effects.pay_date_status, effects.currency))  # fmt: skip
+    return [_one(found, i) for i in sorted({d.instrument_idx for d in found})], others
+
+
+def _one(found: list[Due], i: int) -> Due:
+    """The events of one instrument at one session as one, by the product of their ratios
+    (#914 Decisions, 9); the sellable shares take the ratios other than a dividend's (17).
+    More than one with new shares or cash, or late and on time together, stops."""
+    group = [d for d in found if d.instrument_idx == i]
+    if len(group) == 1:
+        return group[0]
+    payers = [d for d in group if d.books]
+    if len(payers) > 1 or len({d.late for d in group}) > 1 or any(d.cash_per_share for d in group):
+        raise NotImplementedError("share events of one instrument at one session, with new shares"
+                                  " or cash in more than one, or late and on time")  # fmt: skip
+    free = math.prod((d.ratio for d in group if not d.books), start=Fraction(1))
+    base = payers[0] if payers else group[0]
+    ratio = math.prod((d.ratio for d in group), start=Fraction(1))
+    return dataclasses.replace(base, chain_id="+".join(d.chain_id for d in group), ratio=ratio,
+                               free=free)  # fmt: skip
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -136,16 +156,22 @@ def convert_holding(
     *,
     session: int,
     locked_until_session: int = -1,
+    free_ratio: Fraction | None = None,
 ) -> tuple[AccountState, ShareChange]:
     """The holding of one instrument at the start of `session`, by `ratio`: `q'` in whole
     shares, the fraction paid in cash at `prev_close`, the previous raw close, in new-share
     terms and rounded once (a short pays it), and `avg_cost` and the high-water close divided
     by the ratio. The shares a long holding gains are not sellable before the start of
     `locked_until_session`, a stock dividend's or bonus issue's pay date under
-    `bonus_shares_tradable = at_pay_date`; -1, or a session already here, locks none."""
+    `bonus_shares_tradable = at_pay_date`; -1, or a session already here, locks none. The
+    sellable shares are converted by `free_ratio` (the ratios of the date other than a
+    dividend's: 1 for a dividend alone) and brought down first, and the locked shares are the
+    rest, those already locked keeping their session (#914 Decisions, 13, 16 and 17)."""
     i, held = instrument_idx, int(state.qty[instrument_idx])
-    if held > 0 and state.sellable_qty[i] != held:
-        raise NotImplementedError("a share event on a holding with shares still locked")
+    sellable, until = int(state.sellable_qty[i]), int(state.locked_until_session[i])
+    new_lock = held > 0 and locked_until_session > session
+    if new_lock and held != sellable and until != locked_until_session:
+        raise NotImplementedError("new shares locked until two sessions in one holding")
     qty, fraction = _ratios.convert(held, ratio)
     unrounded = 0.0
     if fraction:
@@ -156,14 +182,16 @@ def convert_holding(
     cash, shortfall = _state.book(state.cash_minor, paid)
     if shortfall:  # 5.6.7's list of mandatory obligations does not name it
         raise NotImplementedError("a short's fraction paid beyond the cash")
-    locked = qty - held if qty > held > 0 and locked_until_session > session else 0
+    free = free_ratio if free_ratio is not None else Fraction(1) if new_lock else ratio
+    locked = qty - _ratios.convert(sellable, free)[0] if held > 0 else 0
     columns = {name: getattr(state, name).copy() for name in (
         "qty", "sellable_qty", "locked_until_session", "avg_cost", "high_water_close",
         "opened_session")}  # fmt: skip
     columns["qty"][i] = qty
     columns["sellable_qty"][i] = max(qty - locked, 0)  # a long holding's
-    if locked:
-        columns["locked_until_session"][i] = locked_until_session
+    columns["locked_until_session"][i] = (
+        (locked_until_session if new_lock else until) if locked else -1
+    )
     for name in ("avg_cost", "high_water_close"):
         if math.isfinite(price := float(columns[name][i])):  # the float64 nearest `price / ratio`
             columns[name][i] = float(Fraction(price) / ratio)
@@ -206,7 +234,7 @@ def pay_session(calendar: tuple[dt.date, ...], pay_date: dt.date | None, session
 
 def book_due(state: AccountState, due: Due, prev_close: float, minor_unit: int, *,
              session: int, ts_open_us: int, calendar: tuple[dt.date, ...],
-             lock_new: bool) -> AccountState:  # fmt: skip
+             lock_new: bool, currency: str | None = None) -> AccountState:  # fmt: skip
     """A due event on time on the holding (5.6.10): a stock dividend's or bonus issue's new
     shares locked until the pay date's session when `lock_new` (none without a pay date), and
     a capital reduction's cash, `q x cash_per_share` on the holding before it, a receivable
@@ -217,10 +245,13 @@ def book_due(state: AccountState, due: Due, prev_close: float, minor_unit: int, 
     if reads and due.pay_status not in (None, "observed"):
         raise NotImplementedError(f"a {due.kind}'s pay date {due.pay_status}: 5.6.11's")
     until = pay_session(calendar, due.pay_date, session) if lock else -1
+    free = due.free if lock else None  # where a split shares the date (#914 Decisions, 17)
     state, _ = convert_holding(state, i, due.ratio, prev_close, minor_unit, session=session,
-                               locked_until_session=until)  # fmt: skip
+                               locked_until_session=until, free_ratio=free)  # fmt: skip
     if due.cash_per_share is None or held == 0:
         return state
+    if due.currency is not None and due.currency != currency:  # #914 Decisions, 20
+        raise NotImplementedError(f"a {due.kind}'s cash in {due.currency}, not {currency}")
     if held < 0:
         raise NotImplementedError("a capital reduction's cash on a short: 5.6.7")
     paid = pay_session(calendar, due.pay_date, session)

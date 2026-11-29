@@ -13,7 +13,7 @@ import pyarrow as pa
 import pytest
 
 from nexusbt.accounting import AccountState
-from nexusbt.contracts import ActionsAt, ResolvedActions, SessionInputs
+from nexusbt.contracts import ActionsAt, DecimalRatioPolicy, ResolvedActions, SessionInputs
 from nexusbt.execution import SimConfig, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._orders import Side
@@ -55,6 +55,15 @@ def step(state: AccountState, day: int, rows: list[dict[str, Any]], prev_mark: f
 def held(qty: int) -> AccountState:
     shares = np.array([qty])
     return dataclasses.replace(AccountState.start(1, 0), qty=shares, sellable_qty=shares)
+
+
+def test_two_share_events_on_one_date() -> None:
+    # #914 Decisions, 9: 7 shares, a previous close of 1,200, a 3-for-2 split and a 1-for-2
+    # consolidation on Monday: the product 3/4 once, 5 shares and a quarter of one at
+    # 1,200 / (3/4), 400 won.
+    rows = [event("S", "split", 1, 3, 2), event("C", "reverse_split", 1, 1, 2)]
+    state = step(held(7), 1, rows, 1200.0, 1600.0)
+    assert (int(state.qty[0]), state.cash_minor) == (5, 400)
 
 
 def test_fraction_at_the_last_valid_close() -> None:
@@ -125,7 +134,7 @@ def test_new_shares_and_cash_by_the_pay_date() -> None:
         bar = np.array([1000.0])
         inputs = SessionInputs(day, bar, bar, bar, np.ones(1, np.int64), 0, actions=at(day, rows),
                                before=at(day - 1, rows), instruments=("X",), prev_mark=bar,
-                               calendar=calendar)  # fmt: skip
+                               calendar=calendar, currency="KRW")  # fmt: skip
         return step_session(state, None, inputs, SimConfig()).state
 
     bonus = [event("B", "bonus_issue", 1, 3, 2, pay_date=wed)]
@@ -134,10 +143,23 @@ def test_new_shares_and_cash_by_the_pay_date() -> None:
     assert [(int(s.qty[0]), int(s.sellable_qty[0])) for s in states] == [(150, 100)] * 2 + [
         (150, 150)
     ]
+    # Decisions, 17: a 2-for-1 split and a 0.10 stock dividend on one date: 220, 20 locked.
+    both = [event("S", "split", 1, 2, 1), event("D", "stock_dividend", 1, 11, 10, pay_date=wed)]
+    after = run(held(100), 1, both)
+    assert (int(after.qty[0]), int(after.sellable_qty[0])) == (220, 200)
     sell = o.add(states[0], instrument_idx=0, side=Side.SELL, requested_qty=150,
                  decision_price=1000.0, eligible_from_session=2)  # fmt: skip
-    with pytest.raises(NotImplementedError, match="beyond the sellable quantity"):
-        run(sell, 2, bonus)
+    # #914 Decisions, 21: 100 fill, and 50 carry over as one `blocked(not_sellable)` event.
+    bar = np.array([1000.0])
+    inputs = SessionInputs(2, bar, bar, bar, np.ones(1, np.int64), 0, actions=at(2, bonus),
+                           before=at(1, bonus), instruments=("X",), prev_mark=bar,
+                           calendar=calendar)  # fmt: skip
+    result = step_session(sell, None, inputs, SimConfig())
+    told = [(e.kind, e.reason, e.qty, e.status.name) for p, e in result.events if p.name == "OPEN"]
+    assert told == [("fill", None, 100, "PARTIALLY_FILLED"),
+                    ("blocked", "not_sellable", 50, "PARTIALLY_FILLED")]  # fmt: skip
+    assert (int(result.state.qty[0]), int(result.state.order_remaining_qty[0])) == (50, 50)
+    assert (result.state.cash_minor, int(result.state.sellable_qty[0])) == (100_000, 0)
     # A paid capital reduction amended after it took effect (5.3.3a (7)), a pay date that is
     # no session, and an estimated one stop; nothing is booked for them.
     cut = event("C", "capital_reduction", 1, 4, 5, cash_per_share=1000.0, pay_date=wed)
@@ -145,6 +167,15 @@ def test_new_shares_and_cash_by_the_pay_date() -> None:
                   "ts_announced": OPEN[2], "ts_terms_available": OPEN[2]}  # fmt: skip
     with pytest.raises(NotImplementedError, match=r"5\.3\.3a \(7\)"):
         run(run(held(100), 1, [cut, more]), 2, [cut, more])
+    # #914 Decisions, 20: cash in another currency than the market's stops, and so does a
+    # later version that changes only the currency; the market's own is booked.
+    with pytest.raises(NotImplementedError, match="cash in USD, not KRW"):
+        run(held(100), 1, [cut | {"currency": "USD"}])
+    assert run(held(100), 1, [cut | {"currency": "KRW"}]).receivable_amount_minor.tolist() == [
+        100_000]  # fmt: skip
+    relabel = more | {"cash_per_share": 1000.0, "currency": "USD"}
+    with pytest.raises(NotImplementedError, match=r"5\.3\.3a \(7\)"):
+        run(run(held(100), 1, [cut, relabel]), 2, [cut, relabel])
     for odd in ({"pay_date": dt.date(2020, 1, 11)}, {"pay_date_status": "estimated"}):
         with pytest.raises(NotImplementedError, match="pay date"):
             run(held(100), 1, [cut | odd])
@@ -152,6 +183,24 @@ def test_new_shares_and_cash_by_the_pay_date() -> None:
         split = event("S", "split", 1, 2, 1, pay_date=wed) | odd
         assert int(run(held(100), 1, [split]).qty[0]) == 200
         assert int(run(held(0), 1, [event("D", "stock_dividend", 1, 11, 10) | odd]).qty[0]) == 0
+
+
+def test_literal_decimal_in_the_loop() -> None:
+    # #914 Decisions, 10 in the loop: without an exact ratio, `literal` reads the row's own
+    # `share_factor`, else 1 + `ratio_new_per_old` exactly (0.14: 57/50, 100 shares to 114);
+    # the default stops for T3.9b's exclusion.
+    rows = [event("S", "reverse_split", 1, 1, 1, ratio_num=None, ratio_den=None, share_factor=0.5),
+            event("D", "stock_dividend", 1, 1, 1, ratio_num=None, ratio_den=None,
+                  ratio_new_per_old=0.14, instrument_id="Y")]  # fmt: skip
+    bar, two = np.array([NAN, NAN]), np.ones(2, np.int64)
+    inputs = SessionInputs(1, bar, bar, np.array([1.0, 1.0]), two, 0, actions=at(1, rows),
+                           before=at(0, rows), instruments=("X", "Y"))  # fmt: skip
+    state = dataclasses.replace(AccountState.start(2, 0), qty=np.array([100, 100]),
+                                sellable_qty=np.array([100, 100]))  # fmt: skip
+    literal = SimConfig(decimal_ratio=DecimalRatioPolicy.LITERAL)
+    assert step_session(state, None, inputs, literal).state.qty.tolist() == [50, 114]
+    with pytest.raises(NotImplementedError, match=r"T3\.9b"):
+        step_session(state, None, inputs, SimConfig())
 
 
 def test_what_the_loop_does_not_apply_stops() -> None:
