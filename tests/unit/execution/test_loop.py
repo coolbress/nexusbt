@@ -12,6 +12,7 @@ import nexusbt as nx
 from nexusbt.accounting import AccountState
 from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
 from nexusbt.execution import SimConfig, StepResult, step_session
+from nexusbt.execution import _orders as o
 from nexusbt.execution._loop import PHASES
 from nexusbt.execution._orders import At, Side, Status, Tif
 
@@ -136,3 +137,23 @@ def test_phase_order_skeleton() -> None:
         step_session(owed, None, decided, config)
     # `import nexusbt` binds the name (#911 Decisions).
     assert str(nx.describe(nx.execution)).startswith("Status           | Allowed transitions")
+
+
+def test_new_stock_dividend_shares_sell_at_the_pay_dates_open() -> None:
+    # #914 Decisions, 1: 100 shares of X and 10 new ones by a stock dividend, locked until
+    # session 4, the pay date's; a sell of 110 decided the evening before fills 110 at that
+    # open, at 10,000 won.
+    held = replace(AccountState.start(2, 0), qty=np.array([110, 0]),
+                   sellable_qty=np.array([100, 0]),
+                   locked_until_session=np.array([4, -1], np.int32))  # fmt: skip
+    held = o.add(held, instrument_idx=0, side=Side.SELL, requested_qty=110,
+                 decision_price=1e4, eligible_from_session=4)  # fmt: skip
+    paid = step_session(held, None, session(4, [10_000, 50], [10_000, 50]), SimConfig())
+    assert told(paid) == [("SESSION_START", 0, "ACCEPTED", None, 0), ("OPEN", 0, "fill", None, 110)]
+    assert [int(s.sellable_qty[0]) for s in paid.after[:2]] == [110, 0]
+    assert (paid.state.cash_minor, int(paid.state.qty[0])) == (1_100_000, 0)
+    assert paid.state.locked_until_session.tolist() == [-1, -1]
+    # A session earlier the 10 are still locked: `session_start` leaves 100 sellable.
+    early = replace(held, order_eligible_from_session=np.array([5], np.int32))
+    kept = step_session(early, None, session(3, [10_000, 50], [10_000, 50]), SimConfig()).state
+    assert (int(kept.sellable_qty[0]), int(kept.locked_until_session[0])) == (100, 4)

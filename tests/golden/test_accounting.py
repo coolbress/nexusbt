@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,7 @@ import pytest
 import yaml
 
 from nexusbt.accounting import AccountState, FxView, Marks, bridge, value
+from nexusbt.accounting._actions import convert_holding, unlock
 from nexusbt.accounting._ratios import cash_in_lieu, convert, event_ratio
 from nexusbt.accounting._shares import floor_lot
 from nexusbt.accounting._state import round_minor
@@ -67,6 +69,77 @@ def test_G53_exact_share_arithmetic() -> None:  # noqa: N802 - plan T3.9's name
         assert got == row
         assert shares != row["wrong"]
     assert len(case["expected"]) == 13
+
+
+def nav(state: AccountState, closes: dict[str, float], session: str) -> int:
+    """`nav_economic` of a one-instrument sleeve in won at the close of `session`."""
+    days = [d for d in closes if d <= session]
+    marks = Marks(np.zeros(len(days), np.int32), np.array([float(closes[d]) for d in days]),
+                  np.array([close_us(d) for d in days]), minor_unit=0)  # fmt: skip
+    at = EPOCH + dt.timedelta(microseconds=close_us(session))
+    return value(state, marks, FxView(), asof=at).nav_economic
+
+
+def test_G17() -> None:  # noqa: N802 - plan T3.9's name
+    """G-17, every row: 105 shares across a 1-for-10 reverse split, the half share paid at
+    the previous raw close in new-share terms. The event is applied to the state as
+    `session_start` (a) will; the loop reads the resolver with a later pull request."""
+    case = yaml.safe_load((CASES / "G-17.yaml").read_text(encoding="utf-8"))
+    given, (event,) = case["settings"], case["corporate_actions"]
+    closes = {b["session_date"]: b["close"] for b in case["bars"]["bars_1d"]}
+    before, effective = closes
+    held = given["holding"]
+    shares, cost = np.array([held["qty"]]), np.array([float(held["avg_cost"])])
+    state = dataclasses.replace(AccountState.start(1, given["cash_minor"]), qty=shares,
+                                sellable_qty=shares, avg_cost=cost)  # fmt: skip
+    ratio = event_ratio(
+        event["event_id"],
+        event["ratio_num"],
+        event["ratio_den"],
+        event["share_factor"],
+        DecimalRatioPolicy.EXCLUDE_INSTRUMENT,
+    ).ratio
+    assert ratio is not None
+    assert (given["state_at_close_of"], event["ex_date"], ratio) == (
+        before, effective, Fraction(1, 10))  # fmt: skip
+    after, change = convert_holding(state, 0, ratio, closes[before], 0, session=1)
+    seen = {(before, "close_mark"): (state, None, nav(state, closes, before)),
+            (effective, "session_start"): (after, change.cash_in_lieu_minor, None),
+            (effective, "close_mark"): (after, None, nav(after, closes, effective))}  # fmt: skip
+    for row in case["expected"]:
+        at, paid, worth = seen.pop((row["session"], row["phase"]))
+        assert row == {"session": row["session"], "phase": row["phase"], "qty": int(at.qty[0]),
+                       "avg_cost": at.avg_cost[0], "cash_in_lieu_minor": paid,
+                       "cash_minor": at.cash_minor, "nav_minor": worth}  # fmt: skip
+    assert not seen
+
+
+def test_G18() -> None:  # noqa: N802 - plan T3.9's name
+    """G-18, every row: 10 new stock-dividend shares valued from the ex-date and sellable from
+    the pay date's session. Sessions are counted from 2020-01-03 over the weekdays."""
+    case = yaml.safe_load((CASES / "G-18.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    event, qty = given["event"], given["holding"]["qty"]
+    closes = {c["session"]: c["close"] for c in given["closes"]}
+    first = dt.date.fromisoformat(given["holding_at_close_of"])
+    days = [str(first + dt.timedelta(days=n)) for n in (0, 3, 4, 5, 6)]
+    assert (given["bonus_shares_tradable"], set(closes) < set(days)) == ("at_pay_date", True)
+    state = dataclasses.replace(AccountState.start(1, given["cash_minor"]), qty=np.array([qty]),
+                                sellable_qty=np.array([qty]))  # fmt: skip
+    ratio = Fraction(event["ratio_num"], event["ratio_den"])
+    rows, paid = [], days.index(event["pay_date"])
+    for n, day in enumerate(days):
+        state = unlock(state, n)  # `session_start`
+        if day == event["ex_date"]:
+            state, _ = convert_holding(state, 0, ratio, closes[days[n - 1]], 0, session=n,
+                                       locked_until_session=paid)  # fmt: skip
+        if day in closes:
+            held, free = int(state.qty[0]), int(state.sellable_qty[0])
+            worth = nav(state, closes, day)
+            rows.append({"session": day, "qty": held, "sellable_qty": free,
+                         "locked_qty": held - free, "nav_minor": worth})  # fmt: skip
+    assert rows == case["expected"]
+    assert len(rows) == 4
 
 
 def test_G48_appreciation_without_trades() -> None:  # noqa: N802 - plan T3.3's name

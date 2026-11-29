@@ -3,11 +3,13 @@ product an integer division (T3.9, #914). Expected values are written out by han
 
 from __future__ import annotations
 
+import math
 from fractions import Fraction
 
 import numpy as np
 import pytest
 
+from nexusbt.accounting import _ratios
 from nexusbt.accounting._ratios import INT64_MAX, cash_in_lieu, convert, event_ratio
 from nexusbt.accounting._state import round_minor
 from nexusbt.contracts import AccountingDataError, DecimalRatioPolicy
@@ -88,3 +90,38 @@ def test_invalid_exact_ratio_rejected_E13() -> None:  # noqa: N802 - plan T3.9's
                                   " ratio_num, ratio_den / producer demo")  # fmt: skip
     with pytest.raises(AccountingDataError, match="correct the row in the producer's package"):
         event_ratio("CA-7", 3, 0, None, EXCLUDE)
+    # #914 Decisions, 10 (a): under `literal` a decimal that is no positive finite number
+    # stops, where 0.0 once read as the ratio 0 and took a holding to nothing.
+    for decimal, shown in ((0.0, "0.0"), (-0.5, "-0.5"), (math.nan, "nan"), (math.inf, "inf")):
+        for plus_one in (False, True):  # a stock dividend's r is the decimal read, not 1 + r
+            with pytest.raises(AccountingDataError) as raised:
+                event_ratio("CA-7", None, None, decimal, LITERAL, plus_one=plus_one)
+            assert raised.value.parts["what"] == (
+                f"corporate action CA-7 has the decimal ratio {shown}, which is not a positive"
+                " finite number")  # fmt: skip
+    assert raised.value.layer == ("data — snapshot - / corporate_actions / column share_factor,"
+                                  " ratio_new_per_old / producer -")  # fmt: skip
+    why, fix = (raised.value.parts[k] for k in ("why", "fix"))
+    assert why.startswith("a share ratio is a positive number")
+    assert fix == "correct the row in the producer's package and build it again"
+
+
+def test_literal_reads_share_factor_then_new_per_old() -> None:
+    # #914 Decisions, 10 (b): `share_factor` first; without it, for a split-type kind,
+    # `ratio_new_per_old`, and a stock dividend's or bonus issue's is `1 + r`.
+    decimal_column = _ratios.decimal_column
+    assert decimal_column("split", 0.333, 0.5) == (0.333, False)
+    assert decimal_column("reverse_split", None, 0.125) == (0.125, False)
+    assert decimal_column("stock_dividend", 1.1, 0.14) == (1.1, False)
+    assert decimal_column("bonus_issue", None, 0.5) == (0.5, True)
+    assert decimal_column("stock_dividend", None, None) == (None, False)
+    with pytest.raises(NotImplementedError, match="ratio of a stock_merger"):
+        decimal_column("stock_merger", None, 0.5)
+    # (c): the 1 is added exactly. 1 + 0.14 as a float64 is 1.1400000000000001.
+    assert repr(1 + 0.14) == "1.1400000000000001"
+    found = event_ratio("e", None, None, 0.14, LITERAL, plus_one=True)
+    assert (found.ratio, found.literal) == (Fraction(57, 50), True)
+    assert convert(100, Fraction(57, 50)) == (114, NONE)
+    # The exact ratio of a stock dividend is compared with `1 + r`, not with `r`.
+    assert event_ratio("e", 57, 50, 0.14, EXACT, plus_one=True).ratio == Fraction(57, 50)
+    assert event_ratio("e", 57, 50, 0.14, EXCLUDE).cause == "ca_ratio_disagrees"
