@@ -75,12 +75,14 @@ def allocate(fillable_qty: I64, price: F64, lot: I64, instrument_idx: I32, cash_
     price and its lot): (1) `k = min(1, cash / sum need_i(f_i))` and `q_i = floor_lot(k x f_i)`;
     (2) while `sum need_i(q_i)` is above the cash, the candidate with the highest fill ratio
     `q_i / f_i`, the lowest instrument on a tie, gives up one lot. The cash left is not spent
-    on another share. It ends: each turn takes a lot away, and no share needs no cash."""
+    on another share. It ends: each turn takes a lot away, and no share needs no cash; cash
+    below 0 buys nothing."""
+    cash = max(cash_minor, 0)
     total = int(need(fillable_qty, price, minor_unit).sum())
-    k = min(1.0, cash_minor / total) if total else 1.0
+    k = min(1.0, cash / total) if total else 1.0
     scaled: F64 = k * fillable_qty.astype(np.float64)
     qty = _shares.floor_lot(scaled, lot)
-    while int(need(qty, price, minor_unit).sum()) > cash_minor:
+    while int(need(qty, price, minor_unit).sum()) > cash:
         ratio = np.where(qty > 0, qty / np.maximum(fillable_qty, 1), -1.0)
         first = np.lexsort((instrument_idx, -ratio))[0]
         qty[first] -= lot[first]

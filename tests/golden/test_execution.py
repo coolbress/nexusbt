@@ -181,6 +181,7 @@ def test_G12() -> None:  # noqa: N802 - plan T3.5d's name
                 "fill", row["fill_qty"], row["fill_price"], row["notional_minor"])  # fmt: skip
             assert (cut.kind, cut.reason, cut.qty) == (
                 "qty_cancelled", "insufficient_cash", row["cancelled_qty"])  # fmt: skip
+            assert cut.price == row["fill_price"]  # the price it was not bought at
             assert (int(after.order_cancelled_qty[k]), int(after.order_remaining_qty[k]),
                     Status(after.order_status[k]).name) == (
                 row["cancelled_qty"], row["remaining_qty"], row["status"])  # fmt: skip

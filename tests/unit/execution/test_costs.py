@@ -29,6 +29,10 @@ def test_trim_order_highest_fill_ratio_first() -> None:
     for rows in ([2, 1, 0], [1, 2, 0], [0, 2, 1]):
         got = _step.allocate(wanted[rows], prices[rows], lot, where[rows], 4, 0)
         assert dict(zip(where[rows].tolist(), got.tolist(), strict=True)) == {0: 2, 1: 3, 2: 1}
+    # The ratio before the instrument: with A asking for 2 and B and C for 4, k = 0.8 gives 1,
+    # 3 and 3 (1.6 and 3.2 floored), which need 1 + 2 + 2 = 5. The ratios are 1/2, 3/4 and 3/4,
+    # so B gives up a share, not A, the lowest instrument: 1 + 1 + 2 = 4.
+    assert _step.allocate(np.array([2, 4, 4]), prices, lot, where, 4, 0).tolist() == [1, 2, 3]
     # A share is given up only while the need is above the cash: with C asking for 1 share,
     # k = 4/5 leaves C at 0 (0.8 floored) and A and B at 3, which need 2 + 2 = 4, the cash.
     assert _step.allocate(np.array([4, 4, 1]), prices, lot, where, 4, 0).tolist() == [3, 3, 0]

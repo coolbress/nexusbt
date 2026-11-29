@@ -3,6 +3,8 @@ allocation ends within the cash (T3.5d, #913; #875). Expected values are written
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -34,8 +36,11 @@ def test_need_in_integer_minor_units_terminates() -> None:
     # Cash 9,999,999 won and 1 share at 10,000,000: k x f = 0.9999999 reads as 1 share within
     # 1e-6 (5.6.1), and step (2) takes it back: cash is not taken below 0.
     assert allocate([1], [10_000_000.0], 9_999_999) == [0]
-    # Cash 5,000 won and 2 shares at 10,000: k = 0.5 gives 1, which needs 10,000: 0.
+    # Cash 5,000 won and 2 shares at 10,000: they need 20,000, so k = 0.25 and 0.5 of a share
+    # is 0. With 10,000 of cash k = 0.5 buys 1, and with 9,999 that 1 is taken back.
     assert allocate([2], [10_000.0], 5_000) == [0]
+    assert (allocate([2], [10_000.0], 10_000), allocate([2], [10_000.0], 9_999)) == ([1], [0])
+    assert allocate([2], [10.0], -5) == [0]  # cash below 0 buys nothing, and it ends
     assert allocate([2, 5], [10_000.0, 20_000.0], 0) == [0, 0]  # no cash, no turn without end
     assert allocate([35], [1_000.0], 20_000, lot=10) == [20]  # a lot of 10: 20, not 19 or 30
     # It ends within the cash whatever the inputs: 300 seeded draws, sub-unit prices included.
@@ -64,3 +69,7 @@ def test_need_in_integer_minor_units_terminates() -> None:
     found = [int(getattr(result.state, f"order_{k}_qty")[0])
              for k in ("requested", "filled", "cancelled", "remaining")]  # fmt: skip
     assert (found, result.state.cash_minor, result.state.qty.tolist()) == ([2, 0, 2, 0], 5_000, [0])
+    # The loop does not allocate from cash below 0: that block is `blocked(collateral)`'s.
+    with pytest.raises(NotImplementedError, match="a buy with cash below 0"):
+        step_session(replace(decided, cash_minor=-1), None,
+                     SessionInputs(2, gap, gap, gap, one, 0), SimConfig())  # fmt: skip
