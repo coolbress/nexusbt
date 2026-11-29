@@ -69,7 +69,7 @@ def test_phase_order_skeleton() -> None:
     assert two.value_minor == 1_040_000
     assert two.state.order_side.tolist() == [Side.BUY, Side.SELL, Side.BUY]
     assert two.state.order_requested_qty.tolist() == [5_000, 5_000, 10_400]
-    # Session 3: X has no bar, so its sell waits and is one session older; the buy of Y fills
+    # Session 3: X's bar has no open, so its sell waits and is one session older; the buy of Y fills
     # at 40 from the cash there is: 490,000 - 416,000.
     halted = session(3, [NAN, 40], [NAN, 40], [110, 40])
     three = step_session(two.state, None, halted, config)

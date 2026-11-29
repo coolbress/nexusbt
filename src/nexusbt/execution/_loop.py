@@ -73,6 +73,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
 #: Why a bar without `obs_status` stops the run (E14), with the instrument's and the session's
 #: positions; the one place that holds the words.
 UNSTATED = "a bar an order is due on has no obs_status: instrument {i}, session {t}"
+UNSTATED_FIX = "write obs_status on every row of the bars: traded, no_trade, halted or missing"
 _REASON = {1: "halted", 2: "missing_bar", 3: "no_trade"}
 
 
@@ -84,9 +85,10 @@ def _blocked(code: int, at: At, session: SessionInputs, instrument: int) -> str 
             where="dataset bars, column obs_status, the row of that instrument and session",
             why="whether a session traded is read from obs_status (5.6.5), the profile a "
                 "backtest reads requires it on every row, and no fallback fills it (INV-12)",
-            fix="write obs_status on every row of the bars: traded, no_trade, halted or missing",
+            fix=UNSTATED_FIX,
             more="tds check PATH --level full; spec 3.2 and 5.6.5",
-            layer="data — bars.obs_status",
+            layer=f"data — snapshot {session.snapshot_id} / bars / column obs_status"
+                  f" / producer {session.producer}",
         )  # fmt: skip
     if code == 6 or (code == 4 and at is At.CLOSE):
         raise NotImplementedError("an order due without a bar, or at a close that is no price")
