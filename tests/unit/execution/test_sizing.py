@@ -3,8 +3,11 @@ three cases of #875). Every expected quantity is written by hand."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
+import yaml
 
 from nexusbt.accounting._shares import floor_lot, floor_shares
 from nexusbt.execution._orders import Side
@@ -61,3 +64,20 @@ def test_whole_shares_and_leftover_cash() -> None:
     bought = shares(third, 1_000_000, [70_000.0] * 3, 0)
     assert bought == [4, 4, 4]  # 4.76 shares
     assert 1_000_000 - sum(q * 70_000 for q in bought) == 160_000  # left as cash
+
+
+def test_floor_shares_no_lost_share() -> None:
+    """G-53 (d): weight 0.57 of 100,000 won at 1,000 is 57 shares; the float quotient is
+    56.99999999999999, and a plain floor would lose a share (5.6.1)."""
+    path = Path(__file__).parents[2] / "golden/cases/G-53.yaml"
+    case = yaml.safe_load(path.read_text(encoding="utf-8"))
+    given = case["input"]["d"]
+    [row] = [r for r in case["expected"] if r["part"] == "d"]
+    assert (given, row["shares"], row["wrong"]) == (
+        {"weight": 0.57, "decision_value": 100_000, "price": 1_000, "lot": 1}, 57, 56)  # fmt: skip
+    quotient = given["weight"] * given["decision_value"] / given["price"]
+    assert (quotient < 57, int(np.floor(quotient))) == (True, row["wrong"])
+    sized = shares([given["weight"]], given["decision_value"], [given["price"]], 0, given["lot"])
+    assert sized == [row["shares"]]
+    # Within 1e-6 of a whole number and no further: 56.999999 is 57 shares, 56.99999 is 56.
+    assert floor_shares(np.array([57 - 1e-6, 57 - 1e-5, 57 + 1e-6])).tolist() == [57, 56, 57]

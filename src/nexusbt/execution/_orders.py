@@ -55,7 +55,8 @@ _CHOSEN = {"purpose", "type", "at", "tif", "limit_price", "stop_price", "max_age
 class OrderEvent:
     """What one call did to an order: `kind` is `fill`, `qty_cancelled`, `blocked` or a status
     name; `status` is the order's status after it. A fill the session loop made carries its
-    raw price and its cash entry in minor units. The events' file schema is T3.14a's."""
+    raw price and its cash entry in minor units; a quantity cancelled for lack of cash, the
+    price it was not bought at. The events' file schema is T3.14a's."""
 
     order_seq: int
     kind: str
