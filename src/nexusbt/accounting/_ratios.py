@@ -35,15 +35,15 @@ class EventRatio:
 
 
 def event_ratio(event_id: str, ratio_num: int | None, ratio_den: int | None,
-                decimal: float | None, policy: DecimalRatioPolicy, *, snapshot: str = "-",
-                producer: str = "-") -> EventRatio:  # fmt: skip
+                decimal: float | None, policy: DecimalRatioPolicy, *,
+                snapshot_id: str = "-", producer: str = "-") -> EventRatio:  # fmt: skip
     """5.6.1 (1) for one event that needs a ratio: which events do is the caller's to know (a
     capital reduction without one changes no quantity). `decimal` is the f64 column its exact
     ratio is the quotient of, None when the row has none. E13: an exact ratio with one part
     missing or not positive; no usable exact ratio under `require_exact`; under `literal`, no
-    decimal to read. `snapshot` and `producer` are the snapshot's id and its producer's name,
-    for the error's `where` and `layer` lines (6.6); "-" where the caller has none."""
-    e13 = functools.partial(_e13, event_id, snapshot, producer)
+    decimal to read. `snapshot_id` and `producer` are the snapshot's id and its producer's
+    name, for the error's `where` and `layer` lines (6.6); "-" where the caller has none."""
+    e13 = functools.partial(_e13, event_id, snapshot_id, producer)
     if (ratio_num is None) != (ratio_den is None):
         raise e13("only one of ratio_num and ratio_den")
     if ratio_num is None or ratio_den is None:
