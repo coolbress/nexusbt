@@ -1,0 +1,132 @@
+"""Spec 5.6.2, INV-18: the order table's statuses and its four quantities (T3.4, #911).
+Expected quantities are written by hand; the transition list and the reason names are read
+from the spec's own text."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from nexusbt.accounting import AccountState
+from nexusbt.execution import _orders as o
+from nexusbt.execution._orders import Side, Status
+
+pytestmark = pytest.mark.unit
+SPEC = (Path(__file__).parents[3] / "docs/spec/engine-spec-v3.4.md").read_text(encoding="utf-8")
+
+
+def table(*orders: tuple[Side, int], status: Status = Status.ACCEPTED) -> AccountState:
+    """One instrument and an order per (side, requested quantity), each at `status`."""
+    state = AccountState.start(1, 0)
+    for side, qty in orders:
+        state = o.add(state, instrument_idx=0, side=side, requested_qty=qty, decision_price=1e4,
+                      eligible_from_session=1)  # fmt: skip
+    return replace(state, order_status=np.full(len(orders), status, np.int8))
+
+
+def quantities(state: AccountState, row: int = 0) -> tuple[int, ...]:
+    """requested / filled / cancelled / remaining."""
+    return tuple(int(getattr(state, f"order_{k}_qty")[row])
+                 for k in ("requested", "filled", "cancelled", "remaining"))  # fmt: skip
+
+
+def test_allowed_transitions_only() -> None:
+    listed = re.search(r"Allowed transitions: (.+?)\. PARTIALLY_FILLED of", SPEC)
+    assert listed is not None
+    allowed = {(a, b) for part in listed[1].split(", ")
+               for a, to in [part.split("→")] for b in to.split("|")}  # fmt: skip
+    assert len(allowed) == 16  # 3 from NEW, 5 from ACCEPTED, 4 each from the other two
+    assert [s.name for s in Status] == ["NEW", "ACCEPTED", "TRIGGERED", "PARTIALLY_FILLED",
+                                        "FILLED", "CANCELLED", "EXPIRED", "REJECTED"]  # fmt: skip
+    for was in Status:
+        for to in Status:
+            state = table((Side.BUY, 500), status=was)
+            if (was.name, to.name) in allowed:
+                assert Status(o.move(state, 0, to)[0].order_status[0]) is to
+            else:
+                with pytest.raises(AssertionError, match=f"{was.name} -> {to.name} is not a"):
+                    o.move(state, 0, to)
+    # A fill is a transition too: an order not yet accepted cannot fill.
+    with pytest.raises(AssertionError, match="NEW -> FILLED"):
+        o.fill(table((Side.BUY, 500), status=Status.NEW), 0, 500)
+    names = set(re.findall(r"^\| `(\w+)` \| (?:`|a |an |the )", SPEC, re.M))
+    assert names >= o.REASONS
+    assert len(o.REASONS) == 41
+
+
+def test_quantity_conservation() -> None:
+    # An order a new decision replaces keeps nothing remaining (#911 Decisions).
+    state, event = o.cancel(table((Side.BUY, 500)), 0, "replaced")
+    assert quantities(state) == (500, 0, 500, 0)
+    assert (event.kind, event.reason, event.status) == ("CANCELLED", "replaced", Status.CANCELLED)
+    state, _ = o.fill(table((Side.BUY, 500)), 0, 200)
+    assert quantities(o.cancel(state, 0, "replaced")[0]) == (500, 200, 300, 0)
+    # Random quantity events on 50 orders: requested = filled + cancelled + remaining, always.
+    rng = np.random.default_rng(911)
+    state = table(*[(Side.BUY, int(q)) for q in rng.integers(1, 1_000, 50)])
+    for _ in range(400):
+        row = int(rng.integers(50))
+        left = quantities(state, row)[3]
+        if left == 0:
+            continue
+        qty = int(rng.integers(1, left + 1))
+        if rng.random() < 0.5:
+            state, _ = o.fill(state, row, qty)
+        else:
+            state, _ = o.qty_cancelled(state, row, qty, "insufficient_cash")
+        for r in range(50):
+            requested, filled, cancelled, remaining = quantities(state, r)
+            assert requested == filled + cancelled + remaining
+            assert min(filled, cancelled, remaining) >= 0
+            ended = Status(state.order_status[r]) in (Status.FILLED, Status.CANCELLED)
+            assert (remaining == 0) == ended
+    assert int(state.qty[0]) == int(state.order_filled_qty.sum())
+    # More than remains, or a table whose quantities do not add up, is an engine bug.
+    with pytest.raises(AssertionError, match="INV-18"):
+        o.fill(table((Side.BUY, 500)), 0, 501)
+    broken = replace(table((Side.BUY, 500)), order_filled_qty=np.array([1]))
+    with pytest.raises(AssertionError, match="INV-18"):
+        o.qty_cancelled(broken, 0, 1, "insufficient_cash")
+    with pytest.raises(AssertionError, match="'no_cash' is not a reason"):
+        o.qty_cancelled(table((Side.BUY, 500)), 0, 1, "no_cash")
+
+
+def test_partial_cancel_is_qty_event_not_status() -> None:
+    # A buy of 500 short of cash for 100: the quantity leaves, the status stays.
+    state, event = o.qty_cancelled(table((Side.BUY, 500)), 0, 100, "insufficient_cash")
+    assert quantities(state) == (500, 0, 100, 400)
+    assert Status(state.order_status[0]) is Status.ACCEPTED
+    assert (event.kind, event.reason, event.qty) == ("qty_cancelled", "insufficient_cash", 100)
+    state, event = o.fill(state, 0, 100)
+    assert (quantities(state), event.status) == ((500, 100, 100, 300), Status.PARTIALLY_FILLED)
+    # Only when nothing remains does it end: CANCELLED by the last reducing reason, since it
+    # did not fill in full; an order that fills what was left of it is CANCELLED too.
+    ended, event = o.qty_cancelled(state, 0, 300, "insufficient_cash")
+    assert (quantities(ended), event.status) == ((500, 100, 400, 0), Status.CANCELLED)
+    assert o.fill(state, 0, 300)[1].status is Status.CANCELLED
+    assert o.fill(table((Side.BUY, 500)), 0, 500)[1].status is Status.FILLED
+    # An order rebased to 0 shares has not filled (#911 Decisions).
+    assert o.end_status(0, 0) is Status.CANCELLED
+    assert o.end_status(9, 9) is Status.FILLED
+
+
+def test_ten_buys_then_one_sell_leave_integer_zero() -> None:
+    state = table(*[(Side.BUY, 7)] * 10, (Side.SELL, 70))
+    for row in range(10):
+        state, _ = o.fill(state, row, 7)
+    assert (int(state.qty[0]), int(state.sellable_qty[0])) == (70, 70)
+    state, event = o.fill(state, 10, 70)
+    assert state.qty.dtype == np.int64
+    assert (state.qty.tolist(), state.sellable_qty.tolist()) == ([0], [0])
+    assert state.order_remaining_qty.tolist() == [0] * 11
+    assert set(state.order_status.tolist()) == {Status.FILLED}
+    assert event.status is Status.FILLED
+    # A sell does not cross the holding's sign: one more share is an engine bug, not a short.
+    more = table(*[(Side.BUY, 7)], (Side.SELL, 8))
+    more, _ = o.fill(more, 0, 7)
+    with pytest.raises(AssertionError, match="SELL 8 crosses the holding 7"):
+        o.fill(more, 1, 8)

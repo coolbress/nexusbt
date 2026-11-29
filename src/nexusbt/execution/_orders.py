@@ -1,0 +1,148 @@
+"""The order table's codes, its life statuses and its quantity accounting (spec 5.6.2).
+
+Three things kept apart: the life status, the trigger state and the four quantities. Each
+function takes the account state, whose `order_*` columns are the table (5.6.1), and returns a
+new state with the event it made; an order is named by its row. A transition outside 5.6.2's
+list, or quantities that break INV-18, is an `AssertionError`: an engine bug, not a user's.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from enum import IntEnum
+from typing import Any
+
+import numpy as np
+
+from nexusbt.accounting import AccountState
+
+Status = IntEnum(
+    "Status", "NEW ACCEPTED TRIGGERED PARTIALLY_FILLED FILLED CANCELLED EXPIRED REJECTED", start=0
+)
+Purpose = IntEnum("Purpose", "REBALANCE EXIT", start=0)
+Side = IntEnum("Side", "BUY SELL SELL_SHORT BUY_TO_COVER", start=0)
+OrderType = IntEnum("OrderType", "MARKET LIMIT STOP STOP_LIMIT", start=0)
+At = IntEnum("At", "OPEN CLOSE", start=0)
+Tif = IntEnum("Tif", "DAY GTC", start=0)
+TriggerState = IntEnum("TriggerState", "UNTRIGGERED TRIGGERED", start=0)
+
+_LIVE = "PARTIALLY_FILLED FILLED CANCELLED EXPIRED"
+#: 5.6.2 "Allowed transitions"; the four end statuses have none.
+TRANSITIONS: dict[Status, frozenset[Status]] = {
+    Status[a]: frozenset(Status[b] for b in to.split())
+    for a, to in {"NEW": "ACCEPTED CANCELLED REJECTED", "ACCEPTED": f"TRIGGERED {_LIVE}",
+                  "TRIGGERED": _LIVE, "PARTIALLY_FILLED": _LIVE, "FILLED": "", "CANCELLED": "",
+                  "EXPIRED": "", "REJECTED": ""}.items()
+}  # fmt: skip
+#: 5.6.2 "Why an order did not fill": the one home of these names.
+_REASONS = (
+    "halted missing_bar close_not_positive no_trade no_open no_range price_not_reached"
+    " not_triggered adverse_side limit_up limit_down tradability_unknown_blocked short_ban"
+    " capacity_unknown capacity not_sellable closing_leg_pending collateral insufficient_cash"
+    " over_cover exit_resized split_fraction override replaced superseded position_closed oco"
+    " delisted merged ca_unverified_exit decide_cancelled ruined margin_call day_end max_age"
+    " lot_zero no_instrument price_not_positive small band band_entry"
+)
+REASONS = frozenset(_REASONS.split())
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class OrderEvent:
+    """What one call did to an order: `kind` is `fill`, `qty_cancelled` or a status name;
+    `status` is the order's status after it. The events' file schema is T3.14a's."""
+
+    order_seq: int
+    kind: str
+    reason: str | None
+    qty: int
+    status: Status
+
+
+def add(state: AccountState, **cells: Any) -> AccountState:
+    """The table with one more order, `NEW`: `cells` are its columns without the `order_`
+    prefix; `requested_qty` is the whole of `remaining_qty`, and the row is its `order_seq`."""
+    n = len(state.order_seq)
+    row = {"seq": n, "purpose": Purpose.REBALANCE, "type": OrderType.MARKET, "at": At.OPEN,
+           "tif": Tif.GTC, "limit_price": np.nan, "stop_price": np.nan, "max_age_sessions": -1,
+           "filled_qty": 0, "cancelled_qty": 0, "remaining_qty": cells["requested_qty"],
+           "trigger_state": TriggerState.UNTRIGGERED, "status": Status.NEW, "oco_group": -1,
+           "age_sessions": 0, "decision_id_idx": -1} | cells  # fmt: skip
+    columns = {f"order_{k}": getattr(state, f"order_{k}") for k in row}
+    grown: dict[str, Any]
+    grown = {k: np.append(c, np.asarray(row[k[6:]], c.dtype)) for k, c in columns.items()}
+    return dataclasses.replace(state, **grown)
+
+
+def end_status(requested_qty: int, filled_qty: int) -> Status:
+    """The end status of an order with nothing remaining: `FILLED` only when something was
+    asked and all of it filled; an order rebased to 0 is `CANCELLED` (#911 Decisions)."""
+    return Status.FILLED if filled_qty == requested_qty > 0 else Status.CANCELLED
+
+
+def _apply(state: AccountState, row: int, kind: str, reason: str | None, to: Status | None,
+           *, filled: int = 0, cancelled: int = 0) -> tuple[AccountState, OrderEvent]:  # fmt: skip
+    """Move `filled` and `cancelled` out of the remaining quantity, then go to `to`, or to the
+    end status when nothing remains; INV-18 is checked before and after."""
+    seq, was = int(state.order_seq[row]), Status(int(state.order_status[row]))
+    quantities = [int(getattr(state, f"order_{k}_qty")[row])
+                  for k in ("requested", "filled", "cancelled", "remaining")]  # fmt: skip
+    requested, done, gone, left = quantities
+    moved = filled + cancelled
+    if min(quantities) < 0 or requested != done + gone + left or not 0 <= moved <= left:
+        raise AssertionError(f"order {seq}: INV-18 broken: {quantities}, moving {moved}")
+    if reason is not None and reason not in REASONS:
+        raise AssertionError(f"order {seq}: {reason!r} is not a reason of 5.6.2")
+    done, gone, left = done + filled, gone + cancelled, left - moved
+    stays = to is None and left > 0  # a quantity event that leaves the order alive
+    if to is None:
+        to = was if stays else end_status(requested, done)
+    if not stays and to not in TRANSITIONS[was]:
+        raise AssertionError(f"order {seq}: {was.name} -> {to.name} is not a transition of 5.6.2")
+    after = {"filled_qty": done, "cancelled_qty": gone, "remaining_qty": left, "status": to}
+    columns: dict[str, Any] = {f"order_{k}": getattr(state, f"order_{k}").copy() for k in after}
+    for name, value in after.items():
+        columns[f"order_{name}"][row] = value
+    return dataclasses.replace(state, **columns), OrderEvent(seq, kind, reason, moved, to)
+
+
+def move(state: AccountState, row: int, to: Status) -> tuple[AccountState, OrderEvent]:
+    """A status transition that moves no quantity, such as `NEW` to `ACCEPTED`."""
+    return _apply(state, row, to.name, None, to)
+
+
+def qty_cancelled(
+    state: AccountState, row: int, qty: int, reason: str
+) -> tuple[AccountState, OrderEvent]:
+    """The quantity event: `qty` leaves the remaining quantity for `cancelled_qty`. It is not a
+    status transition; only when nothing remains does the order end, `CANCELLED` by `reason`."""
+    return _apply(state, row, "qty_cancelled", reason, None, cancelled=qty)
+
+
+def cancel(state: AccountState, row: int, reason: str) -> tuple[AccountState, OrderEvent]:
+    """The whole order to `CANCELLED`: what remains moves to `cancelled_qty`, what filled
+    stays (#911 Decisions: 500 / 0 / 500 / 0)."""
+    left = int(state.order_remaining_qty[row])
+    return _apply(state, row, "CANCELLED", reason, Status.CANCELLED, cancelled=left)
+
+
+def fill(state: AccountState, row: int, qty: int) -> tuple[AccountState, OrderEvent]:
+    """`qty` shares fill: the order's quantities, its status (`PARTIALLY_FILLED` while some
+    remains) and the holding, whose sign an order does not cross. Shares bought are sellable at
+    once (the immediate-settlement model). The price, the cash and `avg_cost` are the fill's."""
+    seq, side = int(state.order_seq[row]), Side(int(state.order_side[row]))
+    left = int(state.order_remaining_qty[row]) - qty
+    to = Status.PARTIALLY_FILLED if left > 0 else None
+    if qty <= 0:
+        raise AssertionError(f"order {seq}: a fill of {qty}")
+    state, event = _apply(state, row, "fill", None, to, filled=qty)
+    i = int(state.order_instrument_idx[row])
+    held = int(state.qty[i])
+    signed = qty if side in (Side.BUY, Side.BUY_TO_COVER) else -qty
+    kept = {Side.BUY: held >= 0, Side.SELL: held + signed >= 0, Side.SELL_SHORT: held <= 0,
+            Side.BUY_TO_COVER: held + signed <= 0}  # fmt: skip
+    if not kept[side]:
+        raise AssertionError(f"order {seq}: {side.name} {qty} crosses the holding {held}")
+    holding, sellable = state.qty.copy(), state.sellable_qty.copy()
+    holding[i] += signed
+    sellable[i] += signed
+    return dataclasses.replace(state, qty=holding, sellable_qty=sellable), event
