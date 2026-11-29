@@ -399,6 +399,11 @@ def test_step_seam_signatures_arrow_only() -> None:
     assert _step.fillable(*cells, price, 1, 0).tolist() == [0]  # not eligible yet
     assert _step.fillable(*cells, price, 2, 1).tolist() == [0]  # not the close's
     assert _step.fillable(*cells, np.array([np.nan]), 2, 0).tolist() == [0]  # no open: halted
+    assert _step.fillable(*cells, np.array([np.inf]), 2, 0).tolist() == [0]
+    assert _step.fillable(*cells, np.array([0.0]), 2, 0).tolist() == [0]
+    # A cover that is an exit still comes after a rebalance sell: the group first.
+    cover_exit, sell = np.array([3, 1], np.int8), np.array([1, 0], np.int8)
+    assert _step.fill_order(cover_exit, sell, np.array([0, 1])).tolist() == [1, 0]
     # BUY 0, SELL 1, SELL_SHORT 2, BUY_TO_COVER 3: sells, covers, short sales, buys; exits first.
     sides, exits = np.array([0, 2, 3, 1, 1], np.int8), np.array([0, 0, 0, 0, 1], np.int8)
     assert _step.fill_order(sides, exits, np.array([0, 1, 2, 3, 4])).tolist() == [4, 3, 2, 1, 0]

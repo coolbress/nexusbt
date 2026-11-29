@@ -27,13 +27,16 @@ def fillable(status: I8, order_type: I8, at: I8, eligible_from: I32, remaining: 
     has no price. The cash, the volume cap and the sellable quantity do not bound it yet."""
     waiting = (status == Status.ACCEPTED) | (status == Status.PARTIALLY_FILLED)
     market = (order_type == OrderType.MARKET) & (at == phase_at) & (eligible_from <= session)
-    filled: I64 = np.where(waiting & market & (price[instrument_idx] > 0), remaining, 0)
+    at_price = price[instrument_idx]
+    priced = np.isfinite(at_price) & (at_price > 0)
+    filled: I64 = np.where(waiting & market & priced, remaining, 0)
     return filled
 
 
 def fill_order(side: I8, purpose: I8, instrument_idx: I32) -> I64:
     """The orders' rows in the order a fill phase takes them (5.6.3 (2)): long sells, covers,
-    short sales, long buys; within a group exit orders first, then by instrument."""
+    short sales, long buys; within a group exit orders first, then by instrument: its position
+    in the market block, which is the sort position of its `instrument_id` (5.6.1's state)."""
     group = np.zeros(len(side), np.int64)
     for rank, code in enumerate((Side.SELL, Side.BUY_TO_COVER, Side.SELL_SHORT, Side.BUY)):
         group[side == code] = rank
