@@ -49,7 +49,7 @@ PENDING_3_1 = {
     "Data": "Trad Market Dataset",
     "Strategy": "weekly quarterly annually every bottom"
     " long_short portfolio size sizer risk risk_rule PortfolioContext SizingContext"
-    " RiskContext TargetView RiskDecision Scalar execution exits ExitRule costs ml labels"
+    " RiskContext TargetView RiskDecision Scalar exits ExitRule costs ml labels"
     " LabelTerm splits",
     "Functions": "evaluate backtest live fill reconcile sweep compare"
     " explain check runs book override record_fills cash_flow acknowledge"
@@ -383,3 +383,31 @@ def test_state_seam_signatures_arrow_only() -> None:
     assert (kinds["cash_minor"], kinds["ruined"], kinds["ruined_session"]) == ("int", "bool", "int")
     assert typing.get_type_hints(_state.book)["return"] == tuple[int, int]
     assert _state.book(0, -1) == (-1, 1)  # cash after, shortfall
+
+
+def test_step_seam_signatures_arrow_only() -> None:
+    """2.4, 5.6.3: `nx.execution._step` exchanges only arrays, scalars and integer codes: what
+    fills in a phase, the order the fills are taken in, and each fill's cash entry."""
+    from nexusbt.execution import _step
+
+    assert set(seam_callables(_step)) == {"fillable", "fill_order", "cash_amounts"}
+    assert seam_violations(_step) == []
+    one, price = np.array([1], np.int8), np.array([10_000.0])
+    # An accepted market order at the open for 300, eligible from session 2, priced 10,000.
+    cells = (one, 0 * one, 0 * one, np.array([2], np.int32), np.array([300]), np.array([0]))
+    assert _step.fillable(*cells, price, 2, 0).tolist() == [300]
+    assert _step.fillable(*cells, price, 1, 0).tolist() == [0]  # not eligible yet
+    assert _step.fillable(*cells, price, 2, 1).tolist() == [0]  # not the close's
+    assert _step.fillable(*cells, np.array([np.nan]), 2, 0).tolist() == [0]  # no open: halted
+    assert _step.fillable(*cells, np.array([np.inf]), 2, 0).tolist() == [0]
+    assert _step.fillable(*cells, np.array([0.0]), 2, 0).tolist() == [0]
+    # A cover that is an exit still comes after a rebalance sell: the group first.
+    cover_exit, sell = np.array([3, 1], np.int8), np.array([1, 0], np.int8)
+    assert _step.fill_order(cover_exit, sell, np.array([0, 1])).tolist() == [1, 0]
+    # BUY 0, SELL 1, SELL_SHORT 2, BUY_TO_COVER 3: sells, covers, short sales, buys; exits first.
+    sides, exits = np.array([0, 2, 3, 1, 1], np.int8), np.array([0, 0, 0, 0, 1], np.int8)
+    assert _step.fill_order(sides, exits, np.array([0, 1, 2, 3, 4])).tolist() == [4, 3, 2, 1, 0]
+    assert _step.fill_order(0 * sides, 0 * exits, np.array([2, 1, 0, 4, 3])).tolist() == [
+        2, 1, 0, 4, 3]  # fmt: skip
+    amounts = _step.cash_amounts(sides[:2], np.array([300, 7]), np.array([10_000.0, 12.5]), 0)
+    assert amounts.tolist() == [-3_000_000, 88]  # a buy is a debit; 87.5 rounds half up

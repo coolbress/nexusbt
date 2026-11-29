@@ -87,6 +87,24 @@ def test_quantity_conservation() -> None:
     assert (event.kind, event.reason, event.status) == ("CANCELLED", "replaced", Status.CANCELLED)
     state, _ = o.fill(table((Side.BUY, 500)), 0, 200)
     assert quantities(o.cancel(state, 0, "replaced")[0]) == (500, 200, 300, 0)
+    # An order that expires or is rejected keeps nothing remaining either (#911 Decisions).
+    expired, event = o.end(state, 0, Status.EXPIRED, "max_age")
+    assert (quantities(expired), event.kind, event.qty) == ((500, 200, 300, 0), "EXPIRED", 300)
+    rejected = o.end(table((Side.BUY, 500), status=Status.NEW), 0, Status.REJECTED, "lot_zero")[0]
+    assert (quantities(rejected), rejected.order_status[0]) == ((500, 0, 500, 0), Status.REJECTED)
+    with pytest.raises(AssertionError, match="order 0: FILLED is not ended this way"):
+        o.end(state, 0, Status.FILLED, "replaced")
+    leaving = replace(state, order_purpose=np.array([o.Purpose.EXIT], np.int8))
+    with pytest.raises(AssertionError, match="order 0: EXPIRED is not ended this way"):
+        o.end(leaving, 0, Status.EXPIRED, "max_age")  # an exit order does not expire
+    # `add` takes an order's own cells: no status, and no quantity but the requested one.
+    for cells in ({"status": Status.FILLED}, {"remaining_qty": 3}, {"requested_qty": -1}):
+        asked = {"instrument_idx": 0, "side": Side.BUY, "requested_qty": 5, "decision_price": 1.0,
+                 "eligible_from_session": 1} | cells  # fmt: skip
+        with pytest.raises(AssertionError, match="an order is not added with"):
+            o.add(state, **asked)
+    with pytest.raises(AssertionError, match="an order is not added with"):
+        o.add(state, side=Side.BUY, requested_qty=5)
     # Random quantity events on 50 orders: requested = filled + cancelled + remaining, always.
     rng = np.random.default_rng(911)
     state = table(*[(Side.BUY, int(q)) for q in rng.integers(1, 1_000, 50)])

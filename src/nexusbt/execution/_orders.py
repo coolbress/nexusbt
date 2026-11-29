@@ -44,6 +44,11 @@ _REASONS = (
     " lot_zero no_instrument price_not_positive small band band_entry"
 )
 REASONS = frozenset(_REASONS.split())
+#: What `add` takes: an order's own cells. Its status and quantities are `add`'s and the
+#: functions' below.
+_NEEDED = {"instrument_idx", "side", "requested_qty", "decision_price", "eligible_from_session"}
+_CHOSEN = {"purpose", "type", "at", "tif", "limit_price", "stop_price", "max_age_sessions",
+           "oco_group", "decision_id_idx"}  # fmt: skip
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -61,6 +66,8 @@ class OrderEvent:
 def add(state: AccountState, **cells: Any) -> AccountState:
     """The table with one more order, `NEW`: `cells` are its columns without the `order_`
     prefix; `requested_qty` is the whole of `remaining_qty`, and the row is its `order_seq`."""
+    if not _NEEDED <= set(cells) <= _NEEDED | _CHOSEN or cells["requested_qty"] < 0:
+        raise AssertionError(f"an order is not added with {sorted(cells)}, or for less than 0")
     n = len(state.order_seq)
     row = {"seq": n, "purpose": Purpose.REBALANCE, "type": OrderType.MARKET, "at": At.OPEN,
            "tif": Tif.GTC, "limit_price": np.nan, "stop_price": np.nan, "max_age_sessions": -1,
@@ -130,11 +137,20 @@ def qty_cancelled(
     return _apply(state, row, "qty_cancelled", reason, None, cancelled=qty)
 
 
-def cancel(state: AccountState, row: int, reason: str) -> tuple[AccountState, OrderEvent]:
-    """The whole order to `CANCELLED`: what remains moves to `cancelled_qty`, what filled
-    stays (#911 Decisions: 500 / 0 / 500 / 0)."""
+def end(state: AccountState, row: int, to: Status, reason: str) -> tuple[AccountState, OrderEvent]:
+    """The whole order to `CANCELLED`, `EXPIRED` or `REJECTED`: what remains moves to
+    `cancelled_qty`, what filled stays (#911 Decisions: 500 / 0 / 500 / 0, and 500 / 200 /
+    300 / 0 with 200 filled). An exit order does not expire (5.6.2)."""
+    exit_expiring = to is Status.EXPIRED and state.order_purpose[row] == Purpose.EXIT
+    if to not in (Status.CANCELLED, Status.EXPIRED, Status.REJECTED) or exit_expiring:
+        raise AssertionError(f"order {int(state.order_seq[row])}: {to.name} is not ended this way")
     left = int(state.order_remaining_qty[row])
-    return _apply(state, row, "CANCELLED", reason, Status.CANCELLED, cancelled=left)
+    return _apply(state, row, to.name, reason, to, cancelled=left)
+
+
+def cancel(state: AccountState, row: int, reason: str) -> tuple[AccountState, OrderEvent]:
+    """The whole order to `CANCELLED` (`end`)."""
+    return end(state, row, Status.CANCELLED, reason)
 
 
 def fill(state: AccountState, row: int, qty: int) -> tuple[AccountState, OrderEvent]:
