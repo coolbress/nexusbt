@@ -421,7 +421,12 @@ class SessionInputs:
     of the market block. `session` is its position in the market's calendar. `open_price` and
     `close_price` are the raw prices (NaN: none, as on a halted or missing bar). `mark` is the
     valuation price of `close_mark`: the raw close, or the stale valuation price where there is
-    none. `weight` is the final target of this session's decision, `None` without one."""
+    none. `weight` is the final target of this session's decision, `None` without one.
+    `obs_status` is each bar's state as the market block codes it (0 `traded`, 1 `no_trade`,
+    2 `halted`, 3 `missing`, 4 a bar that states none, -1 no bar); `None` is every bar traded.
+    `halted_full_day` is `tradability_daily`'s flag, `None` where the package has no such
+    table (5.6.5: it then blocks by `obs_status` alone). `snapshot_id` and `producer` name
+    the package for an error's layer line (6.6); "-" where the caller has none to give."""
 
     session: int
     open_price: npt.NDArray[np.float64]
@@ -430,6 +435,10 @@ class SessionInputs:
     lot: npt.NDArray[np.int64]
     minor_unit: int
     weight: npt.NDArray[np.float64] | None = None
+    obs_status: npt.NDArray[np.int8] | None = None
+    halted_full_day: npt.NDArray[np.bool_] | None = None
+    snapshot_id: str = "-"
+    producer: str = "-"
 
 
 @dataclass(frozen=True, slots=True)
