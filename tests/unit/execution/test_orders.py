@@ -110,6 +110,8 @@ def test_quantity_conservation() -> None:
     broken = replace(table((Side.BUY, 500)), order_filled_qty=np.array([1]))
     with pytest.raises(AssertionError, match="INV-18"):
         o.qty_cancelled(broken, 0, 1, "insufficient_cash")
+    with pytest.raises(AssertionError, match="order 0: a fill of 0"):
+        o.fill(table((Side.BUY, 500)), 0, 0)
     with pytest.raises(AssertionError, match="'no_cash' is not a reason"):
         o.qty_cancelled(table((Side.BUY, 500)), 0, 1, "no_cash")
 
