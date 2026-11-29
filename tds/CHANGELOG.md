@@ -139,6 +139,7 @@ package version follows the `tds_version` it checks (`1.0.x`), tagged
   `2026-11-18`; `tds manifest build` and `tds import csv` write it, and a value that is not a
   `YYYY-MM-DD` date is TDS-M001. It is not in the semantic hash
 - `actions.Resolution.kind`: the chosen version's `kind`, for the engine's share events (5.6.10)
+- `actions.Resolution.share_factor_column`: the row's own `share_factor`, for `literal` (5.6.1)
 - `actions.Resolution.affects`: the chosen version's `affects`, so the engine picks the events
   of `C_split` and `C_total` from the resolver's result (spec 5.3.3)
 - `tds check` checks `tds.json` against its JSON schema, `tds/schemas/manifest/1.0.json`, at every

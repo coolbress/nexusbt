@@ -110,7 +110,8 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             lock = config.bonus_shares_tradable is BonusSharesTradablePolicy.AT_PAY_DATE
             state = _actions.book_due(state, due, price, session.minor_unit,
                                       session=session.session, ts_open_us=opened_us,
-                                      calendar=session.calendar, lock_new=lock)  # fmt: skip
+                                      calendar=session.calendar, lock_new=lock,
+                                      currency=session.currency)  # fmt: skip
         for row in np.flatnonzero(live).tolist():
             state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
             events += made
@@ -171,9 +172,12 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                 waits = Status(int(state.order_status[row]))
                 events.append(OrderEvent(seq, "blocked", why, 0, waits))
                 continue
-            fills = int(qty[row])
+            fills, over = int(qty[row]), 0
             if side[row] == Side.SELL and fills > state.sellable_qty[i]:  # locked new shares
-                raise NotImplementedError("a sell beyond the sellable quantity: not_sellable")
+                fills = int(state.sellable_qty[i])  # #914 Decisions, 21; 5.6.2, 5.6.7
+                over = int(qty[row]) - fills
+                if fills % int(session.lot[i]):
+                    raise NotImplementedError("a sellable quantity that is no whole lot")
             if buys[row]:  # 5.6.7: within the cash the sells before it have left
                 if bought is None:
                     if state.cash_minor < 0:
@@ -190,7 +194,10 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                 state, event = o.fill(state, row, fills)
                 state = dataclasses.replace(state, cash_minor=left)
                 events.append(dataclasses.replace(event, price=float(price[i]), cash_minor=entry))
-            if fills < qty[row]:  # the part not bought is cancelled, not carried over
+            if over:  # the part above `sellable_qty` carries over, as one `blocked` event
+                still = Status(int(state.order_status[row]))
+                events.append(OrderEvent(seq, "blocked", "not_sellable", over, still))
+            elif fills < qty[row]:  # the part not bought is cancelled, not carried over
                 gone = int(qty[row]) - fills
                 state, event = o.qty_cancelled(state, row, gone, "insufficient_cash")
                 events.append(dataclasses.replace(event, price=float(price[i])))

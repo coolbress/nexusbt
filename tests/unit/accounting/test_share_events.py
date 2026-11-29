@@ -91,9 +91,29 @@ def test_new_shares_are_locked_until_their_session() -> None:
         free, change = convert_holding(holding(100), 0, Fraction(110, 100), 11_000.0, 0,
                                        session=5, locked_until_session=until)  # fmt: skip
         assert (change.locked_qty, int(free.sellable_qty[0])) == (0, 110)
-    # What the spec does not give is not guessed: a second event on shares still locked, and
-    # a fraction with no previous close to price it.
-    with pytest.raises(NotImplementedError, match="still locked"):
-        convert_holding(state, 0, Fraction(2, 1), 10_000.0, 0, session=6)
+    # #914 Decisions, 13: 110 with 10 locked, 2-for-1: 220, 20 locked, the session unchanged.
+    split, _ = convert_holding(state, 0, Fraction(2, 1), 10_000.0, 0, session=6)
+    assert (int(split.qty[0]), int(split.sellable_qty[0]), int(split.locked_until_session[0])) == (
+        220, 200, 8)  # fmt: skip
+    # Decisions, 16: 105 sellable and 5 locked, 1-for-2: 55, 52 sellable (105 / 2 brought down)
+    # and 3 locked until their session.
+    five = replace(holding(110), sellable_qty=np.array([105]),
+                   locked_until_session=np.array([8], np.int32))  # fmt: skip
+    cut, _ = convert_holding(five, 0, Fraction(1, 2), 1000.0, 0, session=6)
+    assert (int(cut.qty[0]), int(cut.sellable_qty[0]), int(cut.locked_until_session[0])) == (
+        55, 52, 8)  # fmt: skip
+    # Decisions, 17: 100, a 2-for-1 split and a 0.10 dividend on one date: 220, 20 locked.
+    both, _ = convert_holding(holding(100), 0, Fraction(22, 10), 1000.0, 0, session=5,
+                              locked_until_session=8, free_ratio=Fraction(2))  # fmt: skip
+    assert (int(both.qty[0]), int(both.sellable_qty[0]), int(both.locked_until_session[0])) == (
+        220, 200, 8)  # fmt: skip
+    # Paid at this session, nothing is locked: the split's ratio is not kept apart then.
+    paid, _ = convert_holding(holding(100), 0, Fraction(22, 10), 1000.0, 0, session=5,
+                              locked_until_session=5, free_ratio=Fraction(2))  # fmt: skip
+    assert (int(paid.sellable_qty[0]), int(paid.locked_until_session[0])) == (220, -1)
+    # A new lock until another session than the one already there is not guessed, nor is a
+    # fraction with no previous close to price it.
+    with pytest.raises(NotImplementedError, match="until two sessions"):
+        convert_holding(state, 0, Fraction(11, 10), 1000.0, 0, session=6, locked_until_session=9)
     with pytest.raises(NotImplementedError, match="without a previous raw close"):
         convert_holding(holding(7), 0, Fraction(1, 3), np.nan, 0, session=5)
