@@ -78,5 +78,13 @@ def test_invalid_exact_ratio_rejected_E13() -> None:  # noqa: N802 - plan T3.9's
     for num, den, decimal in ((None, None, 0.125), (1, 8, 0.2)):
         with pytest.raises(AccountingDataError, match="no exact ratio, or one off"):
             event_ratio("CA-7", num, den, decimal, EXACT)
-    with pytest.raises(AccountingDataError, match="no f64 ratio to read literally"):
-        event_ratio("CA-7", None, None, None, LITERAL)
+    with pytest.raises(AccountingDataError, match="no f64 ratio to read literally") as raised:
+        event_ratio("CA-7", None, None, None, LITERAL, snapshot="synth-0001", producer="demo")
+    # 5.6.1 (1) gives this case its own fix; 6.6 gives the layer line its shape.
+    assert raised.value.parts["fix"] == ("use the default [corporate_actions] decimal_ratio ="
+                                         " 'exclude_instrument', or a package with"
+                                         " ratio_num/ratio_den")  # fmt: skip
+    assert raised.value.layer == ("data — snapshot synth-0001 / corporate_actions / column"
+                                  " ratio_num, ratio_den / producer demo")  # fmt: skip
+    with pytest.raises(AccountingDataError, match="correct the row in the producer's package"):
+        event_ratio("CA-7", 3, 0, None, EXCLUDE)

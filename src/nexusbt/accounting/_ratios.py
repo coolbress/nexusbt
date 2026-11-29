@@ -8,6 +8,7 @@ exact ratio removes, and from when, is the snapshot's open (4.4-4) and T3.9b.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 from decimal import Decimal
 from fractions import Fraction
@@ -34,18 +35,21 @@ class EventRatio:
 
 
 def event_ratio(event_id: str, ratio_num: int | None, ratio_den: int | None,
-                decimal: float | None, policy: DecimalRatioPolicy) -> EventRatio:  # fmt: skip
+                decimal: float | None, policy: DecimalRatioPolicy, *, snapshot: str = "-",
+                producer: str = "-") -> EventRatio:  # fmt: skip
     """5.6.1 (1) for one event that needs a ratio: which events do is the caller's to know (a
     capital reduction without one changes no quantity). `decimal` is the f64 column its exact
     ratio is the quotient of, None when the row has none. E13: an exact ratio with one part
     missing or not positive; no usable exact ratio under `require_exact`; under `literal`, no
-    decimal to read."""
+    decimal to read. `snapshot` and `producer` are the snapshot's id and its producer's name,
+    for the error's `where` and `layer` lines (6.6); "-" where the caller has none."""
+    e13 = functools.partial(_e13, event_id, snapshot, producer)
     if (ratio_num is None) != (ratio_den is None):
-        raise _e13(event_id, "only one of ratio_num and ratio_den")
+        raise e13("only one of ratio_num and ratio_den")
     if ratio_num is None or ratio_den is None:
         cause = "ca_ratio_missing"
     elif ratio_num <= 0 or ratio_den <= 0:
-        raise _e13(event_id, f"the exact ratio {ratio_num}/{ratio_den}, which is not positive")
+        raise e13(f"the exact ratio {ratio_num}/{ratio_den}, which is not positive")
     elif decimal is None or math.isclose(ratio_num / ratio_den, decimal, rel_tol=REL_TOL):
         return EventRatio(Fraction(ratio_num, ratio_den))
     else:
@@ -53,9 +57,9 @@ def event_ratio(event_id: str, ratio_num: int | None, ratio_den: int | None,
     if policy is DecimalRatioPolicy.EXCLUDE_INSTRUMENT:
         return EventRatio(None, cause=cause)
     if policy is DecimalRatioPolicy.REQUIRE_EXACT:
-        raise _e13(event_id, "no exact ratio, or one off its f64 column")
+        raise e13("no exact ratio, or one off its f64 column")
     if decimal is None:
-        raise _e13(event_id, "no exact ratio and no f64 ratio to read literally")
+        raise e13("no exact ratio and no f64 ratio to read literally", fix=FIX_LITERAL)
     # `repr` is the shortest notation that reads back as the same float; `Decimal` writes an
     # exponent out, so 0.333 is 333/1000 and 1e-05 is 1/100000.
     return EventRatio(Fraction(Decimal(repr(float(decimal)))), literal=True, cause=cause)
@@ -81,13 +85,22 @@ def cash_in_lieu(qty: int, fraction: Fraction, ratio: Fraction, prev_close: floa
     return sign * float(fraction / ratio) * prev_close * 10.0**minor_unit
 
 
-def _e13(event_id: str, what: str) -> AccountingDataError:
+FIX = ("correct the row in the producer's package and build it again; a missing or disagreeing"
+       " ratio follows [corporate_actions] decimal_ratio (5.6.1)")  # fmt: skip
+#: 5.6.1 (1): "fix: the default `exclude_instrument`, or a package with the ratio", in the
+#: words the open check (4.4-4) prints for the same case.
+FIX_LITERAL = ("use the default [corporate_actions] decimal_ratio = 'exclude_instrument', or a"
+               " package with ratio_num/ratio_den")  # fmt: skip
+
+
+def _e13(event_id: str, snapshot: str, producer: str, what: str,
+         fix: str = FIX) -> AccountingDataError:  # fmt: skip
     return AccountingDataError(
         what=f"corporate action {event_id} has {what}",
-        where=f"corporate_actions, event_id={event_id}",
+        where=f"snapshot {snapshot} corporate_actions, event_id={event_id}",
         why="share quantities are computed from the exact ratio only (5.6.1, TDS 5.11 A010)",
-        fix="correct the row in the producer's package and build it again; a missing or"
-        " disagreeing ratio follows [corporate_actions] decimal_ratio (5.6.1)",
+        fix=fix,
         more="spec 5.6.1 and 5.6.10; tds check <package> --level full",
-        layer=f"data — corporate_actions / event_id={event_id} / column ratio_num, ratio_den",
+        layer=f"data — snapshot {snapshot} / corporate_actions / column ratio_num, ratio_den"
+        f" / producer {producer}",
     )
