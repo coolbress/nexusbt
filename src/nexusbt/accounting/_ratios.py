@@ -68,6 +68,7 @@ def event_ratio(event_id: str, ratio_num: int | None, ratio_den: int | None,
         raise e13(f"the decimal ratio {float(decimal)!r}, which is not a positive finite number",
                   why="a share ratio is a positive number, and under decimal_ratio = 'literal'"
                   " the decimal is read as it is written (5.6.1)",
+                  fix="correct the row in the producer's package and build it again",
                   column="share_factor, ratio_new_per_old")  # fmt: skip
     # `repr` is the shortest notation that reads back as the same float; `Decimal` writes an
     # exponent out, so 0.333 is 333/1000 and 1e-05 is 1/100000. The 1 of `1 + r` is added to
@@ -84,7 +85,8 @@ def decimal_column(kind: str, share_factor: float | None,
                    ratio_new_per_old: float | None) -> tuple[float | None, bool]:  # fmt: skip
     """`event_ratio`'s `decimal` and `plus_one` for a row (5.6.10, 4.6): `share_factor`, and
     where the row has none, for a split-type kind, `ratio_new_per_old`, to which a stock
-    dividend or a bonus issue adds the old share. Another kind's ratio is 5.6.12's."""
+    dividend or a bonus issue adds the old share. Another kind's ratio is 5.6.12's. A cell
+    the row leaves null is given as None, never as NaN, which would count as a decimal."""
     if kind not in SPLIT_TYPE:
         raise NotImplementedError(f"the decimal ratio of a {kind}: 5.6.12")
     if share_factor is not None:

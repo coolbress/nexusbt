@@ -101,7 +101,9 @@ def test_invalid_exact_ratio_rejected_E13() -> None:  # noqa: N802 - plan T3.9's
                 " finite number")  # fmt: skip
     assert raised.value.layer == ("data — snapshot - / corporate_actions / column share_factor,"
                                   " ratio_new_per_old / producer -")  # fmt: skip
-    assert raised.value.parts["why"].startswith("a share ratio is a positive number")
+    why, fix = (raised.value.parts[k] for k in ("why", "fix"))
+    assert why.startswith("a share ratio is a positive number")
+    assert fix == "correct the row in the producer's package and build it again"
 
 
 def test_literal_reads_share_factor_then_new_per_old() -> None:
