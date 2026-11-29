@@ -54,9 +54,8 @@ class StepResult:
 
 def value_minor(state: AccountState, session: SessionInputs) -> int:
     """Cash, each holding at the session's valuation price and the receivables, whose amounts
-    the loop books known (5.6.9's `decision_value`). Entitlements of unknown amount: T3.10a."""
-    if len(state.entitlement_qty):
-        raise NotImplementedError("entitlements in the session loop: T3.10a")
+    the loop books known (5.6.9's `decision_value`): an entitlement of unknown amount is left
+    out."""
     if not (session.mark[state.qty != 0] > 0).all():  # NaN is not above 0
         raise AssertionError(f"session {session.session}: a holding has no valuation price")
     held = _state.position_values(state.qty, session.mark, session.minor_unit)
@@ -91,7 +90,8 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
                     paying: list[tuple[str, Resolution]], config: SimConfig,
 ) -> AccountState:  # fmt: skip
     """The cash dividends that take effect (5.6.11), on `held`, the holdings before (a). One
-    read after its effective session stops if the name was held at its start, or may have."""
+    first read after its effective session stops if the name was held at that session's start,
+    or may have been: not where nothing is held and no order of the name was ever placed."""
     for chain_id, r in paying:
         if r.instrument_id not in session.instruments:
             raise AssertionError(f"{chain_id}: {r.instrument_id} is not in the market block")
@@ -100,14 +100,13 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
             raise AssertionError(f"{chain_id}: a dividend without its effective time")
         if r.ts_effective <= session.before.ts_open:
             then = _held_at(session, r.ts_effective)[1]
-            if then is None or then[i]:
+            traded = bool(held[i]) or bool((state.order_instrument_idx == i).any())
+            if traded and (then is None or then[i]):
                 raise NotImplementedError("a cash dividend read after its effective session:"
                                           " T3.10a")  # fmt: skip
         elif held[i]:
-            state = _dividends.book(state, r, i, int(held[i]), session.minor_unit,
-                                    session=session.session, calendar=session.calendar,
-                                    currency=session.currency,
-                                    withholding=config.withholding)  # fmt: skip
+            make = _dividends.entitle if r.terms_pending else _dividends.book
+            state = make(state, r, i, int(held[i]), session, config.withholding)
     return state
 
 
@@ -116,8 +115,9 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     start of its `eligible_from_session`. New stock-dividend shares whose pay date's session
     this is become sellable (5.6.10), and (a) the share events that take effect convert the
     holdings and rebase their orders, a capital reduction's cash a receivable, as is a cash
-    dividend on the holding at the previous close; (c) the receivables whose pay session this
-    is are paid."""
+    dividend on the holding at the previous close, or an entitlement while its amount is
+    unknown; (b) the entitlements whose amount is public become receivables; (c) the
+    receivables whose pay session this is are paid."""
     state = _actions.unlock(state, session.session)
     held = state.qty  # at the previous close: a conversion below makes new arrays
     events: list[OrderEvent] = []
@@ -164,6 +164,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
             events += made
     state = _book_dividends(state, session, held, paying, config)
+    state = _dividends.publish(state, session, config.withholding)  # (b)
     state = _actions.pay(state, session.session)  # (c)
     for row in _rows(state, Status.NEW):
         if state.order_eligible_from_session[row] <= session.session:

@@ -126,6 +126,18 @@ def test_late_terms_revision_visible_at_ex_date() -> None:
     assert (after.ts_known, after.ts_terms) == (day(1), day(15))
 
 
+def test_amount_not_yet_published_waits() -> None:
+    # TDS 5.11 step 2: null amount and null `ts_terms_available` on a cash distribution.
+    unpublished = ev("t", "A", "cash_dividend", 1, price_factor=0.99)
+    for cutoff in (day(10), day(400), None):
+        r = resolve(table(unpublished), cutoff).chains["t"]
+        assert (r.effective, r.terms_pending, r.ts_terms) == (True, True, None)
+        assert (r.effects.cash_per_share, r.effects.price_factor) == (None, None)
+    # With its terms time given the null is not this reading, nor on another kind.
+    for row in (unpublished | {"ts_terms_available": day(1)}, ev("t", "A", "rights_issue", 1)):
+        assert not resolve(table(row), day(10)).chains["t"].terms_pending
+
+
 def test_existence_time_ignores_effective_when_announced() -> None:
     events = table(cash("k", "A", 100.0, 12), cash("n", "B", 100.0, None))  # n: no times
     assert resolve(events, day(11)).chains["k"].event_id is None  # not at ts_effective (day 10)

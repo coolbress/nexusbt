@@ -34,7 +34,7 @@ def event(eid: str, kind: str = "cash_dividend", day: int = MONDAY, **more: Any)
             "gross_or_net": None} | more  # fmt: skip
 
 
-def dividend(cash: float = 500.0, pay: int = 4, **more: Any) -> dict[str, Any]:
+def dividend(cash: float | None = 500.0, pay: int = 4, **more: Any) -> dict[str, Any]:
     return event("D", cash_per_share=cash, pay_date=DAYS[pay], **more)
 
 
@@ -52,7 +52,9 @@ def step(state: AccountState, day: int, rows: list[dict[str, Any]],
     starts = tuple((n, OPEN[n], np.array([q])) for n, q in (held_at or {}).items())
     inputs = SessionInputs(day, bar, bar, bar, np.ones(1, np.int64), 0, actions=at(day, rows),
                            before=at(day - 1, rows), instruments=("X",), prev_mark=bar,
-                           calendar=calendar, currency="KRW", held_at_starts=starts)  # fmt: skip
+                           calendar=calendar, currency="KRW", held_at_starts=starts,
+                           after_the_fact=ResolvedActions(resolve(
+                               pa.Table.from_pylist(rows), None).chains))  # fmt: skip
     return step_session(state, None, inputs, config or SimConfig())
 
 
@@ -125,8 +127,7 @@ def test_a_withholding_other_than_0_stops_with_e18() -> None:
         (10, {"pay_date_status": "declared"}, "declared"),
         (10, {"currency": "USD"}, "cash in USD, not KRW"),
         (10, {"cash_per_share": None}, "cash_per_share is None"),
-        # Terms not out by Monday's start: the entitlement of unknown amount is not built.
-        (10, {"ts_terms_available": OPEN[3]}, "not yet published"),
+        (-10, {"ts_terms_available": OPEN[3]}, "on a short holding"),  # its amount unknown
     ],
 )
 def test_what_a_dividend_does_not_book_stops(qty: int, more: dict[str, Any], words: str) -> None:
@@ -135,15 +136,72 @@ def test_what_a_dividend_does_not_book_stops(qty: int, more: dict[str, Any], wor
     assert booked(step(holding(0), MONDAY, [dividend() | more]).state) == (0, [])
 
 
-def test_a_dividend_read_late_is_not_passed_over() -> None:
-    # #961's note: 100 held through the ex-date and sold before the terms are out on Tuesday.
-    # The holding that counts is Monday's, so the loop stops rather than book nothing.
-    late = [dividend(ts_terms_available=OPEN[3])]
+HOURS = dt.timedelta(hours=3)
+
+
+def waiting(state: AccountState) -> tuple[list[int], list[int]]:
+    return state.entitlement_qty.tolist(), state.receivable_amount_minor.tolist()
+
+
+def test_amount_published_at_a_session_start_is_that_sessions() -> None:
+    # #915 Decision 1: 100 shares, 500 won, ex-date Friday, the amount published at exactly
+    # Monday's session start: 50,000 receivable at Monday's start, in Monday's decision value.
+    for late, monday in ((dt.timedelta(0), ([], [50_000])),
+                         (dt.timedelta(microseconds=1), ([100], []))):  # fmt: skip
+        rows = [dividend(day=1, ts_terms_available=OPEN[MONDAY] + late)]
+        friday = step(holding(100), 1, rows)
+        assert (waiting(friday.state), friday.value_minor) == (([100], []), 100 * 10_000)
+        result = step(friday.state, MONDAY, rows)
+        assert waiting(result.state) == monday
+        assert result.value_minor == 100 * 10_000 + sum(monday[1])
+
+
+def test_amount_published_after_the_pay_date_pays_in_that_session() -> None:
+    # Pay date Monday, the amount published on Tuesday after its start: cash at Wednesday's
+    # start, receivable and cash in one session (5.6.3 (1) (b), then (c)).
+    rows = [dividend(pay=MONDAY, ts_terms_available=OPEN[3] + HOURS)]
+    state = step(holding(100), MONDAY, rows).state
+    state = step(state, 3, rows).state
+    assert (state.cash_minor, waiting(state)) == (0, ([100], []))
+    state = step(state, 4, rows).state
+    assert (state.cash_minor, waiting(state)) == (50_000, ([], []))
+
+
+def test_what_an_unknown_amount_leaves_or_stops() -> None:
+    # A null amount with null terms is never published here: the entitlement waits, 0 after
+    # the fact, and a name never held and never ordered goes through every session (#961).
+    never = [dividend(None, ts_terms_available=None)]
+    state = step(holding(100), MONDAY, never).state
+    assert state.entitlement_amount_minor.tolist() == [0]
+    assert waiting(step(state, 3, never).state) == ([100], [])
+    assert waiting(step(step(holding(0), MONDAY, never).state, 3, never).state) == ([], [])
+    # Cancelled, or its ex-date moved, before the amount: not a case this ticket books.
+    first = dividend(ts_terms_available=OPEN[4])
+    state = step(holding(100), MONDAY, [first]).state
+    later = first | {"event_id": "D2", "revision_of": "D", "ts_announced": OPEN[3]}
+    for change in ({"status": "cancelled"}, {"ts_effective": OPEN[1]}):
+        with pytest.raises(NotImplementedError, match="cancelled or changed before its amount"):
+            step(state, 3, [first, later | change])
+    # The E18 of a withholding reaches an entitlement as it is made.
+    with pytest.raises(CapabilityError, match="withholding other than 0"):
+        step(holding(100), MONDAY, never, config=SimConfig(withholding=0.15))
+
+
+def test_a_dividend_learned_late_is_not_passed_over() -> None:
+    # First known on Monday after its start, so first read on Tuesday: the holding that counts
+    # is Monday's, and the loop stops where it was not 0 or is not given.
+    late = [dividend(ts_announced=OPEN[MONDAY] + HOURS, ts_terms_available=OPEN[3])]
     for held_at in ({1: 100, MONDAY: 100}, None):  # None: the starts do not say
         with pytest.raises(NotImplementedError, match="read after its effective session"):
-            step(holding(0), 3, late, held_at)
-    # Not held at Monday's start, though bought since: no entitlement, and no stop.
-    assert booked(step(holding(50), 3, late, {1: 0, MONDAY: 0}).state) == (0, [])
+            step(holding(100), 3, late, held_at)
+    sold = o.add(holding(0), instrument_idx=0, side=Side.SELL, requested_qty=100,
+                 decision_price=10_000.0, eligible_from_session=4)  # fmt: skip
+    with pytest.raises(NotImplementedError, match="read after its effective session"):
+        step(sold, 3, late)  # nothing held now, but the name has been traded
+    # Not held at Monday's start, though bought since: no entitlement, and no stop. So too for
+    # a name with nothing held and no order ever, whatever the starts say.
+    for state, held_at in ((holding(50), {1: 0, MONDAY: 0}), (holding(0), None)):
+        assert waiting(step(state, 3, late, held_at).state) == ([], [])
     # A split of Friday whose terms come out on Monday or Tuesday, around Monday's ex-date: no
     # sentence says whether Monday's 500 won is on 100 shares or 200, so applying it stops.
     split = event("S", "split", day=1, ratio_num=2, ratio_den=1, ts_announced=None,
