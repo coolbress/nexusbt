@@ -14,7 +14,7 @@ import pyarrow as pa
 import pytest
 import yaml
 
-from nexusbt.accounting import AccountState, FxView, Marks, Valuation, bridge, value
+from nexusbt.accounting import AccountState, Event, FxView, Marks, Valuation, bridge, value
 from nexusbt.accounting._checkpoint import dump, load
 from nexusbt.accounting._state import book, round_minor
 from nexusbt.contracts import Phase
@@ -132,6 +132,8 @@ def test_minor_unit_rounding_half_up() -> None:
     day = [(0, 0.124, D2), (0, 0.125, D3)]
     rows = bridge(valued(one, day, D2, minor_unit=2), valued(one, day, D3, minor_unit=2), [])
     assert (rows.price_pnl, rows.rounding, rows.total) == (1, 0, 1)
+    with pytest.raises(NotImplementedError, match="the bridge rows of events"):
+        bridge(valued(one, day, D2, minor_unit=2), valued(one, day, D3, minor_unit=2), [Event()])
 
 
 def test_decision_value_excludes_unknown_entitlements() -> None:
