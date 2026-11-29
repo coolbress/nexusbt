@@ -6,6 +6,7 @@ import dataclasses
 import datetime as dt
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -15,8 +16,11 @@ from nexusbt.accounting import AccountState, FxView, Marks, bridge, value
 from nexusbt.accounting._actions import convert_holding, unlock
 from nexusbt.accounting._ratios import cash_in_lieu, convert, event_ratio
 from nexusbt.accounting._shares import floor_lot
-from nexusbt.accounting._state import round_minor
-from nexusbt.contracts import AccountingDataError, DecimalRatioPolicy
+from nexusbt.accounting._state import position_values, round_minor
+from nexusbt.contracts import AccountingDataError, DecimalRatioPolicy, Phase, SessionInputs
+from nexusbt.execution import SimConfig, step_session
+from nexusbt.execution import _orders as o
+from nexusbt.execution._orders import Side, Status
 
 pytestmark = pytest.mark.golden
 
@@ -140,6 +144,112 @@ def test_G18() -> None:  # noqa: N802 - plan T3.9's name
                          "locked_qty": held - free, "nav_minor": worth})  # fmt: skip
     assert rows == case["expected"]
     assert len(rows) == 4
+
+
+def pending(state: AccountState, requested: int) -> AccountState:
+    """`state` with a market buy at the open, `NEW` and due in session 1."""
+    return o.add(state, instrument_idx=0, side=Side.BUY, requested_qty=requested,
+                 decision_price=1000.0, eligible_from_session=1)  # fmt: skip
+
+
+def open_fills(state: AccountState, price: float, minor_unit: int = 0) -> int:
+    """What session 1's open fills for the one instrument at `price`, lot 1, no cost."""
+    bar = np.array([price])
+    inputs = SessionInputs(1, bar, bar, bar, np.ones(1, np.int64), minor_unit)
+    result = step_session(state, None, inputs, SimConfig())
+    return sum(e.qty for p, e in result.events if p is Phase.OPEN and e.kind == "fill")
+
+
+QTY = ("requested", "filled", "cancelled", "remaining")
+
+
+def test_G138_pending_order_rebase_rounding() -> None:  # noqa: N802 - plan T3.9's name
+    """G-138, every row, rebased at the start of the session and filled at its open (1,000
+    won, cash enough). The cells the case leaves null, by #914 Decisions 5 and 6: (a) and (b)
+    keep their status, `NEW`, and their `order_rebased` carries no reason."""
+    case = yaml.safe_load((CASES / "G-138.yaml").read_text(encoding="utf-8"))
+    for row in case["expected"]:
+        given = case["input"][row["part"]]
+        assert given["filled_qty"] == given["cancelled_qty"] == 0
+        start = pending(AccountState.start(1, 10_000_000), given["requested_qty"])
+        ratio = Fraction(given["ratio"]["num"], given["ratio"]["den"])
+        state, events = o.rebase(start, 0, ratio, 1)
+        status, last = Status(int(state.order_status[0])), events[-1]
+        got: dict[str, object] = {f"{k}_qty": int(getattr(state, f"order_{k}_qty")[0]) for k in QTY}
+        got |= {"part": row["part"], "status": status.name if row["status"] else None,
+                "reason": last.reason if row["reason"] else None,
+                "open_fill_qty": open_fills(state, 1000.0)}  # fmt: skip
+        assert got == row
+        if row["status"] is None:
+            assert (status, [e.reason for e in events]) == (Status.NEW, [None])
+    assert len(case["expected"]) == 3
+
+
+def test_G122_reverse_splits_and_a_pending_order() -> None:  # noqa: N802 - plan T3.9's name
+    """G-122, every row, in cents: two holdings converted and a pending buy rebased to
+    nothing, which then has nothing to fill at the open."""
+    case = yaml.safe_load((CASES / "G-122.yaml").read_text(encoding="utf-8"))
+    a, b, c = (case["input"][k] for k in "abc")
+
+    def converted(part: dict[str, Any], cash: int) -> tuple[AccountState, AccountState, Any]:
+        shares = np.array([part["holding"]["qty"]])
+        held = dataclasses.replace(AccountState.start(1, cash), qty=shares, sellable_qty=shares)
+        ratio = Fraction(part["ratio"]["num"], part["ratio"]["den"])
+        return held, *convert_holding(held, 0, ratio, part["holding"]["prev_close"], 2, session=1)
+
+    def cents(s: AccountState, price: float) -> int:
+        return s.cash_minor + int(position_values(s.qty, np.array([price]), 2).sum())
+
+    held, after, change = converted(a, a["cash_minor"])
+    got: dict[tuple[str, str], object] = {
+        ("a", "qty_after"): int(after.qty[0]),
+        ("a", "cash_in_lieu_minor"): change.cash_in_lieu_minor,
+        ("a", "nav_before_minor"): cents(held, a["holding"]["prev_close"]),
+        ("a", "nav_after_minor"): cents(after, a["close_after"])}  # fmt: skip
+    _, after, change = converted(b, 0)
+    got |= {("b", "qty_after"): int(after.qty[0]), ("b", "fraction"): float(change.fraction),
+            ("b", "cash_in_lieu_minor"): change.cash_in_lieu_minor}  # fmt: skip
+    order = c["order"]
+    assert (order["side"], order["type"], order["at"]) == ("buy", "market", "open")
+    ratio = Fraction(c["ratio"]["num"], c["ratio"]["den"])
+    start = pending(AccountState.start(1, 1_000_000), order["requested_qty"])
+    state, _ = o.rebase(start, 0, ratio, order["lot"])
+    status = Status(int(state.order_status[0])).name
+    got |= {("c", "remaining_qty"): int(state.order_remaining_qty[0]), ("c", "status"): status,
+            ("c", "status_not"): "FILLED" if status != "FILLED" else None,
+            ("c", "open_fills"): open_fills(state, 1.0, 2)}  # fmt: skip
+    assert {(r["part"], r["metric"]): r["value"] for r in case["expected"]} == got
+
+
+def test_G16() -> None:  # noqa: N802 - plan T3.9's name
+    """G-16's six rows of the holding and the pending buy (#914 Decisions, 7): the two rows of
+    the exit order need a stop order, which is T3.6's and T3.7's, and are not read here."""
+    case = yaml.safe_load((CASES / "G-16.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    held, buy, event = given["holding"], given["pending_order"], given["event"]
+    assert (buy["side"], buy["type"], buy["filled_qty"] + buy["cancelled_qty"]) == (
+        "buy",
+        "market",
+        0,
+    )
+    state = dataclasses.replace(AccountState.start(1, 0), qty=np.array([held["qty"]]),
+                                sellable_qty=np.array([held["sellable_qty"]]),
+                                avg_cost=np.array([float(held["avg_cost"])]))  # fmt: skip
+    before = pending(state, buy["requested_qty"])
+    ratio = Fraction(event["ratio_num"], event["ratio_den"])
+    after, change = convert_holding(before, 0, ratio, given["prev_close_raw"], 0, session=1)
+    after, _ = o.rebase(after, 0, ratio, given["lot_size"])
+
+    def read(s: AccountState) -> dict[str, object]:
+        orders = {f"pending_{k}_qty": int(getattr(s, f"order_{k}_qty")[0]) for k in QTY}
+        return {"holding_qty": int(s.qty[0]), "avg_cost": s.avg_cost[0], **orders}
+
+    seen = {k: (read(before)[k], read(after)[k]) for k in read(before)}
+    seen["cash_in_lieu_minor"] = (None, change.cash_in_lieu_minor)
+    rows = {r["item"]: (r["before"], r["after"]) for r in case["expected"]}
+    assert set(rows) - set(seen) == {"exit_remaining_qty", "exit_stop_price"}
+    assert {k: rows[k] for k in rows if k in seen} == {k: v for k, v in seen.items() if k in rows}
+    assert (len(rows), len(set(rows) & set(seen))) == (8, 6)
 
 
 def test_G48_appreciation_without_trades() -> None:  # noqa: N802 - plan T3.3's name
