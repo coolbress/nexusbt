@@ -18,11 +18,12 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from nexusbt.accounting import AccountState, _actions, _state
+from nexusbt.accounting import AccountState, _actions, _dividends, _state
 from nexusbt.contracts import (
     BonusSharesTradablePolicy,
     OrderTypePolicy,
     Phase,
+    Resolution,
     SessionInputs,
     SnapshotError,
 )
@@ -68,15 +69,60 @@ def _rows(state: AccountState, *statuses: Status) -> list[int]:
     return np.flatnonzero(at).tolist()
 
 
+def _held_at(session: SessionInputs, ts_effective: dt.datetime) -> tuple[int, _state.I64 | None]:
+    """The first session that started at or after `ts_effective`, the effective one, and the
+    holdings at its start; no holdings unless the starts reach back to the session before it."""
+    starts = [(s, q) for s, ts, q in session.held_at_starts if ts >= ts_effective]
+    first, then = min(starts, key=lambda start: start[0], default=(-1, None))
+    reached = any(s == first - 1 and ts < ts_effective for s, ts, _ in session.held_at_starts)
+    return first, then if reached else None
+
+
+def _ex_since(session: SessionInputs, i: int, ts_effective: dt.datetime) -> bool:
+    """A cash dividend of instrument `i` has gone ex after `ts_effective`, by this session."""
+    now = session.actions
+    return now is not None and any(r.kind == "cash_dividend" and r.effective
+        and r.ts_effective is not None and ts_effective < r.ts_effective <= now.ts_open
+        and r.instrument_id == session.instruments[i]
+        for r in now.actions.chains.values())  # fmt: skip
+
+
+def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I64,
+                    paying: list[tuple[str, Resolution]], config: SimConfig,
+) -> AccountState:  # fmt: skip
+    """The cash dividends that take effect (5.6.11), on `held`, the holdings before (a). One
+    read after its effective session stops if the name was held at its start, or may have."""
+    for chain_id, r in paying:
+        if r.instrument_id not in session.instruments:
+            raise AssertionError(f"{chain_id}: {r.instrument_id} is not in the market block")
+        i = session.instruments.index(r.instrument_id)
+        if session.before is None or r.ts_effective is None:  # `taking_effect` read both
+            raise AssertionError(f"{chain_id}: a dividend without its effective time")
+        if r.ts_effective <= session.before.ts_open:
+            then = _held_at(session, r.ts_effective)[1]
+            if then is None or then[i]:
+                raise NotImplementedError("a cash dividend read after its effective session:"
+                                          " T3.10a")  # fmt: skip
+        elif held[i]:
+            state = _dividends.book(state, r, i, int(held[i]), session.minor_unit,
+                                    session=session.session, calendar=session.calendar,
+                                    currency=session.currency,
+                                    withholding=config.withholding)  # fmt: skip
+    return state
+
+
 def _session_start(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
     """(0) the accrual, which books nothing in M1b (#901); then an order is `ACCEPTED` at the
     start of its `eligible_from_session`. New stock-dividend shares whose pay date's session
     this is become sellable (5.6.10), and (a) the share events that take effect convert the
-    holdings and rebase their orders, a capital reduction's cash a receivable; (c) the
-    receivables whose pay session this is are paid."""
+    holdings and rebase their orders, a capital reduction's cash a receivable, as is a cash
+    dividend on the holding at the previous close; (c) the receivables whose pay session this
+    is are paid."""
     state = _actions.unlock(state, session.session)
+    held = state.qty  # at the previous close: a conversion below makes new arrays
     events: list[OrderEvent] = []
     found: list[_actions.Due] = []
+    paying: list[tuple[str, Resolution]] = []
     opened_us = 0  # the session's start, when a receivable's amount is known by
     if session.actions is not None:
         opened_us = (session.actions.ts_open - _EPOCH) // dt.timedelta(microseconds=1)
@@ -84,7 +130,9 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             raise AssertionError("the resolver at a session's start without the one before it")
         read = (session.actions, session.before, session.instruments, state.qty)
         found, others = _actions.due_events(*read, config.decimal_ratio)
-        if others:  # cash dividends are T3.10a's, the other kinds T3.11's
+        paying = _dividends.taking_effect(session.actions, session.before)
+        others = [other for other in others if other[1] != "cash_dividend"]
+        if others:  # T3.10's and T3.11's
             raise NotImplementedError(f"a {others[0][1]} on a held name: T3.10a to T3.11")
     for due in found:
         i = due.instrument_idx
@@ -93,17 +141,17 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         live = np.isin(state.order_status, (Status.NEW, *_WAITING))
         live &= state.order_instrument_idx == i
         if due.late:  # #914 Decisions, 19: the holding at the effective session's start
-            starts = [(s, q) for s, ts, q in session.held_at_starts if ts >= due.ts_effective]
-            first, then = min(starts, key=lambda start: start[0], default=(-1, None))
-            # reached: by the session before; a partly filled order may hold new shares' fills
-            reached = any(s == first - 1 and ts < due.ts_effective
-                          for s, ts, _ in session.held_at_starts)  # fmt: skip
+            first, then = _held_at(session, due.ts_effective)
+            # a partly filled order may hold new shares' fills
             since = state.order_eligible_from_session[live] > first
-            if then is None or not reached or (since | (state.order_filled_qty[live] > 0)).any():
+            if then is None or (since | (state.order_filled_qty[live] > 0)).any():
                 raise NotImplementedError("a late share event without the effective session's"
                                           " holding, or with an order decided since")  # fmt: skip
             if due.books and int(then[i]):  # its new shares or cash on that holding
                 raise NotImplementedError(f"a {due.kind} applied after its effective session")
+            if int(then[i]) and _ex_since(session, i, due.ts_effective):  # whose shares?
+                raise NotImplementedError("a late share event with a cash dividend's ex-date"
+                                          " since: the shares its amount is per")  # fmt: skip
             state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,
                                            session=session.session, then=int(then[i]))  # fmt: skip
         else:
@@ -115,6 +163,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         for row in np.flatnonzero(live).tolist():
             state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
             events += made
+    state = _book_dividends(state, session, held, paying, config)
     state = _actions.pay(state, session.session)  # (c)
     for row in _rows(state, Status.NEW):
         if state.order_eligible_from_session[row] <= session.session:

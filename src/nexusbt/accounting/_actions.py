@@ -77,7 +77,7 @@ def due_events(
     start and did not at `before`'s, the previous session's (at a run's first session, the
     session before it, so that the history before the run is not applied again); a chain that
     applied at `before` and differs now stops. Also the chains of another kind
-    that take effect on a holding, which other tickets book (cash dividends: T3.10a). An event
+    that take effect on a holding (cash dividends are `_dividends`' to book). An event
     of 5.6.10 not built yet, two on one instrument, a version changed after it took effect and
     an event without an exact ratio stop with `NotImplementedError`."""
     found: list[Due] = []
@@ -261,10 +261,14 @@ def book_due(state: AccountState, due: Due, prev_close: float, minor_unit: int, 
         raise NotImplementedError("a capital reduction's cash on a short: 5.6.7")
     paid = pay_session(calendar, due.pay_date, session)
     amount = _state.round_minor(np.array([held * due.cash_per_share * 10.0**minor_unit]))
-    rows = {"kind": CAPITAL_REDUCTION_CASH, "instrument_idx": i, "amount_minor": amount[0],
-            "pay_session": paid, "estimated": False, "ts_known": ts_open_us}  # fmt: skip
+    return owe(state, kind=CAPITAL_REDUCTION_CASH, instrument_idx=i, amount_minor=amount[0],
+               pay_session=paid, estimated=False, ts_known=ts_open_us)  # fmt: skip
+
+
+def owe(state: AccountState, **row: object) -> AccountState:
+    """`state` with one more receivable, `row` naming its columns without the prefix."""
     grown: dict[str, Any] = {}
-    for k, v in rows.items():
+    for k, v in row.items():
         column = getattr(state, f"receivable_{k}")
         grown[f"receivable_{k}"] = np.append(column, np.asarray(v, column.dtype))
     return dataclasses.replace(state, **grown)

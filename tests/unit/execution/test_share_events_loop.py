@@ -236,7 +236,7 @@ def test_what_the_loop_does_not_apply_stops() -> None:
         step(held(100), 1, [first | {"instrument_id": "Y"}], 10_000.0, 5_000.0)
     dividend = event("D", "cash_dividend", 2, 1, 1, ratio_num=None, ratio_den=None,
                      cash_per_share=100.0)  # fmt: skip
-    with pytest.raises(NotImplementedError, match=r"a cash_dividend on a held name: T3\.10a"):
+    with pytest.raises(NotImplementedError, match=r"a cash dividend's pay date None"):
         step(held(100), 2, [dividend], 10_000.0, 10_000.0)
     assert int(step(held(0), 2, [dividend], 10_000.0, 10_000.0).qty[0]) == 0
     # A capital reduction with no ratio at all, and a stock dividend below 1, are not read.

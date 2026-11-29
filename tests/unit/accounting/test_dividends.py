@@ -1,0 +1,152 @@
+"""Spec 5.6.11: a cash dividend in the session loop (#915), X in won; numbers by hand."""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+from typing import Any
+
+import numpy as np
+import pyarrow as pa
+import pytest
+
+from nexusbt.accounting import AccountState
+from nexusbt.contracts import ActionsAt, CapabilityError, ResolvedActions, SessionInputs
+from nexusbt.execution import SimConfig, StepResult, step_session
+from nexusbt.execution import _orders as o
+from nexusbt.execution._orders import Side
+from nexusbt_tds.actions import resolve
+
+pytestmark = pytest.mark.unit
+DAYS = tuple(dt.date.fromisoformat(f"2024-{d}") for d in
+             ("03-28", "03-29", "04-01", "04-02", "04-03"))  # fmt: skip
+OPEN = tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in DAYS)  # 09:00 Seoul
+KNOWN = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
+MONDAY = 2
+
+
+def event(eid: str, kind: str = "cash_dividend", day: int = MONDAY, **more: Any) -> dict[str, Any]:
+    """A `corporate_actions` row effective at the open of session `day`, known well before."""
+    return {"event_id": eid, "instrument_id": "X", "kind": kind, "ts_effective": OPEN[day],
+            "ts_announced": KNOWN, "ts_terms_available": KNOWN, "status": "effective",
+            "revision_of": None, "cash_per_share": None, "ratio_num": None, "ratio_den": None,
+            "pay_date": None, "pay_date_status": None, "currency": None,
+            "gross_or_net": None} | more  # fmt: skip
+
+
+def dividend(cash: float = 500.0, pay: int = 4, **more: Any) -> dict[str, Any]:
+    return event("D", cash_per_share=cash, pay_date=DAYS[pay], **more)
+
+
+def at(day: int, rows: list[dict[str, Any]]) -> ActionsAt:
+    table = pa.Table.from_pylist(rows)
+    return ActionsAt(OPEN[day], ResolvedActions(resolve(table, OPEN[day]).chains))
+
+
+def step(state: AccountState, day: int, rows: list[dict[str, Any]],
+         held_at: dict[int, int] | None = None,
+         calendar: tuple[dt.date, ...] = DAYS,
+         config: SimConfig | None = None) -> StepResult:  # fmt: skip
+    """Session `day` at 10,000 won; `held_at`: the holding at the start of earlier sessions."""
+    bar = np.array([10_000.0])
+    starts = tuple((n, OPEN[n], np.array([q])) for n, q in (held_at or {}).items())
+    inputs = SessionInputs(day, bar, bar, bar, np.ones(1, np.int64), 0, actions=at(day, rows),
+                           before=at(day - 1, rows), instruments=("X",), prev_mark=bar,
+                           calendar=calendar, currency="KRW", held_at_starts=starts)  # fmt: skip
+    return step_session(state, None, inputs, config or SimConfig())
+
+
+def holding(qty: int) -> AccountState:
+    shares = np.array([qty])
+    return dataclasses.replace(AccountState.start(1, 0), qty=shares, sellable_qty=shares)
+
+
+def booked(state: AccountState) -> tuple[int, list[int]]:
+    return state.cash_minor, state.receivable_amount_minor.tolist()
+
+
+def test_entitlement_from_previous_close_holding() -> None:
+    # 10 shares held at Friday's close and 10 bought at Monday's open: the dividend of 500 won
+    # is the 10 shares', 5,000 won, paid on Wednesday; the 10 bought earn nothing (G-111).
+    state = o.add(holding(10), instrument_idx=0, side=Side.BUY, requested_qty=10,
+                  decision_price=10_000.0, eligible_from_session=MONDAY)  # fmt: skip
+    state = dataclasses.replace(state, cash_minor=100_000)
+    state = step(state, MONDAY, [dividend()]).state
+    assert (int(state.qty[0]), *booked(state)) == (20, 0, [5_000])
+    state = step(step(state, 3, [dividend()]).state, 4, [dividend()]).state
+    assert booked(state) == (5_000, [])
+    # A 2-for-1 split on the same date: 200 shares, and 100 x 500 = 50,000 on the 100 of the
+    # evening before, not 100,000.
+    split = event("S", "split", ratio_num=2, ratio_den=1)
+    after = step(holding(100), MONDAY, [split, dividend()]).state
+    assert (int(after.qty[0]), *booked(after)) == (200, 0, [50_000])
+    # Terms published at the ex-date's own start are a receivable at once (5.6.11 Amount).
+    on_time = dividend(ts_terms_available=OPEN[MONDAY])
+    assert booked(step(holding(100), MONDAY, [on_time]).state) == (0, [50_000])
+    assert booked(step(holding(100), MONDAY, [dividend(0.0)]).state) == (0, [0])  # not an error
+    # Nothing held at the previous close: nothing is booked.
+    assert booked(step(holding(0), MONDAY, [dividend()]).state) == (0, [])
+
+
+def test_pay_dates_other_than_a_later_session() -> None:
+    # G-111's numbers: ex Monday 04-01, pay date 03-28. Nothing on 03-28; on 04-01 the 10
+    # shares' 5,000 won are a receivable and cash in one session (`pay_before_ex` and its E30
+    # are not written yet).
+    rows = [dividend(pay=0)]
+    assert booked(step(holding(10), 1, rows).state) == (0, [])
+    result = step(holding(10), MONDAY, rows)
+    assert booked(result.state) == (5_000, [])
+    assert result.value_minor == 10 * 10_000 + 5_000
+    # 5.6.11 Payment: an estimated date is used as it is, and the receivable says so.
+    for status in ("estimated", "observed"):
+        state = step(holding(10), MONDAY, [dividend(pay_date_status=status)]).state
+        assert state.receivable_estimated.tolist() == [status == "estimated"]
+    # A pay date past the calendar's last session is not paid in it.
+    beyond = [dividend(pay=4)]
+    state = step(holding(10), MONDAY, beyond, calendar=DAYS[:4]).state
+    assert booked(step(state, 3, beyond, calendar=DAYS[:4]).state) == (0, [5_000])
+
+
+def test_a_withholding_other_than_0_stops_with_e18() -> None:
+    # 15% of 100 x 500 is 42,500 by 5.6.11, so 50,000 is not booked; a `net` row has none.
+    taxed = SimConfig(withholding={"KR": 0.15, "US": 0.0})
+    with pytest.raises(CapabilityError, match="withholding other than 0 is not built yet"):
+        step(holding(100), MONDAY, [dividend()], config=taxed)
+    none = SimConfig(withholding={"KR": 0.0, "US": 0.0})
+    for row, config in ((dividend(gross_or_net="net"), taxed), (dividend(), none)):
+        assert booked(step(holding(100), MONDAY, [row], config=config).state) == (0, [50_000])
+
+
+@pytest.mark.parametrize(
+    ("qty", "more", "words"),
+    [
+        (-10, {}, "on a short holding"),
+        (10, {"pay_date": None}, "pay date None"),
+        (10, {"pay_date_status": "declared"}, "declared"),
+        (10, {"currency": "USD"}, "cash in USD, not KRW"),
+        (10, {"cash_per_share": None}, "cash_per_share is None"),
+        # Terms not out by Monday's start: the entitlement of unknown amount is not built.
+        (10, {"ts_terms_available": OPEN[3]}, "not yet published"),
+    ],
+)
+def test_what_a_dividend_does_not_book_stops(qty: int, more: dict[str, Any], words: str) -> None:
+    with pytest.raises(NotImplementedError, match=words):
+        step(holding(qty), MONDAY, [dividend() | more])
+    assert booked(step(holding(0), MONDAY, [dividend() | more]).state) == (0, [])
+
+
+def test_a_dividend_read_late_is_not_passed_over() -> None:
+    # #961's note: 100 held through the ex-date and sold before the terms are out on Tuesday.
+    # The holding that counts is Monday's, so the loop stops rather than book nothing.
+    late = [dividend(ts_terms_available=OPEN[3])]
+    for held_at in ({1: 100, MONDAY: 100}, None):  # None: the starts do not say
+        with pytest.raises(NotImplementedError, match="read after its effective session"):
+            step(holding(0), 3, late, held_at)
+    # Not held at Monday's start, though bought since: no entitlement, and no stop.
+    assert booked(step(holding(50), 3, late, {1: 0, MONDAY: 0}).state) == (0, [])
+    # A split of Friday whose terms come out on Monday or Tuesday, around Monday's ex-date: no
+    # sentence says whether Monday's 500 won is on 100 shares or 200, so applying it stops.
+    split = event("S", "split", day=1, ratio_num=2, ratio_den=1, ts_announced=None,
+                  ts_terms_available=OPEN[MONDAY] + dt.timedelta(hours=3))  # fmt: skip
+    with pytest.raises(NotImplementedError, match="cash dividend's ex-date since"):
+        step(holding(100), 3, [split, dividend()], {0: 100, 1: 100, MONDAY: 100})
