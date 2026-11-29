@@ -77,7 +77,7 @@ def due_events(
     start and did not at `before`'s, the previous session's (at a run's first session, the
     session before it, so that the history before the run is not applied again); a chain that
     applied at `before` and differs now stops. Also the chains of another kind
-    that take effect on a holding, which other tickets book (cash dividends: T3.10a). An event
+    that take effect on a holding (cash dividends are `_dividends`' to book). An event
     of 5.6.10 not built yet, two on one instrument, a version changed after it took effect and
     an event without an exact ratio stop with `NotImplementedError`."""
     found: list[Due] = []

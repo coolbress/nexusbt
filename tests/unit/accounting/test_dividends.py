@@ -11,7 +11,7 @@ import pyarrow as pa
 import pytest
 
 from nexusbt.accounting import AccountState
-from nexusbt.contracts import ActionsAt, ResolvedActions, SessionInputs
+from nexusbt.contracts import ActionsAt, CapabilityError, ResolvedActions, SessionInputs
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._orders import Side
@@ -30,7 +30,8 @@ def event(eid: str, kind: str = "cash_dividend", day: int = MONDAY, **more: Any)
     return {"event_id": eid, "instrument_id": "X", "kind": kind, "ts_effective": OPEN[day],
             "ts_announced": KNOWN, "ts_terms_available": KNOWN, "status": "effective",
             "revision_of": None, "cash_per_share": None, "ratio_num": None, "ratio_den": None,
-            "pay_date": None, "pay_date_status": None, "currency": None} | more  # fmt: skip
+            "pay_date": None, "pay_date_status": None, "currency": None,
+            "gross_or_net": None} | more  # fmt: skip
 
 
 def dividend(cash: float = 500.0, pay: int = 4, **more: Any) -> dict[str, Any]:
@@ -44,14 +45,15 @@ def at(day: int, rows: list[dict[str, Any]]) -> ActionsAt:
 
 def step(state: AccountState, day: int, rows: list[dict[str, Any]],
          held_at: dict[int, int] | None = None,
-         calendar: tuple[dt.date, ...] = DAYS) -> StepResult:  # fmt: skip
+         calendar: tuple[dt.date, ...] = DAYS,
+         config: SimConfig | None = None) -> StepResult:  # fmt: skip
     """Session `day` at 10,000 won; `held_at`: the holding at the start of earlier sessions."""
     bar = np.array([10_000.0])
     starts = tuple((n, OPEN[n], np.array([q])) for n, q in (held_at or {}).items())
     inputs = SessionInputs(day, bar, bar, bar, np.ones(1, np.int64), 0, actions=at(day, rows),
                            before=at(day - 1, rows), instruments=("X",), prev_mark=bar,
                            calendar=calendar, currency="KRW", held_at_starts=starts)  # fmt: skip
-    return step_session(state, None, inputs, SimConfig())
+    return step_session(state, None, inputs, config or SimConfig())
 
 
 def holding(qty: int) -> AccountState:
@@ -81,6 +83,7 @@ def test_entitlement_from_previous_close_holding() -> None:
     # Terms published at the ex-date's own start are a receivable at once (5.6.11 Amount).
     on_time = dividend(ts_terms_available=OPEN[MONDAY])
     assert booked(step(holding(100), MONDAY, [on_time]).state) == (0, [50_000])
+    assert booked(step(holding(100), MONDAY, [dividend(0.0)]).state) == (0, [0])  # not an error
     # Nothing held at the previous close: nothing is booked.
     assert booked(step(holding(0), MONDAY, [dividend()]).state) == (0, [])
 
@@ -102,6 +105,16 @@ def test_pay_dates_other_than_a_later_session() -> None:
     beyond = [dividend(pay=4)]
     state = step(holding(10), MONDAY, beyond, calendar=DAYS[:4]).state
     assert booked(step(state, 3, beyond, calendar=DAYS[:4]).state) == (0, [5_000])
+
+
+def test_a_withholding_other_than_0_stops_with_e18() -> None:
+    # 15% of 100 x 500 is 42,500 by 5.6.11, so 50,000 is not booked; a `net` row has none.
+    taxed = SimConfig(withholding={"KR": 0.15, "US": 0.0})
+    with pytest.raises(CapabilityError, match="withholding other than 0 is not built yet"):
+        step(holding(100), MONDAY, [dividend()], config=taxed)
+    none = SimConfig(withholding={"KR": 0.0, "US": 0.0})
+    for row, config in ((dividend(gross_or_net="net"), taxed), (dividend(), none)):
+        assert booked(step(holding(100), MONDAY, [row], config=config).state) == (0, [50_000])
 
 
 @pytest.mark.parametrize(

@@ -88,7 +88,8 @@ def _ex_since(session: SessionInputs, i: int, ts_effective: dt.datetime) -> bool
 
 
 def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I64,
-                    paying: list[tuple[str, Resolution]]) -> AccountState:  # fmt: skip
+                    paying: list[tuple[str, Resolution]], config: SimConfig,
+) -> AccountState:  # fmt: skip
     """The cash dividends that take effect (5.6.11), on `held`, the holdings before (a). One
     read after its effective session stops if the name was held at its start, or may have."""
     for chain_id, r in paying:
@@ -105,7 +106,8 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
         elif held[i]:
             state = _dividends.book(state, r, i, int(held[i]), session.minor_unit,
                                     session=session.session, calendar=session.calendar,
-                                    currency=session.currency)  # fmt: skip
+                                    currency=session.currency,
+                                    withholding=config.withholding)  # fmt: skip
     return state
 
 
@@ -161,7 +163,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         for row in np.flatnonzero(live).tolist():
             state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
             events += made
-    state = _book_dividends(state, session, held, paying)
+    state = _book_dividends(state, session, held, paying, config)
     state = _actions.pay(state, session.session)  # (c)
     for row in _rows(state, Status.NEW):
         if state.order_eligible_from_session[row] <= session.session:
