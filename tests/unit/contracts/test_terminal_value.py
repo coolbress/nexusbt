@@ -113,6 +113,8 @@ def test_policy_table() -> None:
         assert lines[5] == (f"  fix    ask the producer for ret_{policy}, or set [delisting] "
                             "policy = 'observed_then_policy' or 'observed_only'")  # fmt: skip
         assert value(10, PLAIN, gap, "observed_only") == (151.30, X, C)  # reads no range
+    assert value(10, PLAIN, row("estimated", ret_lo=None), "hi") == (136.17, X, C)  # its own
+    assert value(10, PLAIN, row("estimated", ret_hi=None), "lo") == (60.52, X, C)  # column only
     for policy in table:  # an observed row without its return: E13 under every policy (#907)
         with pytest.raises(AccountingDataError) as stopped:
             value(10, PLAIN, row(ret_observed=None), policy)
