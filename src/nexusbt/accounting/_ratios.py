@@ -12,6 +12,8 @@ import math
 from decimal import Decimal
 from fractions import Fraction
 
+import numpy as np
+
 from nexusbt.contracts import AccountingDataError, DecimalRatioPolicy
 
 #: How far, relative, an exact ratio may be from its f64 column (TDS 5.11 A010, 4.4-4).
@@ -33,10 +35,11 @@ class EventRatio:
 
 def event_ratio(event_id: str, ratio_num: int | None, ratio_den: int | None,
                 decimal: float | None, policy: DecimalRatioPolicy) -> EventRatio:  # fmt: skip
-    """5.6.1 (1) for one share event. `decimal` is the f64 column its exact ratio is the
-    quotient of, None when the row has none. E13: an exact ratio with one part missing or not
-    positive; no usable exact ratio under `require_exact`; under `literal`, no decimal to
-    read."""
+    """5.6.1 (1) for one event that needs a ratio: which events do is the caller's to know (a
+    capital reduction without one changes no quantity). `decimal` is the f64 column its exact
+    ratio is the quotient of, None when the row has none. E13: an exact ratio with one part
+    missing or not positive; no usable exact ratio under `require_exact`; under `literal`, no
+    decimal to read."""
     if (ratio_num is None) != (ratio_den is None):
         raise _e13(event_id, "only one of ratio_num and ratio_den")
     if ratio_num is None or ratio_den is None:
@@ -55,14 +58,15 @@ def event_ratio(event_id: str, ratio_num: int | None, ratio_den: int | None,
         raise _e13(event_id, "no exact ratio and no f64 ratio to read literally")
     # `repr` is the shortest notation that reads back as the same float; `Decimal` writes an
     # exponent out, so 0.333 is 333/1000 and 1e-05 is 1/100000.
-    return EventRatio(Fraction(Decimal(repr(decimal))), literal=True, cause=cause)
+    return EventRatio(Fraction(Decimal(repr(float(decimal)))), literal=True, cause=cause)
 
 
-def convert(qty: int, ratio: Fraction) -> tuple[int, Fraction]:
+def convert(qty: int | np.int64, ratio: Fraction) -> tuple[int, Fraction]:
     """5.6.1 (3): `q' = sign(q) x ((|q| x num) div den)` and the fraction of a share left,
     `((|q| x num) mod den) / den`. The product is a Python integer, so it cannot wrap; a `q'`
     that an int64 column cannot hold is an `OverflowError`."""
-    whole, left = divmod(abs(qty) * ratio.numerator, ratio.denominator)
+    # `int`: a cell of an int64 column would multiply as an int64, and wrap.
+    whole, left = divmod(abs(int(qty)) * ratio.numerator, ratio.denominator)
     if whole > INT64_MAX:
         raise OverflowError(f"{qty} shares by {ratio} is {whole}, more than an int64 holds")
     return (whole if qty >= 0 else -whole), Fraction(left, ratio.denominator)

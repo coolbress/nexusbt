@@ -35,6 +35,10 @@ def test_ratio_rule_examples() -> None:
     # The exact ratio is used as given, and reduced; a decimal beside it within 1e-12 agrees.
     assert event_ratio("e", 129, 100, None, EXCLUDE).ratio == Fraction(129, 100)
     assert event_ratio("e", 2, 6, 1 / 3, EXACT) == event_ratio("e", 1, 3, None, LITERAL)
+    assert event_ratio("e", 1, 8, 0.125 * (1 + 0.9e-12), EXACT).ratio == Fraction(1, 8)
+    assert event_ratio("e", 1, 8, 0.125 * (1 + 1.2e-12), EXCLUDE).cause == "ca_ratio_disagrees"
+    # A cell of a float64 column is read as the float it is.
+    assert event_ratio("e", None, None, np.float64(0.333), LITERAL).ratio == Fraction(333, 1000)
     # No fraction is inferred from a float (5.6.1): by default the event converts nothing.
     for num, den, cause in ((None, None, "ca_ratio_missing"), (1, 3, "ca_ratio_disagrees")):
         found = event_ratio("e", num, den, 0.333, EXCLUDE)
@@ -55,6 +59,7 @@ def test_ratio_product_overflow_checked() -> None:
     assert q * 3 > INT64_MAX
     assert convert(q, Fraction(3, 4)) == (3 * 10**18, NONE)
     assert convert(-q, Fraction(3, 4)) == (-3 * 10**18, NONE)
+    assert convert(np.int64(q), Fraction(3, 4)) == (3 * 10**18, NONE)  # a cell of the column
     assert convert(q + 1, Fraction(3, 4)) == (3 * 10**18, Fraction(3, 4))
     # A holding the int64 column cannot take is refused, not wrapped.
     assert convert(INT64_MAX, Fraction(1, 1)) == (INT64_MAX, NONE)
