@@ -474,6 +474,10 @@ def describe(obj: object | None = None) -> Description:
         return Description(pipeline.describe_term(obj))
     if getattr(obj, "__name__", None) in ("nexusbt.factors", "nexusbt.pipeline.factors"):
         return Description(pipeline.factors.table())
+    if getattr(obj, "__name__", None) == "nexusbt.execution":
+        from nexusbt.execution import _knobs
+
+        return Description(_knobs.table())
     raise NotImplementedError
 
 
