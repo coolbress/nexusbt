@@ -24,6 +24,11 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, Literal, NewType, Protocol, Self
 
+from nexusbt.contracts._terminal import HeldPath as HeldPath
+from nexusbt.contracts._terminal import TerminalBasis as TerminalBasis
+from nexusbt.contracts._terminal import TerminalRule as TerminalRule
+from nexusbt.contracts._terminal import terminal_value as terminal_value
+
 if TYPE_CHECKING:
     import pyarrow as pa
 
