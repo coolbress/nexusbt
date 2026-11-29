@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,8 @@ import pytest
 import yaml
 
 import nexusbt as nx
+from nexusbt.accounting import AccountState
+from nexusbt.accounting._state import position_values
 from nexusbt.compute import _crosssection as xs
 from nexusbt.compute import _kernels as k
 from nexusbt.compute._executor import execute
@@ -27,6 +30,8 @@ from nexusbt.compute._kernels_ref import adjusted_window
 from nexusbt.contracts import DecisionGrid, FactorFrame, TargetFrame, TiebreakPolicy
 from nexusbt.data import Calendar, DataConfig, open_snapshot
 from nexusbt.data._block import MarketBlock
+from nexusbt.execution._orders import At, Side
+from nexusbt.execution._sizing import place, target_shares
 from nexusbt.factors import SMA, Returns
 from nexusbt.pipeline import BoundColumn, graph_hash
 from nexusbt.portfolio import PortfolioRule, build_targets, tie_key
@@ -233,6 +238,33 @@ def test_G_TIME_LATE_target() -> None:  # noqa: N802 - spec 10.1's name
         picked, _, _ = k.select(x, mask, groups, tie, 1, k.DESCENDING)
         assert [ids[i] for i in np.flatnonzero(picked)] == [row["target"]]
     assert [r["target"] for r in rows] == ["KR:T00002", "KR:T00002", "KR:T00001"]
+
+
+def test_G_TIME_LATE_order_intents() -> None:  # noqa: N802 - spec 10.1's name
+    """G-TIME-LATE's order intents, as 8.4's table words them: sized from each row's target at
+    weight 1 and V 1,000,000 won, with the holding the row presupposes in the account state
+    (nothing at s; at s+1 and s+2 the 81,967 B of the first decision and 3 won of cash)."""
+    case = yaml.safe_load((CASES / "G-TIME-LATE.yaml").read_text())
+    ids, lot = ["KR:T00001", "KR:T00002"], np.ones(2, np.int64)
+    rows = [r for r in case["expected"] if r["target"] is not None]
+    holdings = [(1_000_000, [0, 0]), (3, [0, 81_967]), (3, [0, 81_967])]
+    sized = []
+    for n, (row, (cash, held)) in enumerate(zip(rows, holdings, strict=True)):
+        price = np.array([row["a_close"], 12.2])  # A's cell at s is NaN, and A is no target
+        state = replace(AccountState.start(2, cash), qty=np.array(held))
+        v = cash + int(position_values(state.qty, price, 0).sum())
+        assert v == 1_000_000  # 81,967 x 12.2 = 999,997.4, rounded, and 3 won
+        weight = np.array([float(i == row["target"]) for i in ids])
+        state = place(state, target_shares(weight, v, price, lot, 0), price, n + 1)
+        legs = zip(state.order_side.tolist(), state.order_instrument_idx.tolist(), strict=True)
+        said = ", ".join(f"{Side(s).name.lower()} {'AB'[i]}" for s, i in legs)
+        opens = {f" at the open of s+{e}" for e in state.order_eligible_from_session.tolist()}
+        assert (said + opens.pop() if said else "none") == row["order_intents_m3a"]
+        assert not opens  # one eligible session for the whole decision
+        assert set(state.order_at.tolist()) <= {At.OPEN}
+        sized.append(state.order_requested_qty.tolist())
+    # 1,000,000 / 12.2 = 81,967.2 and 1,000,000 / 14 = 71,428.6, whole shares
+    assert sized == [[81_967], [], [81_967, 71_428]]
 
 
 def test_T20_late_bar_ready_delay(tmp_path: Path) -> None:  # noqa: N802 - spec 10.1's name
