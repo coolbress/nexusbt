@@ -1,13 +1,14 @@
 """A share event on a holding (spec 5.6.10): splits, reverse splits, stock dividends, bonus
 issues and capital reductions, by the exact ratio of `_ratios`.
 
-Which events take effect in a session, and the session a pay date falls in, are the caller's
-(5.3.3a, 5.6.3 (1)(a)); the pending orders of the instrument are rebased beside this.
+`due_events` reads which take effect at a session's start from the resolver (5.3.3a, 5.6.3
+(1)(a)); the pending orders of the instrument are rebased beside this, by the session loop.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import math
 from fractions import Fraction
 
@@ -15,6 +16,78 @@ import numpy as np
 
 from nexusbt.accounting import _ratios, _state
 from nexusbt.accounting._state import AccountState
+from nexusbt.contracts import ActionsAt, DecimalRatioPolicy, Resolution
+
+#: The kinds this module converts a holding for; the others are named where they stop.
+_CONVERTED = frozenset({"split", "reverse_split", "capital_reduction"})
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Due:
+    """A share event that takes effect on a holding at a session's start. `late`: its terms
+    were published after it took effect (5.3.3a (6)), so the previous session's close is
+    already in the new shares' terms."""
+
+    chain_id: str
+    instrument_idx: int
+    ratio: Fraction
+    late: bool
+    ts_effective: dt.datetime
+
+
+def _applies(r: Resolution | None, at: ActionsAt | None) -> bool:
+    """`r`'s quantity effect has taken effect by `at`'s session start (5.3.3a (3), (4), (6))."""
+    if r is None or at is None or not r.effective or r.terms_pending or r.ts_effective is None:
+        return False
+    return r.ts_effective <= at.ts_open
+
+
+def due_events(
+    now: ActionsAt,
+    before: ActionsAt,
+    instruments: tuple[str, ...],
+    held: _state.I64,
+    policy: DecimalRatioPolicy,
+) -> tuple[list[Due], list[tuple[str, str]]]:
+    """The share events whose quantity effect takes effect at `now`'s session: they apply at its
+    start and did not at `before`'s, the previous session's (at a run's first session, the
+    session before it, so that the history before the run is not applied again); a chain that
+    applied at `before` and differs now stops. Also the chains of another kind
+    that take effect on a holding, which other tickets book (cash dividends: T3.10a). An event
+    of 5.6.10 not built yet, two on one instrument, a version changed after it took effect and
+    an event without an exact ratio stop with `NotImplementedError`."""
+    found: list[Due] = []
+    others: list[tuple[str, str]] = []
+    for chain_id, r in now.actions.chains.items():
+        was = before.actions.chains.get(chain_id)
+        if was is not None and _applies(was, before):  # applied before: not again
+            same = (r.kind, r.effects.ratio_num, r.effects.ratio_den) == (
+                was.kind, was.effects.ratio_num, was.effects.ratio_den)  # fmt: skip
+            if not (_applies(r, now) and same):  # amended, cancelled or pending again
+                raise NotImplementedError("a version that changes after it took effect: 5.3.3a (7)")
+            continue
+        if not _applies(r, now):
+            continue
+        if r.instrument_id not in instruments:
+            raise AssertionError(f"{chain_id}: {r.instrument_id} is not in the market block")
+        i = instruments.index(r.instrument_id)
+        effects, kind = r.effects, r.kind or ""
+        if kind not in _ratios.SPLIT_TYPE:
+            others += [(chain_id, kind)] if held[i] != 0 else []
+            continue
+        if kind not in _CONVERTED or effects.cash_per_share is not None:
+            raise NotImplementedError(f"a {kind} with new shares or cash: T3.9, next")
+        if effects.ratio_num is None or effects.ratio_den is None:
+            raise NotImplementedError("an event without an exact ratio in the loop: T3.9b")
+        exact = _ratios.event_ratio(r.event_id or chain_id, effects.ratio_num, effects.ratio_den,
+                                    None, policy).ratio  # fmt: skip
+        if exact is None:  # an exact ratio is used as given, under every policy
+            raise AssertionError(f"{chain_id}: an exact ratio that converts nothing")
+        at = r.ts_effective or now.ts_open  # never None here: `_applies` read it
+        found.append(Due(chain_id, i, exact, at <= before.ts_open, at))
+    if len({d.instrument_idx for d in found}) < len(found):
+        raise NotImplementedError("two share events of one instrument at one session: T3.9, next")
+    return found, others
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -77,6 +150,27 @@ def convert_holding(
         columns["opened_session"][i] = -1
     state = dataclasses.replace(state, cash_minor=cash, **columns)
     return state, ShareChange(i, ratio, qty, fraction, paid, unrounded, locked)
+
+
+def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: float,
+                  minor_unit: int, *, session: int, then: int) -> AccountState:  # fmt: skip
+    """An event applied late (#914 Decisions, 19): `then`, held at the effective session's
+    start, is converted; what was traded since stays. A short or a cost to split stops."""
+    since = int(state.qty[i]) - then
+    if since and (then < 0 or then + since < 0 or np.isfinite(state.avg_cost[i])
+                  or np.isfinite(state.high_water_close[i])):  # fmt: skip
+        raise NotImplementedError("a late share event on a holding traded since: T3.5c")
+    if then == 0:  # nothing was held at the effective session: nothing to convert
+        return state
+    opened = int(state.opened_session[i])
+    qty, sellable = state.qty.copy(), state.sellable_qty.copy()
+    qty[i], sellable[i] = qty[i] - since, sellable[i] - since
+    state, _ = convert_holding(dataclasses.replace(state, qty=qty, sellable_qty=sellable), i,
+                               ratio, prev_close, minor_unit, session=session)  # fmt: skip
+    qty, sellable, first = state.qty.copy(), state.sellable_qty.copy(), state.opened_session.copy()
+    qty[i], sellable[i] = qty[i] + since, sellable[i] + since
+    first[i] = opened if qty[i] else first[i]
+    return dataclasses.replace(state, qty=qty, sellable_qty=sellable, opened_session=first)
 
 
 def unlock(state: AccountState, session: int) -> AccountState:

@@ -9,18 +9,29 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 import pytest
 import yaml
 
 from nexusbt.accounting import AccountState, FxView, Marks, bridge, value
-from nexusbt.accounting._actions import convert_holding, unlock
+from nexusbt.accounting._actions import convert_holding, due_events, unlock
 from nexusbt.accounting._ratios import cash_in_lieu, convert, event_ratio
 from nexusbt.accounting._shares import floor_lot
 from nexusbt.accounting._state import position_values, round_minor
-from nexusbt.contracts import AccountingDataError, DecimalRatioPolicy, Phase, SessionInputs
+from nexusbt.contracts import (
+    AccountingDataError,
+    ActionsAt,
+    DecimalRatioPolicy,
+    ExecutionAtPolicy,
+    OrderTypePolicy,
+    Phase,
+    ResolvedActions,
+    SessionInputs,
+)
 from nexusbt.execution import SimConfig, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._orders import Side, Status
+from nexusbt_tds.actions import resolve
 
 pytestmark = pytest.mark.golden
 
@@ -250,6 +261,85 @@ def test_G16() -> None:  # noqa: N802 - plan T3.9's name
     assert set(rows) - set(seen) == {"exit_remaining_qty", "exit_stop_price"}
     assert {k: rows[k] for k in rows if k in seen} == {k: v for k, v in seen.items() if k in rows}
     assert (len(rows), len(set(rows) & set(seen))) == (8, 6)
+
+
+def actions_at(rows: list[dict[str, Any]], ts_open: dt.datetime) -> ActionsAt:
+    """The resolver over `rows` at a session's start: the engine resolves nothing itself."""
+    keys = dict.fromkeys(k for r in rows for k in r)  # every column, not the first row's alone
+    table = pa.Table.from_pylist([dict.fromkeys(keys) | r for r in rows])
+    return ActionsAt(ts_open, ResolvedActions(resolve(table, ts_open).chains))
+
+
+def test_G45_split_ratio_revised() -> None:  # noqa: N802 - plan T3.9's name
+    """G-45, every row, through the session loop: the decision of 2020-01-03 buys 30, and at
+    the start of 2020-01-06 the resolver's amended version, 3-for-1, makes the holding 300 and
+    the order 90, which fills at that open. Sessions open at 09:00 in Seoul, 00:00 UTC."""
+    case = yaml.safe_load((CASES / "G-45.yaml").read_text(encoding="utf-8"))
+    given, placed = case["settings"], case["settings"]["execution"]
+    ts = ("ts_effective", "ts_announced", "ts_terms_available")
+    rows = [r | {k: dt.datetime.fromisoformat(r[k]) for k in ts} for r in case["corporate_actions"]]
+    config = SimConfig(at=ExecutionAtPolicy(placed["at"]), tif=placed["tif"],
+                       order_type=OrderTypePolicy(placed["order"]))  # fmt: skip
+    shares = np.array([given["holding"]["qty"]])
+    state = dataclasses.replace(AccountState.start(1, given["cash_minor"]), qty=shares,
+                                sellable_qty=shares)  # fmt: skip
+    weights = {t["decision"]: t["weight"] for t in case["input"]["targets"]}
+    seen, last = {}, None
+    before = actions_at(rows, dt.datetime(2020, 1, 2, tzinfo=dt.UTC))  # the session before the run
+    for n, bar in enumerate(case["bars"], start=1):
+        day, price = bar["session_date"], np.array([float(bar["open"])])
+        now = actions_at(rows, dt.datetime.fromisoformat(f"{day}T00:00:00+00:00"))
+        weight = np.array([weights[day]]) if day in weights else None
+        inputs = SessionInputs(n, price, np.array([float(bar["close"])]), price,
+                               np.array([given["lot_size"]]), 0, weight, actions=now,
+                               before=before, instruments=(bar["instrument_id"],),
+                               prev_mark=last)  # fmt: skip
+        result = step_session(state, None, inputs, config)
+        for phase in Phase:
+            filled = sum(e.qty for p, e in result.events if p is phase and e.kind == "fill")
+            seen[day, phase.name.lower()] = (result.after[phase], filled, result.value_minor)
+        state, before, last = result.state, now, np.array([float(bar["close"])])
+    for row in case["expected"][:4]:
+        at, filled, worth = seen[row["session"], row["phase"]]
+        valued = worth if row["value_minor"] is not None else None
+        assert row == {"session": row["session"], "phase": row["phase"], "qty": int(at.qty[0]),
+                       "order_requested_qty": int(at.order_requested_qty[0]),
+                       "order_remaining_qty": int(at.order_remaining_qty[0]),
+                       "fill_qty": filled or None, "cash_minor": at.cash_minor,
+                       "value_minor": valued}  # fmt: skip
+    wrong = {r["metric"]: r["value"] for r in case["expected"][4:]}
+    after_start = seen["2020-01-06", "session_start"][0]
+    assert wrong == {"qty_by_first_version_wrong": 200, "order_by_first_version_wrong": 60}
+    assert (int(after_start.qty[0]), int(after_start.order_requested_qty[0])) != (200, 60)
+
+
+def test_G46_split_and_dividend_same_day() -> None:  # noqa: N802 - plan T3.9's name
+    """G-46's holding: the 2-for-1 split makes 200 shares at the ex-date's start (#914 Decisions,
+    8). The cash dividend beside it is the resolver's other chain, left to T3.10a (#915), which
+    reads the case's receivable, cash and NAV columns. US sessions open at 14:30 UTC."""
+    case = yaml.safe_load((CASES / "G-46.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    split, dividend = given["events"]
+    opens = {d: dt.datetime.fromisoformat(f"{d}T14:30:00+00:00")
+             for d in (given["holding_at_close_of"], split["ex_date"])}  # fmt: skip
+    known = dt.datetime(2024, 2, 20, tzinfo=dt.UTC)
+    rows = [{"event_id": f"G46-{n}", "instrument_id": "US:T00001", "kind": e["kind"],
+             "ts_effective": opens[e["ex_date"]], "ts_announced": known,
+             "ts_terms_available": known, "ratio_num": e.get("ratio_num"),
+             "ratio_den": e.get("ratio_den"), "cash_per_share": e.get("cash_per_share"),
+             "status": "effective", "revision_of": None}
+            for n, e in enumerate(given["events"])]  # fmt: skip
+    day_before, ex = given["holding_at_close_of"], split["ex_date"]
+    now, before = actions_at(rows, opens[ex]), actions_at(rows, opens[day_before])
+    shares = np.array([given["holding"]["qty"]])
+    state = dataclasses.replace(AccountState.start(1, 0), qty=shares, sellable_qty=shares)
+    found, others = due_events(now, before, ("US:T00001",), state.qty,
+                               DecimalRatioPolicy.EXCLUDE_INSTRUMENT)  # fmt: skip
+    assert dividend["kind"] == "cash_dividend"
+    assert ([d.ratio for d in found], others) == ([Fraction(2)], [("G46-1", "cash_dividend")])
+    after, _ = convert_holding(state, 0, found[0].ratio, 50.00, 2, session=1)
+    read = {r["session"]: r["qty"] for r in case["expected"] if "session" in r}
+    assert (read[day_before], read[ex]) == (int(state.qty[0]), int(after.qty[0]))
 
 
 def test_G48_appreciation_without_trades() -> None:  # noqa: N802 - plan T3.3's name

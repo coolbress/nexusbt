@@ -384,6 +384,12 @@ class ActionEffects(Protocol):
     def price_factor(self) -> float | None: ...
     @property
     def share_factor(self) -> float | None: ...
+    @property
+    def ratio_num(self) -> int | None: ...
+    @property
+    def ratio_den(self) -> int | None: ...
+    @property
+    def cash_per_share(self) -> float | None: ...
 
 
 class Resolution(Protocol):
@@ -405,6 +411,8 @@ class Resolution(Protocol):
     @property
     def affects(self) -> str | None: ...
     @property
+    def kind(self) -> str | None: ...
+    @property
     def effects(self) -> ActionEffects: ...
 
 
@@ -413,6 +421,14 @@ class ResolvedActions:
     """`Snapshot.actions(market, cutoff)` (5.3.3a): the market's chains by chain id, ascending."""
 
     chains: Mapping[str, Resolution]
+
+
+@dataclass(frozen=True, slots=True)
+class ActionsAt:
+    """The resolver's result at a session's start, and that session's `ts_open` (5.6.3 (1)(a))."""
+
+    ts_open: dt.datetime
+    actions: ResolvedActions
 
 
 @dataclass(frozen=True, slots=True)
@@ -426,7 +442,13 @@ class SessionInputs:
     2 `halted`, 3 `missing`, 4 a bar that states none, -1 no bar); `None` is every bar traded.
     `halted_full_day` is `tradability_daily`'s flag, `None` where the package has no such
     table (5.6.5: it then blocks by `obs_status` alone). `snapshot_id` and `producer` name
-    the package for an error's layer line (6.6); "-" where the caller has none to give."""
+    the package for an error's layer line (6.6); "-" where the caller has none to give.
+    `actions` and `before` are the resolver at this session's start and at the previous one's,
+    the session before the run at its first (`actions` `None`: no corporate action is read,
+    and `before` is then not read either); `instruments` are the block's `instrument_id`s by
+    position, and `prev_mark` the previous session's `mark`, the price of a fraction of a
+    share (5.6.10). `held_at_starts`: (session, `ts_open`, `qty` before (a)) back to the session
+    before a late event's effective one (5.3.3a (6), (10)); before the run, its first holding."""
 
     session: int
     open_price: npt.NDArray[np.float64]
@@ -439,6 +461,11 @@ class SessionInputs:
     halted_full_day: npt.NDArray[np.bool_] | None = None
     snapshot_id: str = "-"
     producer: str = "-"
+    actions: ActionsAt | None = None
+    before: ActionsAt | None = None
+    instruments: tuple[str, ...] = ()
+    prev_mark: npt.NDArray[np.float64] | None = None
+    held_at_starts: tuple[tuple[int, dt.datetime, npt.NDArray[np.int64]], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

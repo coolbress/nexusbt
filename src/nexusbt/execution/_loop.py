@@ -11,6 +11,7 @@ costs, corporate actions and receivables, the ruin check.
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -62,9 +63,42 @@ def _rows(state: AccountState, *statuses: Status) -> list[int]:
 def _session_start(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
     """(0) the accrual, which books nothing in M1b (#901); then an order is `ACCEPTED` at the
     start of its `eligible_from_session`. New stock-dividend shares whose pay date's session
-    this is become sellable (5.6.10). Corporate actions and receivables are not here."""
+    this is become sellable (5.6.10), and (a) the share events that take effect convert the
+    holdings and rebase their orders. Receivables are not here."""
     state = _actions.unlock(state, session.session)
-    events = []
+    events: list[OrderEvent] = []
+    found: list[_actions.Due] = []
+    if session.actions is not None:
+        if session.before is None:
+            raise AssertionError("the resolver at a session's start without the one before it")
+        read = (session.actions, session.before, session.instruments, state.qty)
+        found, others = _actions.due_events(*read, config.decimal_ratio)
+        if others:  # cash dividends are T3.10a's, the other kinds T3.11's
+            raise NotImplementedError(f"a {others[0][1]} on a held name: T3.10a to T3.11")
+    for due in found:
+        i = due.instrument_idx
+        marks = session.prev_mark  # 5.6.10's `prev_close_raw`, unknown after late terms
+        price = math.nan if due.late or marks is None else float(marks[i])
+        live = np.isin(state.order_status, (Status.NEW, *_WAITING))
+        live &= state.order_instrument_idx == i
+        if due.late:  # #914 Decisions, 19: the holding at the effective session's start
+            starts = [(s, q) for s, ts, q in session.held_at_starts if ts >= due.ts_effective]
+            first, then = min(starts, key=lambda start: start[0], default=(-1, None))
+            # reached: by the session before; a partly filled order may hold new shares' fills
+            reached = any(s == first - 1 and ts < due.ts_effective
+                          for s, ts, _ in session.held_at_starts)  # fmt: skip
+            since = state.order_eligible_from_session[live] > first
+            if then is None or not reached or (since | (state.order_filled_qty[live] > 0)).any():
+                raise NotImplementedError("a late share event without the effective session's"
+                                          " holding, or with an order decided since")  # fmt: skip
+            state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,
+                                           session=session.session, then=int(then[i]))  # fmt: skip
+        else:
+            state, _ = _actions.convert_holding(state, i, due.ratio, price, session.minor_unit,
+                                                session=session.session)  # fmt: skip
+        for row in np.flatnonzero(live).tolist():
+            state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
+            events += made
     for row in _rows(state, Status.NEW):
         if state.order_eligible_from_session[row] <= session.session:
             state, event = o.move(state, row, Status.ACCEPTED)
