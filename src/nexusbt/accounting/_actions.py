@@ -104,10 +104,14 @@ def due_events(
         # 5.6.1 (1): the exact ratio, or by `decimal_ratio` the decimal of 5.6.10's column
         decimal, plus = _ratios.decimal_column(kind, r.share_factor_column,
                                                effects.ratio_new_per_old)  # fmt: skip
+        if effects.ratio_num is None and decimal is None:  # no quantity to change, or none given
+            raise NotImplementedError(f"a {kind} without a ratio in the loop: T3.9b, T3.11")
         exact = _ratios.event_ratio(r.event_id or chain_id, effects.ratio_num, effects.ratio_den,
                                     decimal, policy, plus_one=plus).ratio  # fmt: skip
         if exact is None:  # excluded from v(e) on (5.6.1): T3.9b
             raise NotImplementedError("an event without an exact ratio in the loop: T3.9b")
+        if kind in _NEW_SHARES and exact <= 1:
+            raise NotImplementedError(f"a {kind} that gives no new shares: {exact}")
         at = r.ts_effective or now.ts_open  # never None here: `_applies` read it
         found.append(Due(chain_id, i, exact, at <= before.ts_open, at, kind, cash,
                          effects.pay_date, effects.pay_date_status, effects.currency))  # fmt: skip
@@ -122,9 +126,10 @@ def _one(found: list[Due], i: int) -> Due:
     if len(group) == 1:
         return group[0]
     payers = [d for d in group if d.books]
-    if len(payers) > 1 or len({d.late for d in group}) > 1 or any(d.cash_per_share for d in group):
+    cash = any(d.cash_per_share is not None for d in group)
+    if len(payers) > 1 or cash or len({d.ts_effective for d in group}) > 1:
         raise NotImplementedError("share events of one instrument at one session, with new shares"
-                                  " or cash in more than one, or late and on time")  # fmt: skip
+                                  " or cash in more than one, or on different dates")  # fmt: skip
     free = math.prod((d.ratio for d in group if not d.books), start=Fraction(1))
     base = payers[0] if payers else group[0]
     ratio = math.prod((d.ratio for d in group), start=Fraction(1))
@@ -182,7 +187,7 @@ def convert_holding(
     cash, shortfall = _state.book(state.cash_minor, paid)
     if shortfall:  # 5.6.7's list of mandatory obligations does not name it
         raise NotImplementedError("a short's fraction paid beyond the cash")
-    free = free_ratio if free_ratio is not None else Fraction(1) if new_lock else ratio
+    free = (free_ratio or Fraction(1)) if new_lock else ratio  # no new lock: all are converted
     locked = qty - _ratios.convert(sellable, free)[0] if held > 0 else 0
     columns = {name: getattr(state, name).copy() for name in (
         "qty", "sellable_qty", "locked_until_session", "avg_cost", "high_water_close",

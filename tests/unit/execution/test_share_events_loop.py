@@ -64,6 +64,11 @@ def test_two_share_events_on_one_date() -> None:
     rows = [event("S", "split", 1, 3, 2), event("C", "reverse_split", 1, 1, 2)]
     state = step(held(7), 1, rows, 1200.0, 1600.0)
     assert (int(state.qty[0]), state.cash_minor) == (5, 400)
+    # The product, not one after the other: 3 shares, 1-for-2 and 2-for-1 stay 3, no cash
+    # (one after the other would give 2 shares and a share's cash).
+    rows = [event("C", "reverse_split", 1, 1, 2), event("S", "split", 1, 2, 1)]
+    assert (int((after := step(held(3), 1, rows, 1200.0, 1200.0)).qty[0]), after.cash_minor) == (
+        3, 0)  # fmt: skip
 
 
 def test_fraction_at_the_last_valid_close() -> None:
@@ -147,6 +152,9 @@ def test_new_shares_and_cash_by_the_pay_date() -> None:
     both = [event("S", "split", 1, 2, 1), event("D", "stock_dividend", 1, 11, 10, pay_date=wed)]
     after = run(held(100), 1, both)
     assert (int(after.qty[0]), int(after.sellable_qty[0])) == (220, 200)
+    assert int(run(run(after, 2, both), 3, both).sellable_qty[0]) == 220  # sellable Wednesday
+    today = [both[0], event("D", "stock_dividend", 1, 11, 10, pay_date=calendar[1])]
+    assert int(run(held(100), 1, today).sellable_qty[0]) == 220  # paid at once: none locked
     sell = o.add(states[0], instrument_idx=0, side=Side.SELL, requested_qty=150,
                  decision_price=1000.0, eligible_from_session=2)  # fmt: skip
     # #914 Decisions, 21: 100 fill, and 50 carry over as one `blocked(not_sellable)` event.
@@ -231,3 +239,9 @@ def test_what_the_loop_does_not_apply_stops() -> None:
     with pytest.raises(NotImplementedError, match=r"a cash_dividend on a held name: T3\.10a"):
         step(held(100), 2, [dividend], 10_000.0, 10_000.0)
     assert int(step(held(0), 2, [dividend], 10_000.0, 10_000.0).qty[0]) == 0
+    # A capital reduction with no ratio at all, and a stock dividend below 1, are not read.
+    bare = event("R", "capital_reduction", 2, 1, 1, ratio_num=None, ratio_den=None)
+    with pytest.raises(NotImplementedError, match="without a ratio in the loop"):
+        step(held(100), 2, [bare], 10_000.0, 10_000.0)
+    with pytest.raises(NotImplementedError, match="gives no new shares"):
+        step(held(100), 2, [event("D", "stock_dividend", 2, 9, 10)], 10_000.0, 10_000.0)

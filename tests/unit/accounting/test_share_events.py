@@ -105,7 +105,12 @@ def test_new_shares_are_locked_until_their_session() -> None:
     # Decisions, 17: 100, a 2-for-1 split and a 0.10 dividend on one date: 220, 20 locked.
     both, _ = convert_holding(holding(100), 0, Fraction(22, 10), 1000.0, 0, session=5,
                               locked_until_session=8, free_ratio=Fraction(2))  # fmt: skip
-    assert (int(both.qty[0]), int(both.sellable_qty[0])) == (220, 200)
+    assert (int(both.qty[0]), int(both.sellable_qty[0]), int(both.locked_until_session[0])) == (
+        220, 200, 8)  # fmt: skip
+    # Paid at this session, nothing is locked: the split's ratio is not kept apart then.
+    paid, _ = convert_holding(holding(100), 0, Fraction(22, 10), 1000.0, 0, session=5,
+                              locked_until_session=5, free_ratio=Fraction(2))  # fmt: skip
+    assert (int(paid.sellable_qty[0]), int(paid.locked_until_session[0])) == (220, -1)
     # A new lock until another session than the one already there is not guessed, nor is a
     # fraction with no previous close to price it.
     with pytest.raises(NotImplementedError, match="until two sessions"):
