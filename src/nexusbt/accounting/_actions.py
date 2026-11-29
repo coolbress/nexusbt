@@ -154,9 +154,8 @@ def convert_holding(
 
 def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: float,
                   minor_unit: int, *, session: int, then: int) -> AccountState:  # fmt: skip
-    """A share event applied after its effective session (5.3.3a (6), (10)): the holding
-    `then`, at the start of that session, is converted, and what was traded since stays as it
-    is (#914 Decisions, 19). A short, or a cost to split between the two parts, stops."""
+    """An event applied late (#914 Decisions, 19): `then`, held at the effective session's
+    start, is converted; what was traded since stays. A short or a cost to split stops."""
     since = int(state.qty[i]) - then
     if since and (then < 0 or then + since < 0 or np.isfinite(state.avg_cost[i])
                   or np.isfinite(state.high_water_close[i])):  # fmt: skip

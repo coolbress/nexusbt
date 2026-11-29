@@ -84,7 +84,11 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         if due.late:  # #914 Decisions, 19: the holding at the effective session's start
             starts = [(s, q) for s, ts, q in session.held_at_starts if ts >= due.ts_effective]
             first, then = min(starts, key=lambda start: start[0], default=(-1, None))
-            if then is None or (state.order_eligible_from_session[live] > first).any():
+            # reached: by the session before; a partly filled order may hold new shares' fills
+            reached = any(s == first - 1 and ts < due.ts_effective
+                          for s, ts, _ in session.held_at_starts)  # fmt: skip
+            since = state.order_eligible_from_session[live] > first
+            if then is None or not reached or (since | (state.order_filled_qty[live] > 0)).any():
                 raise NotImplementedError("a late share event without the effective session's"
                                           " holding, or with an order decided since")  # fmt: skip
             state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,

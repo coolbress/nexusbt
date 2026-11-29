@@ -38,12 +38,11 @@ def at(day: int, rows: list[dict[str, Any]]) -> ActionsAt:
     return ActionsAt(OPEN[day], ResolvedActions(resolve(table, OPEN[day]).chains))
 
 
-def step(state: AccountState, day: int, rows: list[dict[str, Any]], prev_mark: float,
-         mark: float, monday: int | None = None) -> AccountState:  # fmt: skip
-    """Session `day`, halted (no open, no close) and valued at `mark`; `monday` is the holding
-    at the start of session 1, where the caller gives it."""
+def step(state: AccountState, day: int, rows: list[dict[str, Any]], prev_mark: float, mark: float,
+         monday: int | None = None, given: tuple[int, ...] = (0, 1)) -> AccountState:  # fmt: skip
+    """Session `day`, halted, valued at `mark`; `monday` held at the starts of `given`."""
     bar = np.array([NAN])
-    starts = () if monday is None else ((1, OPEN[1], np.array([monday])),)
+    starts = () if monday is None else tuple((n, OPEN[n], np.array([monday])) for n in given)
     inputs = SessionInputs(day, bar, bar, np.array([mark]), np.ones(1, np.int64), 0,
                            actions=at(day, rows), before=at(day - 1, rows),
                            instruments=("X",), prev_mark=np.array([prev_mark]),
@@ -90,6 +89,8 @@ def test_terms_published_late() -> None:
     assert (int(tuesday.qty[0]), int(tuesday.sellable_qty[0])) == (250, 250)
     with pytest.raises(NotImplementedError, match="without the effective session's holding"):
         step(bought, 2, rows, 10_000.0, 10_000.0)
+    with pytest.raises(NotImplementedError, match="without the effective session's holding"):
+        step(bought, 2, rows, 10_000.0, 10_000.0, monday=150, given=(2,))  # not back to Monday
     # Monday's close is already in the new shares' terms: a fraction is not priced with it.
     rows = [event("C", "reverse_split", 1, 1, 3, ts_announced=None, ts_terms_available=noon)]
     with pytest.raises(NotImplementedError, match="without a previous raw close"):
@@ -97,8 +98,7 @@ def test_terms_published_late() -> None:
 
 
 def test_what_the_loop_does_not_apply_stops() -> None:
-    # A version that changes after it took effect (5.3.3a (7)), and a held name's cash
-    # dividend (T3.10a); a dividend on a name not held reads nothing.
+    # A version changed after it took effect (5.3.3a (7)); a held name's cash dividend.
     first = event("S", "split", 1, 2, 1)
     later = dt.datetime(2020, 1, 6, 3, tzinfo=dt.UTC)  # Monday, after the open
     amended = event("S2", "split", 1, 3, 1, revision_of="S", ts_announced=later,
@@ -106,8 +106,7 @@ def test_what_the_loop_does_not_apply_stops() -> None:
     monday = step(held(100), 1, [first], 10_000.0, 5_000.0)
     with pytest.raises(NotImplementedError, match=r"5\.3\.3a \(7\)"):
         step(monday, 2, [first, amended], 5_000.0, 5_000.0)
-    # The amendment's terms a session later (pending on Tuesday), or a cancellation: it stops
-    # at the first session the applied version is gone, and is never applied a second time.
+    # Its terms pending on Tuesday, or a cancellation: it stops, and is never applied twice.
     tuesday = dt.datetime(2020, 1, 7, 3, tzinfo=dt.UTC)
     pending = amended | {"ts_terms_available": tuesday}
     cancelled = amended | {"status": "cancelled"}
