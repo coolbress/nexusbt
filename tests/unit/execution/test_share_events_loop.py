@@ -115,6 +115,41 @@ def test_pending_order_rebased_at_the_session_start() -> None:
     assert int(result.state.order_requested_qty[0]) == 3
 
 
+def test_new_shares_and_cash_by_the_pay_date() -> None:
+    # A bonus issue 3/2 on Monday paid Wednesday (session 3): 150 held, 100 sellable until
+    # Wednesday's start (#914 Decisions, 1). A sell of 150 before then stops: `not_sellable`.
+    calendar = tuple(OPEN[n].date() for n in sorted(OPEN))
+    wed = calendar[3]
+
+    def run(state: AccountState, day: int, rows: list[dict[str, Any]]) -> AccountState:
+        bar = np.array([1000.0])
+        inputs = SessionInputs(day, bar, bar, bar, np.ones(1, np.int64), 0, actions=at(day, rows),
+                               before=at(day - 1, rows), instruments=("X",), prev_mark=bar,
+                               calendar=calendar)  # fmt: skip
+        return step_session(state, None, inputs, SimConfig()).state
+
+    bonus = [event("B", "bonus_issue", 1, 3, 2, pay_date=wed)]
+    states = [run(held(100), 1, bonus)]
+    states += [run(states[-1], day, bonus) for day in (2, 3)]
+    assert [(int(s.qty[0]), int(s.sellable_qty[0])) for s in states] == [(150, 100)] * 2 + [
+        (150, 150)
+    ]
+    sell = o.add(states[0], instrument_idx=0, side=Side.SELL, requested_qty=150,
+                 decision_price=1000.0, eligible_from_session=2)  # fmt: skip
+    with pytest.raises(NotImplementedError, match="beyond the sellable quantity"):
+        run(sell, 2, bonus)
+    # A paid capital reduction amended after it took effect (5.3.3a (7)), a pay date that is
+    # no session, and an estimated one stop; nothing is booked for them.
+    cut = event("C", "capital_reduction", 1, 4, 5, cash_per_share=1000.0, pay_date=wed)
+    more = cut | {"event_id": "C2", "revision_of": "C", "cash_per_share": 1500.0,
+                  "ts_announced": OPEN[2], "ts_terms_available": OPEN[2]}  # fmt: skip
+    with pytest.raises(NotImplementedError, match=r"5\.3\.3a \(7\)"):
+        run(run(held(100), 1, [cut, more]), 2, [cut, more])
+    for odd in ({"pay_date": dt.date(2020, 1, 11)}, {"pay_date_status": "estimated"}):
+        with pytest.raises(NotImplementedError, match="pay date"):
+            run(held(100), 1, [cut | odd])
+
+
 def test_what_the_loop_does_not_apply_stops() -> None:
     # A version changed after it took effect (5.3.3a (7)); a held name's cash dividend.
     first = event("S", "split", 1, 2, 1)

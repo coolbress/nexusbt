@@ -170,6 +170,8 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                 events.append(OrderEvent(seq, "blocked", why, 0, waits))
                 continue
             fills = int(qty[row])
+            if side[row] == Side.SELL and fills > state.sellable_qty[i]:  # locked new shares
+                raise NotImplementedError("a sell beyond the sellable quantity: not_sellable")
             if buys[row]:  # 5.6.7: within the cash the sells before it have left
                 if bought is None:
                     if state.cash_minor < 0:
