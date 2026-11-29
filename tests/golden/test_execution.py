@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -11,7 +13,7 @@ import yaml
 
 from nexusbt.accounting import AccountState
 from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
-from nexusbt.execution import SimConfig, step_session
+from nexusbt.execution import SimConfig, _step, step_session
 from nexusbt.execution._orders import Status
 
 pytestmark = pytest.mark.golden
@@ -137,3 +139,112 @@ def test_G129_open_not_positive_blocks_the_fill() -> None:  # noqa: N802 - plan 
     assert f"{event.kind}({event.reason})" == facts["day_3_open_order"] == "blocked(no_open)"
     assert facts["run_stopped"] is False
     assert (result.state.cash_minor, result.state.qty.tolist()) == (100_000, [0])
+
+
+def test_G12() -> None:  # noqa: N802 - plan T3.5d's name
+    """G-12: two buys sized at the closes open higher, and the cash does not cover them: each
+    is scaled by the same k and floored, the part not bought is cancelled, not carried over,
+    and the cash left is not spent on another share (5.6.7). Zero costs, as the case says."""
+    case = yaml.safe_load((CASES / "G-12.yaml").read_text(encoding="utf-8"))
+    settings, bars = case["settings"], case["bars"]["bars_1d"]
+    placed = settings["execution"]
+    assert settings["costs"] == {"profile": "none"}
+    config = SimConfig(at=ExecutionAtPolicy(placed["at"]), tif=placed["tif"],
+                       order_type=OrderTypePolicy(placed["order"]))  # fmt: skip
+    ids = sorted({b["instrument_id"] for b in bars})
+    weights = {(t["decision"], t["instrument_id"]): t["weight"] for t in case["input"]["targets"]}
+    state, lot = AccountState.start(len(ids), settings["capital_minor"]), np.ones(2, np.int64)
+    seen = {}
+    for n, day in enumerate(sorted({b["session_date"] for b in bars}), start=1):
+        row = {b["instrument_id"]: b for b in bars if b["session_date"] == day}
+        opens = np.array([float(row[i]["open"]) for i in ids])
+        closes = np.array([float(row[i]["close"]) for i in ids])
+        target = np.array([weights.get((day, i), 0.0) for i in ids])
+        inputs = SessionInputs(n, opens, closes, closes, lot, 0, target if target.any() else None)
+        result = step_session(state, None, inputs, config)
+        for phase in Phase:
+            events = [e for p, e in result.events if p is phase]
+            seen[day, phase.name.lower()] = (result.after[phase], events, result.value_minor)
+        state = result.state
+    for row in case["expected"]:
+        after, events, value = seen[row["session"], row["phase"]]
+        if row["instrument_id"] is None:  # the sleeve: its cash once the phase is done
+            assert after.cash_minor == row["cash_minor"]
+            assert row["value_minor"] in (None, value)
+            continue
+        k = ids.index(row["instrument_id"])  # one order an instrument, in the instruments' order
+        assert int(after.qty[k]) == row["qty"]
+        assert row["order_qty"] in (None, int(after.order_requested_qty[k]))
+        if row["phase"] == "open":
+            fill, cut = [e for e in events if e.order_seq == k]
+            assert (fill.kind, fill.qty, fill.price, -fill.cash_minor) == (
+                "fill", row["fill_qty"], row["fill_price"], row["notional_minor"])  # fmt: skip
+            assert (cut.kind, cut.reason, cut.qty) == (
+                "qty_cancelled", "insufficient_cash", row["cancelled_qty"])  # fmt: skip
+            assert (int(after.order_cancelled_qty[k]), int(after.order_remaining_qty[k]),
+                    Status(after.order_status[k]).name) == (
+                row["cancelled_qty"], row["remaining_qty"], row["status"])  # fmt: skip
+    assert len(case["expected"]) == 9
+    assert seen["2020-01-06", "open"][1] == []  # nothing pending: no order event there
+    # By hand: 578 and 192 bought for 9,985,800, 22 and 8 cancelled, 14,200 won left.
+    assert (state.qty.tolist(), state.order_cancelled_qty.tolist(), state.cash_minor) == (
+        [578, 192], [22, 8], 14_200)  # fmt: skip
+
+
+def g120(part: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """One part of G-120: its input, and its expected values by metric."""
+    case = yaml.safe_load((CASES / "G-120.yaml").read_text(encoding="utf-8"))
+    return case["input"][part], {r["metric"]: r["value"] for r in case["expected"]
+                                 if r["part"] == part}  # fmt: skip
+
+
+def test_G120_sell_funds_buy() -> None:  # noqa: N802 - plan T3.5d's name
+    """G-120 (a): with no cash, a sell of 100 and a buy of 90 decided at the same close both
+    fill at the next open of 50.00: the sell first, and its proceeds pay for the buy. The case
+    names no instruments: here the buy's sorts before the sell's, so an engine that took the
+    orders by instrument would buy nothing. The close of 50.00 they are decided at is this
+    test's: 0.9 of the 5,000.00 the holding is worth is 90 shares."""
+    given, facts = g120("a")
+    sell, buy = given["orders"]
+    assert (given["cash_minor"], sell) == (0, {"side": "sell", "qty": 100, "open": 50.0})
+    assert buy == {"side": "buy", "qty": 90, "open": 50.0}
+    held = np.array([0, sell["qty"]])
+    start = replace(AccountState.start(2, given["cash_minor"]), qty=held, sellable_qty=held)
+    price, lot, config = np.array([buy["open"], sell["open"]]), np.ones(2, np.int64), SimConfig()
+    decide = SessionInputs(1, price, price, price, lot, 2, np.array([0.9, 0.0]))
+    decided = step_session(start, None, decide, config).state
+    result = step_session(decided, None, SessionInputs(2, price, price, price, lot, 2), config)
+    state = result.state
+    fills = [(e.kind, int(state.order_instrument_idx[e.order_seq]), e.qty, e.cash_minor)
+             for p, e in result.events if p is Phase.OPEN]  # fmt: skip
+    spent = facts["cash_after_minor"] - facts["cash_after_sell_minor"]
+    assert fills == [("fill", 1, sell["qty"], facts["cash_after_sell_minor"]),
+                     ("fill", 0, facts["buy_fill_qty"], spent)]  # fmt: skip
+    assert state.order_cancelled_qty.tolist() == [0, facts["buy_cancelled_qty"]]
+    assert (state.cash_minor, state.qty.tolist()) == (facts["cash_after_minor"], [90, 0])
+    assert (facts["cash_after_sell_minor"], facts["cash_after_minor"]) == (500_000, 50_000)
+
+
+def test_G120_gap_up_shortfall() -> None:  # noqa: N802 - plan T3.5d's name
+    """G-120 (b): ten equal targets sized at a close of 1,000 won, every open 5% higher: every
+    buy is scaled by the same k, the spend stays within the cash, and the rest is cancelled,
+    not carried over."""
+    given, facts = g120("b")
+    n = given["targets"]
+    close, opens = np.full(n, float(given["decision_close"])), np.full(n, float(given["open"]))
+    lot, config = np.ones(n, np.int64), SimConfig()
+    decide = SessionInputs(1, close, close, close, lot, 0, np.full(n, 1 / n))
+    decided = step_session(AccountState.start(n, given["cash_minor"]), None, decide, config).state
+    assert decided.order_requested_qty.tolist() == [facts["order_qty_each"]] * n
+    assert int(_step.need(decided.order_remaining_qty, opens, 0).sum()) == facts["need_minor"]
+    result = step_session(decided, None, SessionInputs(2, opens, opens, opens, lot, 0), config)
+    state, events = result.state, [e for _, e in result.events]
+    assert state.order_filled_qty.tolist() == [facts["fill_qty_each"]] * n
+    assert state.order_cancelled_qty.tolist() == [facts["cancelled_qty_each"]] * n
+    assert {e.reason for e in events if e.kind == "qty_cancelled"} == {facts["cancel_reason"]}
+    assert -sum(e.cash_minor for e in events if e.kind == "fill") == facts["spend_minor"]
+    assert state.cash_minor == facts["cash_after_minor"]
+    assert state.order_remaining_qty.tolist() == [0] * n  # cancelled, not carried over
+    assert set(state.order_status.tolist()) == {Status.CANCELLED}
+    # By hand: 100 each, 95 bought and 5 cancelled each, 997,500 spent, 2,500 won left.
+    assert (state.qty.tolist(), state.cash_minor) == ([95] * 10, 2_500)

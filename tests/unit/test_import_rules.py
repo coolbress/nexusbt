@@ -390,7 +390,8 @@ def test_step_seam_signatures_arrow_only() -> None:
     fills in a phase, the order the fills are taken in, and each fill's cash entry."""
     from nexusbt.execution import _step
 
-    assert set(seam_callables(_step)) == {"fillable", "fill_order", "cash_amounts", "bar_block"}
+    assert set(seam_callables(_step)) == {"fillable", "fill_order", "cash_amounts", "bar_block",
+                                          "need", "allocate"}  # fmt: skip
     # Traded and priced; halted; missing; no_trade with a price; traded at -1.00; no state; no
     # bar; and a traded bar of a day halted in full (#912).
     states = np.array([0, 2, 3, 1, 0, 4, -1, 0, 9], np.int8)  # 9: a code no one writes
