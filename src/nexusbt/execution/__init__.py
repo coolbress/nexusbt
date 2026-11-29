@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import nexusbt.contracts as c
+
 if TYPE_CHECKING:
     from nexusbt.accounting import AccountState
     from nexusbt.contracts import EventSink, MarketView, SessionInputs, TargetFrame
@@ -12,7 +14,86 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class SimConfig:
-    """Every knob of appendix C, with its ticket."""
+    """Every knob of appendix C, in its order, with the default of its `realistic` column.
+    A knob whose default the appendix gives per market, from the pack, or in words is `None`
+    here until the ticket that reads it: nothing is resolved in this class."""
+
+    fill_model: str = "daily-ohlc-adverse-v1"
+    order_type: c.OrderTypePolicy = c.OrderTypePolicy.MARKET
+    at: c.ExecutionAtPolicy = c.ExecutionAtPolicy.OPEN
+    information_lag_sessions: int = 0
+    limit_offset_bps: float = 0.0
+    limit_fill: c.LimitFillPolicy = c.LimitFillPolicy.THROUGH
+    tif: str = "gtc"
+    max_age_sessions: int | None = 20
+    exit_max_age_sessions: None = None
+    trigger_persistence: str = "persistent"
+    max_participation: float = 0.05
+    capacity_basis: str = "lagged_adv"
+    adv_window: int = 20
+    adv_min_obs: int = 10
+    tradability_rules: str = "on"
+    kr_limit_tolerance: float = 0.005
+    unknown_tradability: c.UnknownTradabilityPolicy = c.UnknownTradabilityPolicy.ASSUME_TRADABLE
+    cash_negative_allowed: bool = False
+    sizing_rounding: str = "floor_lot"
+    cash_allocation: str = "proportional_actual_cost_then_fill_ratio_desc"
+    cost_reserve_bps: float = 0.0
+    intraday_proceeds: str = "next_phase"
+    money_rounding: object = None
+    settlement: str = "immediate"
+    cost_profile: c.CostProfilePolicy = c.CostProfilePolicy.PROVISIONAL
+    provisional_bps: object = None
+    slippage_bps: float = 0.0
+    impact_y: float = 0.5
+    impact_a2: float = 0.5
+    impact_a3: float = 1.0
+    spread_estimator: str = "abdi_ranaldo"
+    min_half_spread_bps: object = None
+    max_half_spread_bps: float = 200.0
+    cost_sensitivity: tuple[float, ...] = (0, 1, 2)
+    withholding: object = None
+    taxes: object = None
+    rights: c.RightsPolicy = c.RightsPolicy.LAPSE
+    unsupported: c.UnsupportedPolicy = c.UnsupportedPolicy.FAIL
+    bonus_shares_tradable: c.BonusSharesTradablePolicy = c.BonusSharesTradablePolicy.AT_PAY_DATE
+    decimal_ratio: c.DecimalRatioPolicy = c.DecimalRatioPolicy.EXCLUDE_INSTRUMENT
+    delisting_policy: c.DelistingPolicy = c.DelistingPolicy.OBSERVED_THEN_POLICY
+    unknown_inclusion: c.UnknownInclusionPolicy = c.UnknownInclusionPolicy.CONSERVATIVE
+    scenarios: object = None
+    market_rules: object = None
+    exits: object = None
+    fill_resolution: str = "1d"
+    max_bar_participation: float = 0.10
+    price_grid: str = "on"
+    money_rounding_rules: object = None
+    min_trade_value: float = 0.0
+    min_trade_weight: float = 0.0
+    rebalance_band: float | None = None
+    band_mode: c.BandModePolicy = c.BandModePolicy.EDGE
+    tiebreak: c.TiebreakPolicy = c.TiebreakPolicy.HASH
+    band_entries: c.BandEntriesPolicy = c.BandEntriesPolicy.SKIP
+    on_missing: str = "drop"
+    provisional_table: str | None = None
+    shorting: bool = False
+    max_gross: float = 1.0
+    max_net: tuple[float, float] = (-1.0, 1.0)
+    exposure_stage: object = None
+    borrow_bps: float = 0.0
+    collateral_ratio: float = 0.5
+    short_rebate_bps: float = 0.0
+    day_count: object = None
+    cash_rate_bps: float = 0.0
+    account_type: c.AccountTypePolicy = c.AccountTypePolicy.CASH
+    initial_margin: object = None
+    maintenance_margin: object = None
+    debit_rate_bps: float = 0.0
+    ruin_policy: str = "stop_new_orders"
+    short_bans: object = None
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.cost_reserve_bps <= 500:  # 3.11's range of the key
+            raise ValueError(f"cost_reserve_bps is {self.cost_reserve_bps}: use 0 to 500")
 
 
 @dataclass(frozen=True, slots=True)
