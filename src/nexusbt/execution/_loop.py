@@ -102,6 +102,8 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             if then is None or not reached or (since | (state.order_filled_qty[live] > 0)).any():
                 raise NotImplementedError("a late share event without the effective session's"
                                           " holding, or with an order decided since")  # fmt: skip
+            if due.books and int(then[i]):  # its new shares or cash on that holding
+                raise NotImplementedError(f"a {due.kind} applied after its effective session")
             state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,
                                            session=session.session, then=int(then[i]))  # fmt: skip
         else:

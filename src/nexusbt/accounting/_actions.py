@@ -40,6 +40,12 @@ class Due:
     kind: str = "split"
     cash_per_share: float | None = None
     pay_date: dt.date | None = None
+    pay_status: str | None = None
+
+    @property
+    def books(self) -> bool:
+        """It locks new shares or pays cash, which a pay date and the holding decide."""
+        return self.kind in _NEW_SHARES or self.cash_per_share is not None
 
 
 def _applies(r: Resolution | None, at: ActionsAt | None) -> bool:
@@ -52,7 +58,7 @@ def _applies(r: Resolution | None, at: ActionsAt | None) -> bool:
 def _booked(r: Resolution) -> tuple[object, ...]:
     """What the loop books from a version: the ratio, and for new shares or cash the cash, the
     pay date and its status, which a later version may not change unseen (5.3.3a (7))."""
-    e, paid = r.effects, r.kind in _NEW_SHARES or r.kind == "capital_reduction"
+    e, paid = r.effects, r.kind in _NEW_SHARES or r.effects.cash_per_share is not None
     return (r.kind, e.ratio_num, e.ratio_den) + ((e.cash_per_share, e.pay_date,
                                                     e.pay_date_status) if paid else ())  # fmt: skip
 
@@ -99,12 +105,8 @@ def due_events(
         if exact is None:  # an exact ratio is used as given, under every policy
             raise AssertionError(f"{chain_id}: an exact ratio that converts nothing")
         at = r.ts_effective or now.ts_open  # never None here: `_applies` read it
-        late = at <= before.ts_open
-        if late and (cash is not None or kind in _NEW_SHARES):
-            raise NotImplementedError(f"a {kind} applied after its effective session")
-        if effects.pay_date is not None and effects.pay_date_status not in (None, "observed"):
-            raise NotImplementedError(f"a {kind}'s pay date {effects.pay_date_status}: 5.6.11's")
-        found.append(Due(chain_id, i, exact, late, at, kind, cash, effects.pay_date))
+        found.append(Due(chain_id, i, exact, at <= before.ts_open, at, kind, cash,
+                         effects.pay_date, effects.pay_date_status))  # fmt: skip
     if len({d.instrument_idx for d in found}) < len(found):
         raise NotImplementedError("two share events of one instrument at one session: T3.9, next")
     return found, others
@@ -211,6 +213,9 @@ def book_due(state: AccountState, due: Due, prev_close: float, minor_unit: int, 
     paid at the pay date's session (4.6, G-34)."""
     i, held = due.instrument_idx, int(state.qty[due.instrument_idx])
     lock = due.kind in _NEW_SHARES and lock_new and due.pay_date is not None and held > 0
+    reads = lock or (due.cash_per_share is not None and held != 0)  # the pay date is read
+    if reads and due.pay_status not in (None, "observed"):
+        raise NotImplementedError(f"a {due.kind}'s pay date {due.pay_status}: 5.6.11's")
     until = pay_session(calendar, due.pay_date, session) if lock else -1
     state, _ = convert_holding(state, i, due.ratio, prev_close, minor_unit, session=session,
                                locked_until_session=until)  # fmt: skip

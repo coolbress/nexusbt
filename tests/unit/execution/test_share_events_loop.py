@@ -148,6 +148,10 @@ def test_new_shares_and_cash_by_the_pay_date() -> None:
     for odd in ({"pay_date": dt.date(2020, 1, 11)}, {"pay_date_status": "estimated"}):
         with pytest.raises(NotImplementedError, match="pay date"):
             run(held(100), 1, [cut | odd])
+        # Where the pay date is not read, it does not stop: a split, a name not held.
+        split = event("S", "split", 1, 2, 1, pay_date=wed) | odd
+        assert int(run(held(100), 1, [split]).qty[0]) == 200
+        assert int(run(held(0), 1, [event("D", "stock_dividend", 1, 11, 10) | odd]).qty[0]) == 0
 
 
 def test_what_the_loop_does_not_apply_stops() -> None:
