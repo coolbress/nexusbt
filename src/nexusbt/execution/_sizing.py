@@ -21,11 +21,12 @@ def target_shares(weight: F64, value_minor: int, price: F64, lot: I64, minor_uni
     """`T_i = sign(w_i) x floor_lot(|w'_i| x V / P_i)`, signed, with the executable weight
     `w'_i = w_i x (1 - cost_reserve_bps / 1e4)`. `value_minor` is V in minor units and `price`
     the raw price in the currency's own unit. An instrument with weight 0 has target 0 whatever
-    its price cell holds. A V of 0 or below, or a target without a positive price, is an engine
-    bug: the ruin check and the stale valuation price come before this."""
+    its price cell holds. A V of 0 or below, a weight that is not a number, or a target without a
+    positive price, is an engine bug: the ruin check and the stale valuation price come first."""
     wanted = weight != 0
-    if wanted.any() and (value_minor <= 0 or not (price[wanted] > 0).all()):
-        raise AssertionError(f"sizing needs V > 0 and a positive price: V {value_minor}")
+    known = bool(np.isfinite(weight).all() and (price[wanted] > 0).all())
+    if wanted.any() and (value_minor <= 0 or not known):
+        raise AssertionError(f"sizing needs V > 0, a weight and a positive price: V {value_minor}")
     money = np.abs(weight[wanted]) * (1 - cost_reserve_bps / 1e4) * value_minor / 10.0**minor_unit
     target = np.zeros(len(weight), np.int64)
     target[wanted] = np.sign(weight[wanted]).astype(np.int64) * floor_lot(

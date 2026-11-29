@@ -46,9 +46,11 @@ def test_target_shares_from_a_weight() -> None:
     assert shares([0.57], 100_000, [1_000.0], 0, lot=10) == [50]
     assert floor_shares(np.array([56.99999999999999, 56.9999, 0.0])).tolist() == [57, 56, 0]
     assert floor_lot(np.array([57.0, 9.0]), np.array([10, 10])).tolist() == [50, 0]
-    for value_minor, price in ((0, 50.0), (1_000_000, 0.0), (1_000_000, np.nan)):
-        with pytest.raises(AssertionError, match="sizing needs V > 0 and a positive price"):
-            shares([1.0], value_minor, [price], 2)
+    bad = ((1.0, 0, 50.0), (1.0, -1, 50.0), (1.0, 1_000_000, 0.0), (1.0, 1_000_000, np.nan),
+           (np.nan, 1_000_000, 50.0))  # fmt: skip
+    for weight, value_minor, price in bad:
+        with pytest.raises(AssertionError, match="sizing needs V > 0, a weight and a positive"):
+            shares([weight], value_minor, [price], 2)
 
 
 def test_whole_shares_and_leftover_cash() -> None:
