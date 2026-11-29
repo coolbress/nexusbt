@@ -42,26 +42,30 @@ def _applies(r: Resolution | None, at: ActionsAt | None) -> bool:
 
 def due_events(
     now: ActionsAt,
-    before: ActionsAt | None,
+    before: ActionsAt,
     instruments: tuple[str, ...],
     held: _state.I64,
     policy: DecimalRatioPolicy,
 ) -> tuple[list[Due], list[str]]:
     """The share events whose quantity effect takes effect at `now`'s session: they apply at its
-    start and did not at `before`'s, the previous session's; and the chains of another kind
+    start and did not at `before`'s, the previous session's (at a run's first session, the
+    session before it, so that the history before the run is not applied again); a chain that
+    applied at `before` and differs now stops. Also the chains of another kind
     that take effect on a holding, which other tickets book (cash dividends: T3.10a). An event
     of 5.6.10 not built yet, two on one instrument, a version changed after it took effect and
     an event without an exact ratio stop with `NotImplementedError`."""
     found: list[Due] = []
     others: list[str] = []
     for chain_id, r in now.actions.chains.items():
-        was = None if before is None else before.actions.chains.get(chain_id)
-        if not _applies(r, now):
-            continue
-        if _applies(was, before):
+        was = before.actions.chains.get(chain_id)
+        if _applies(was, before):  # amended, cancelled or pending again: a correction entry
             if was != r:
                 raise NotImplementedError("a version that changes after it took effect: 5.3.3a (7)")
             continue
+        if not _applies(r, now):
+            continue
+        if r.instrument_id not in instruments:
+            raise AssertionError(f"{chain_id}: {r.instrument_id} is not in the market block")
         i = instruments.index(r.instrument_id)
         effects, kind = r.effects, r.kind or ""
         if kind not in _ratios.SPLIT_TYPE:
@@ -75,9 +79,7 @@ def due_events(
                                     None, policy).ratio  # fmt: skip
         if exact is None:  # an exact ratio is used as given, under every policy
             raise AssertionError(f"{chain_id}: an exact ratio that converts nothing")
-        late = (
-            before is not None and r.ts_effective is not None and r.ts_effective <= before.ts_open
-        )
+        late = r.ts_effective is not None and r.ts_effective <= before.ts_open
         found.append(Due(chain_id, i, exact, late))
     if len({d.instrument_idx for d in found}) < len(found):
         raise NotImplementedError("two share events of one instrument at one session: T3.9, next")

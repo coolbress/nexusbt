@@ -443,8 +443,9 @@ class SessionInputs:
     `halted_full_day` is `tradability_daily`'s flag, `None` where the package has no such
     table (5.6.5: it then blocks by `obs_status` alone). `snapshot_id` and `producer` name
     the package for an error's layer line (6.6); "-" where the caller has none to give.
-    `actions` and `before` are the resolver at this session's start and at the previous one's
-    (`None`: no corporate action is read); `instruments` are the block's `instrument_id`s by
+    `actions` and `before` are the resolver at this session's start and at the previous one's,
+    the session before the run at its first (`actions` `None`: no corporate action is read,
+    and `before` is then not read either); `instruments` are the block's `instrument_id`s by
     position, and `prev_mark` the previous session's `mark`, the price of a fraction of a
     share (5.6.10)."""
 

@@ -69,6 +69,8 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     events: list[OrderEvent] = []
     found: list[_actions.Due] = []
     if session.actions is not None:
+        if session.before is None:
+            raise AssertionError("the resolver at a session's start without the one before it")
         read = (session.actions, session.before, session.instruments, state.qty)
         found, others = _actions.due_events(*read, config.decimal_ratio)
         if others:

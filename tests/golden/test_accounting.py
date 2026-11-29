@@ -284,7 +284,8 @@ def test_G45_split_ratio_revised() -> None:  # noqa: N802 - plan T3.9's name
     state = dataclasses.replace(AccountState.start(1, given["cash_minor"]), qty=shares,
                                 sellable_qty=shares)  # fmt: skip
     weights = {t["decision"]: t["weight"] for t in case["input"]["targets"]}
-    seen, before, last = {}, None, None
+    seen, last = {}, None
+    before = actions_at(rows, dt.datetime(2020, 1, 2, tzinfo=dt.UTC))  # the session before the run
     for n, bar in enumerate(case["bars"], start=1):
         day, price = bar["session_date"], np.array([float(bar["open"])])
         now = actions_at(rows, dt.datetime.fromisoformat(f"{day}T00:00:00+00:00"))

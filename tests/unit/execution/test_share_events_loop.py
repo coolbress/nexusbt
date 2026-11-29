@@ -21,7 +21,8 @@ from nexusbt_tds.actions import resolve
 
 pytestmark = pytest.mark.unit
 NAN = float("nan")
-OPEN = {n: dt.datetime(2020, 1, 5 + n, tzinfo=dt.UTC) for n in (1, 2, 3)}  # 09:00 in Seoul
+OPEN = {n: dt.datetime(2020, 1, 5 + n, tzinfo=dt.UTC) for n in (1, 2, 3, 4)}  # 09:00 Seoul
+OPEN[0] = dt.datetime(2020, 1, 3, tzinfo=dt.UTC)  # the Friday before the run
 
 
 def event(eid: str, kind: str, day: int, num: int, den: int, **more: Any) -> dict[str, Any]:
@@ -44,7 +45,7 @@ def step(state: AccountState, day: int, rows: list[dict[str, Any]], prev_mark: f
     """Session `day`, halted (no open, no close) and valued at `mark`."""
     bar = np.array([NAN])
     inputs = SessionInputs(day, bar, bar, np.array([mark]), np.ones(1, np.int64), 0,
-                           actions=at(day, rows), before=at(day - 1, rows) if day > 1 else None,
+                           actions=at(day, rows), before=at(day - 1, rows),
                            instruments=("X",), prev_mark=np.array([prev_mark]))  # fmt: skip
     return step_session(state, None, inputs, SimConfig()).state
 
@@ -113,6 +114,18 @@ def test_what_the_loop_does_not_apply_stops() -> None:
     monday = step(held(100), 1, [first], 10_000.0, 5_000.0)
     with pytest.raises(NotImplementedError, match=r"5\.3\.3a \(7\)"):
         step(monday, 2, [first, amended], 5_000.0, 5_000.0)
+    # The amendment's terms a session later (pending on Tuesday), or a cancellation: it stops
+    # at the first session the applied version is gone, and is never applied a second time.
+    tuesday = dt.datetime(2020, 1, 7, 3, tzinfo=dt.UTC)
+    pending = amended | {"ts_terms_available": tuesday}
+    cancelled = amended | {"status": "cancelled"}
+    for second in (pending, cancelled):
+        with pytest.raises(NotImplementedError, match=r"5\.3\.3a \(7\)"):
+            step(monday, 2, [first, second], 5_000.0, 5_000.0)
+    # The history before the run is not applied at its first session.
+    assert int(step(held(100), 3, [first], 5_000.0, 5_000.0).qty[0]) == 100
+    with pytest.raises(AssertionError, match="not in the market block"):
+        step(held(100), 1, [first | {"instrument_id": "Y"}], 10_000.0, 5_000.0)
     dividend = event("D", "cash_dividend", 2, 1, 1, ratio_num=None, ratio_den=None,
                      cash_per_share=100.0)  # fmt: skip
     with pytest.raises(NotImplementedError, match=r"cash dividends are T3\.10a"):
