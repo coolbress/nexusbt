@@ -5,14 +5,19 @@ written out by hand; the G-01 ones are that case's own (`tests/golden/cases/G-01
 from __future__ import annotations
 
 import datetime as dt
+import json
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
 import pytest
+import yaml
 
 from nexusbt.accounting import AccountState, FxView, Marks, Valuation, value
+from nexusbt.accounting._checkpoint import dump, load
 from nexusbt.accounting._state import book, round_minor
+from nexusbt.contracts import Phase
 
 pytestmark = pytest.mark.unit
 D2 = dt.datetime(2020, 1, 2, 6, 30, tzinfo=dt.UTC)  # the XKRX close of 2020-01-02
@@ -31,6 +36,54 @@ def valued(state: AccountState, closes: list[tuple[int, float, dt.datetime]],
     marks = Marks(np.array(idx, np.int32), np.array(price), np.array([us(t) for t in at]),
                   minor_unit)  # fmt: skip
     return value(state, marks, FxView(), asof=asof)
+
+
+def test_columnar_state_checkpoint_arrow() -> None:
+    # G-01 after the 2020-01-03 open: 990 shares bought at 10,000, 95,050 won of cash left.
+    golden = Path(__file__).parents[2] / "golden" / "cases" / "G-01.yaml"
+    case = yaml.safe_load(golden.read_text(encoding="utf-8"))
+    opened, mark_0103, mark_0106 = case["expected"][1:]
+    state = replace(
+        AccountState.start(1, opened["cash_minor"]),
+        qty=np.array([opened["qty"]]),
+        sellable_qty=np.array([opened["qty"]]),
+        avg_cost=np.array([float(opened["fill_price"])]),
+        opened_session=np.array([1], np.int32),
+        entitlement_event_chain_id=pa.array(["KR:T00001/2020-03-30/cash_dividend"]),
+        entitlement_instrument_idx=np.array([0], np.int32),
+        entitlement_qty=np.array([990]),
+        entitlement_ts_terms_expected=np.array([us(D3)]),
+        entitlement_amount_minor=np.array([0]),
+        seq=2,
+        state_version=7,
+    )
+    ipc, meta = dump(state, session=dt.date(2020, 1, 3), phase=Phase.OPEN, snapshot_ids=["s-1"])
+    assert json.loads(meta) == {
+        "schema": "nexusbt-checkpoint/1",
+        "session": "2020-01-03",
+        "phase": "open",
+        "snapshot_ids": ["s-1"],
+        "state_version": 7,
+    }
+    # Plain Arrow IPC of one row: any Arrow reader opens it.
+    table = pa.ipc.open_file(ipc).read_all()
+    assert table.num_rows == 1
+    assert table.schema.field("qty").type == pa.list_(pa.int64())
+    assert table.schema.field("receivable_kind").type == pa.list_(pa.int8())
+    assert table.schema.field("cash_minor").type == pa.int64()
+    restored = load(ipc)
+    for name in AccountState.__slots__:
+        was, now = getattr(state, name), getattr(restored, name)
+        if isinstance(was, np.ndarray):
+            assert now.dtype == was.dtype, name
+            assert np.array_equal(now, was, equal_nan=was.dtype.kind == "f"), name
+        else:
+            assert now == was, name
+    # The same valuation from the restored state: the case's two closes.
+    closes = [(0, 10_100.0, D3), (0, 10_200.0, D3 + dt.timedelta(days=3))]
+    for row, asof in ((mark_0103, D3), (mark_0106, D3 + dt.timedelta(days=3))):
+        assert valued(restored, closes, asof).nav_economic == row["value_minor"]
+        assert valued(state, closes, asof).nav_economic == row["value_minor"]
 
 
 def test_money_is_integer_minor_units() -> None:
@@ -112,5 +165,8 @@ def test_decision_value_uses_only_known_values() -> None:
     # A later session without a close leaves the last valid one, 110.
     halted = valued(state, [*closes, (0, float("nan"), D3 + TICK)], D3 + TICK)
     assert halted.decision_value == 2_150
+    # Nor is a close of infinity a price, and the rows need not come oldest first.
+    assert valued(state, [(0, float("inf"), D3 + TICK), *closes], D3 + TICK).decision_value == 2_150
+    assert valued(state, closes[::-1], D3).decision_value == 2_150
     with pytest.raises(RuntimeError, match="no close available at 2020-01-02T06:29:59"):
         valued(state, closes, D2 - TICK)
