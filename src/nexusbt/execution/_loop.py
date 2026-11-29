@@ -78,12 +78,19 @@ def _held_at(session: SessionInputs, ts_effective: dt.datetime) -> tuple[int, _s
     return first, then if reached else None
 
 
-def _book_dividends(state: AccountState, session: SessionInputs,
-                    paying: list[tuple[str, Resolution]], held: _state.I64,
-                    found: list[_actions.Due]) -> AccountState:  # fmt: skip
-    """The cash dividends that take effect (5.6.11), on `held`, the holdings before (a): a
-    share event of the same session leaves them as they were. One read after its effective
-    session stops where the name was held at that session's start, or that is not known."""
+def _ex_since(session: SessionInputs, i: int, ts_effective: dt.datetime) -> bool:
+    """A cash dividend of instrument `i` has gone ex after `ts_effective`, by this session."""
+    now = session.actions
+    return now is not None and any(r.kind == "cash_dividend" and r.effective
+        and r.ts_effective is not None and ts_effective < r.ts_effective <= now.ts_open
+        and r.instrument_id == session.instruments[i]
+        for r in now.actions.chains.values())  # fmt: skip
+
+
+def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I64,
+                    paying: list[tuple[str, Resolution]]) -> AccountState:  # fmt: skip
+    """The cash dividends that take effect (5.6.11), on `held`, the holdings before (a). One
+    read after its effective session stops if the name was held at its start, or may have."""
     for chain_id, r in paying:
         if r.instrument_id not in session.instruments:
             raise AssertionError(f"{chain_id}: {r.instrument_id} is not in the market block")
@@ -96,8 +103,6 @@ def _book_dividends(state: AccountState, session: SessionInputs,
                 raise NotImplementedError("a cash dividend read after its effective session:"
                                           " T3.10a")  # fmt: skip
         elif held[i]:
-            if any(due.late and due.instrument_idx == i for due in found):
-                raise NotImplementedError("a cash dividend with a share event applied late")
             state = _dividends.book(state, r, i, int(held[i]), session.minor_unit,
                                     session=session.session, calendar=session.calendar,
                                     currency=session.currency)  # fmt: skip
@@ -142,6 +147,9 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
                                           " holding, or with an order decided since")  # fmt: skip
             if due.books and int(then[i]):  # its new shares or cash on that holding
                 raise NotImplementedError(f"a {due.kind} applied after its effective session")
+            if int(then[i]) and _ex_since(session, i, due.ts_effective):  # whose shares?
+                raise NotImplementedError("a late share event with a cash dividend's ex-date"
+                                          " since: the shares its amount is per")  # fmt: skip
             state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,
                                            session=session.session, then=int(then[i]))  # fmt: skip
         else:
@@ -153,7 +161,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         for row in np.flatnonzero(live).tolist():
             state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
             events += made
-    state = _book_dividends(state, session, paying, held, found)
+    state = _book_dividends(state, session, held, paying)
     state = _actions.pay(state, session.session)  # (c)
     for row in _rows(state, Status.NEW):
         if state.order_eligible_from_session[row] <= session.session:

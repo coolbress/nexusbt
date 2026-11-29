@@ -1,7 +1,5 @@
-"""A cash dividend at a session's start (spec 5.6.11): the entitlement of the holding at the
-previous close, a receivable at once where its amount is known by the ex-date, paid by
-`_actions.pay` at the pay date's session. An amount published later is not booked yet.
-"""
+"""A cash dividend at a session's start (spec 5.6.11): where its amount is known by the
+ex-date, a receivable for the holding at the previous close, which `_actions.pay` pays."""
 
 from __future__ import annotations
 

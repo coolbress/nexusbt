@@ -416,13 +416,6 @@ def owed(state: AccountState) -> int:
     return int(state.receivable_amount_minor.sum())
 
 
-def session_rows(seen: dict[str, tuple[AccountState, int]]) -> list[dict[str, Any]]:
-    """The loop's sessions as the rows of G-19 and G-46."""
-    return [{"session": day, "qty": int(s.qty[0]), "receivable_minor": owed(s),
-             "cash_minor": s.cash_minor, "nav_minor": worth}
-            for day, (s, worth) in seen.items()]  # fmt: skip
-
-
 def test_G19() -> None:  # noqa: N802 - plan T3.10a's name
     """G-19, every row, through the session loop: the receivable of 50,000 won from the
     ex-date's start is not cash before the pay date's, and the NAV does not move."""
@@ -432,8 +425,10 @@ def test_G19() -> None:  # noqa: N802 - plan T3.10a's name
     closes = {c["session"]: c["close"] for c in given["closes"]}
     week = tuple(f"2020-01-{d}" for d in ("03", "06", "07", "08", "09"))
     seen = run_sessions(shares(given["holding"]["qty"]), rows, closes, calendar=week)
-    assert session_rows(seen) == case["expected"]
-    assert len(seen) == 4
+    got = [{"session": day, "qty": int(s.qty[0]), "receivable_minor": owed(s),
+            "cash_minor": s.cash_minor, "nav_minor": worth}
+           for day, (s, worth) in seen.items()]  # fmt: skip
+    assert (got, len(got)) == (case["expected"], 4)
 
 
 def g120(part: str) -> tuple[dict[str, Any], dict[str, Any]]:

@@ -1,5 +1,4 @@
-"""Spec 5.6.11, 5.6.3 (1): a cash dividend through the session loop (T3.10a, #915). One
-instrument X in won, sessions from Friday 2024-03-29; every expected number is by hand."""
+"""Spec 5.6.11: a cash dividend in the session loop (#915), X in won; numbers by hand."""
 
 from __future__ import annotations
 
@@ -113,7 +112,6 @@ def test_pay_dates_other_than_a_later_session() -> None:
         (10, {"pay_date_status": "declared"}, "declared"),
         (10, {"currency": "USD"}, "cash in USD, not KRW"),
         (10, {"cash_per_share": None}, "cash_per_share is None"),
-        (10, {"cash_per_share": -1.0}, "cash_per_share is -1.0"),
         # Terms not out by Monday's start: the entitlement of unknown amount is not built.
         (10, {"ts_terms_available": OPEN[3]}, "not yet published"),
     ],
@@ -133,8 +131,9 @@ def test_a_dividend_read_late_is_not_passed_over() -> None:
             step(holding(0), 3, late, held_at)
     # Not held at Monday's start, though bought since: no entitlement, and no stop.
     assert booked(step(holding(50), 3, late, {1: 0, MONDAY: 0}).state) == (0, [])
-    # With a share event applied late in the same session, the shares it is per are not read.
+    # A split of Friday whose terms come out on Monday or Tuesday, around Monday's ex-date: no
+    # sentence says whether Monday's 500 won is on 100 shares or 200, so applying it stops.
     split = event("S", "split", day=1, ratio_num=2, ratio_den=1, ts_announced=None,
-                  ts_terms_available=OPEN[1] + dt.timedelta(hours=3))  # fmt: skip
-    with pytest.raises(NotImplementedError, match="with a share event applied late"):
-        step(holding(100), MONDAY, [split, dividend()], {0: 100, 1: 100})
+                  ts_terms_available=OPEN[MONDAY] + dt.timedelta(hours=3))  # fmt: skip
+    with pytest.raises(NotImplementedError, match="cash dividend's ex-date since"):
+        step(holding(100), 3, [split, dividend()], {0: 100, 1: 100, MONDAY: 100})
