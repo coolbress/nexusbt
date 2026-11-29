@@ -1,9 +1,11 @@
 """The session loop's skeleton (spec 5.6.3): the seven phases of one session, in order.
 
-Market orders at no cost. What a phase does not do yet raises `NotImplementedError` where a
-run would otherwise go on wrongly, or is named in its function: the fill's `avg_cost` and
-tradability rules (T3.5c), the cash allocation (T3.5d), limit and stop orders (T3.6), costs
-(T3.8), corporate actions and receivables, the ruin check, the `blocked` events.
+Market orders at no cost: one fills at its phase's raw price, and not on a bar that is not
+`traded`, that is halted all day, or that has no such price (5.6.5, 5.6.4), where it records a
+`blocked` event and carries over. What a phase does not do yet raises `NotImplementedError`
+where a run would otherwise go on wrongly, or is named in its function: the fill's `avg_cost`,
+the other tradability rules (T3.5a), the cash allocation (T3.5d), limit and stop orders (T3.6),
+costs, corporate actions and receivables, the ruin check.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from nexusbt.accounting import AccountState, _state
-from nexusbt.contracts import OrderTypePolicy, Phase, SessionInputs
+from nexusbt.contracts import OrderTypePolicy, Phase, SessionInputs, SnapshotError
 from nexusbt.execution import _orders as o
 from nexusbt.execution import _step
 from nexusbt.execution._orders import At, OrderEvent, OrderType, Purpose, Status, Tif
@@ -68,25 +70,61 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     return state, events
 
 
+#: Why a bar without `obs_status` stops the run (E14), with the instrument's and the session's
+#: positions; the one place that holds the words.
+UNSTATED = "a bar an order is due on has no obs_status: instrument {i}, session {t}"
+UNSTATED_FIX = "write obs_status on every row of the bars: traded, no_trade, halted or missing"
+_REASON = {1: "halted", 2: "missing_bar", 3: "no_trade"}
+
+
+def _blocked(code: int, at: At, session: SessionInputs, instrument: int) -> str | None:
+    """The reason a due order does not fill on its instrument's bar, `None` where it fills."""
+    if code == 5:
+        raise SnapshotError(
+            what=UNSTATED.format(i=instrument, t=session.session),
+            where="dataset bars, column obs_status, the row of that instrument and session",
+            why="whether a session traded is read from obs_status (5.6.5), the profile a "
+                "backtest reads requires it on every row, and no fallback fills it (INV-12)",
+            fix=UNSTATED_FIX,
+            more="tds check PATH --level full; spec 3.2 and 5.6.5",
+            layer=f"data — snapshot {session.snapshot_id} / bars / column obs_status"
+                  f" / producer {session.producer}",
+        )  # fmt: skip
+    if code == 6 or (code == 4 and at is At.CLOSE):
+        raise NotImplementedError("an order due without a bar, or at a close that is no price")
+    return "no_open" if code == 4 else _REASON.get(code)
+
+
 def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
     """`open` or `close_fill`: the market orders of that phase, each at the phase's raw price."""
 
     def run(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
         price = session.open_price if at is At.OPEN else session.close_price
-        qty = _step.fillable(state.order_status, state.order_type, state.order_at,
-                             state.order_eligible_from_session, state.order_remaining_qty,
-                             state.order_instrument_idx, price, session.session, at)  # fmt: skip
-        cash = _step.cash_amounts(state.order_side, qty, price[state.order_instrument_idx],
-                                  session.minor_unit)  # fmt: skip
-        order = _step.fill_order(state.order_side, state.order_purpose, state.order_instrument_idx)
+        n, of = len(price), state.order_instrument_idx
+        status = np.zeros(n, np.int8) if session.obs_status is None else session.obs_status
+        halted = session.halted_full_day
+        block = _step.bar_block(status, np.zeros(n, np.bool_) if halted is None else halted, price)
+        cells = (state.order_status, state.order_type, state.order_at,
+                 state.order_eligible_from_session, state.order_remaining_qty, of)  # fmt: skip
+        due = _step.fillable(*cells, np.ones(n), session.session, at) > 0
+        qty = _step.fillable(*cells, np.where(block == 0, price, np.nan), session.session, at)
+        cash = _step.cash_amounts(state.order_side, qty, price[of], session.minor_unit)
+        order = _step.fill_order(state.order_side, state.order_purpose, of)
         events = []
-        for row in (int(r) for r in order if qty[r] > 0):
+        for row in (int(r) for r in order if due[r]):
+            seq, i = int(state.order_seq[row]), int(of[row])
+            why = _blocked(int(block[i]), at, session, i)
+            if why is not None:  # 0 filled, and the order carries over (5.6.5)
+                waits = Status(int(state.order_status[row]))
+                events.append(OrderEvent(seq, "blocked", why, 0, waits))
+                continue
             left, short = _state.book(state.cash_minor, int(cash[row]))
             if short:
                 raise NotImplementedError("a buy beyond the cash: the allocation of T3.5d")
             state, event = o.fill(state, row, int(qty[row]))
             state = dataclasses.replace(state, cash_minor=left)
-            events.append(event)
+            paid = dataclasses.replace(event, price=float(price[i]), cash_minor=int(cash[row]))
+            events.append(paid)
         return state, events
 
     return run
@@ -165,4 +203,8 @@ def step_session(state: AccountState, orders: None, session: SessionInputs,
         state, made = run(state, session, config)
         after.append(state)
         events += [(phase, event) for event in made]
-    return StepResult(state, tuple(after), tuple(events), value_minor(state, session))
+    # 5.6.2, one reason a session: where quantity left the order, that event is the reason and
+    # the `blocked` one is not recorded; an expiry keeps it, before `EXPIRED`.
+    left = {e.order_seq for _, e in events if e.kind in ("CANCELLED", "REJECTED", "qty_cancelled")}
+    told = tuple((p, e) for p, e in events if e.kind != "blocked" or e.order_seq not in left)
+    return StepResult(state, tuple(after), told, value_minor(state, session))

@@ -69,12 +69,13 @@ def test_phase_order_skeleton() -> None:
     assert two.value_minor == 1_040_000
     assert two.state.order_side.tolist() == [Side.BUY, Side.SELL, Side.BUY]
     assert two.state.order_requested_qty.tolist() == [5_000, 5_000, 10_400]
-    # Session 3: X has no bar, so its sell waits and is one session older; the buy of Y fills
+    # Session 3: X's bar has no open, so its sell waits and is one session older; the buy of Y fills
     # at 40 from the cash there is: 490,000 - 416,000.
     halted = session(3, [NAN, 40], [NAN, 40], [110, 40])
     three = step_session(two.state, None, halted, config)
     assert told(three) == [("SESSION_START", 1, "ACCEPTED", None, 0),
                            ("SESSION_START", 2, "ACCEPTED", None, 0),
+                           ("OPEN", 1, "blocked", "no_open", 0),  # #912: why it waits
                            ("OPEN", 2, "fill", None, 10_400)]  # fmt: skip
     assert (three.state.cash_minor, three.value_minor) == (74_000, 1_040_000)
     assert three.state.order_age_sessions.tolist() == [0, 1, 0]
@@ -95,13 +96,16 @@ def test_phase_order_skeleton() -> None:
         (5_000, 0, 5_000, 0), (3_000, 0, 0, 3_000))  # fmt: skip
     # Expiry at `close_mark`: a day order at the end of its session, a GTC order at its age.
     day = run(start, replace(config, tif="day"), decided, session(2, off, off, [100, 50]))
-    assert told(day)[1] == ("CLOSE_MARK", 0, "EXPIRED", "day_end", 5_000)
+    assert told(day)[1:] == [("OPEN", 0, "blocked", "no_open", 0),  # #912: before `EXPIRED`
+                             ("CLOSE_MARK", 0, "EXPIRED", "day_end", 5_000)]  # fmt: skip
     wait = session(2, off, off, [100, 50]), session(3, off, off, [100, 50])
     old = run(start, replace(config, max_age_sessions=2), decided, *wait)
-    assert told(old) == [("CLOSE_MARK", 0, "EXPIRED", "max_age", 5_000)]
+    assert told(old) == [("OPEN", 0, "blocked", "no_open", 0),
+                         ("CLOSE_MARK", 0, "EXPIRED", "max_age", 5_000)]  # fmt: skip
     assert (quantities(old.state, 0), int(old.state.order_age_sessions[0])) == (
         (5_000, 0, 5_000, 0), 2)  # fmt: skip
-    assert run(start, replace(config, max_age_sessions=None), decided, *wait).events == ()
+    ageless = run(start, replace(config, max_age_sessions=None), decided, *wait)
+    assert told(ageless) == [("OPEN", 0, "blocked", "no_open", 0)]  # it waits, and does not end
     # `decision_price` is the price the quantity was sized with (#911 Decisions): 10 X held,
     # no bar on the day of the decision, the last close 12,000, X out of the target.
     held = replace(AccountState.start(2, 0), qty=np.array([10, 0]), sellable_qty=np.array([10, 0]))

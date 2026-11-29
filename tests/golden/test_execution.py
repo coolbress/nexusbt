@@ -72,3 +72,68 @@ def test_G15() -> None:  # noqa: N802 - plan T3.4's name
     assert found == [[500, 0, 500, 0], [300, 300, 0, 0]]
     assert state.order_decision_price.tolist() == [10_000.0, 10_000.0]  # the second: stale
     assert (state.cash_minor, state.qty.tolist()) == (7_000_000, [300])
+
+
+def test_G01() -> None:  # noqa: N802 - plan T3.5c's name
+    """G-01: a buy of 990 decided at a close fills at the next session's open. The loop books
+    no cost (#912 Decisions; #841: with no cost setting a run books none, and M1b builds no
+    cost code), and the case holds the provisional 5 bp buy cost of 4,950 won. So a cell no
+    cost reaches is compared as it is, and cash and value as the case's value plus the cost
+    the case has booked by then; when #841 rewrites the case they are plain equalities."""
+    case = yaml.safe_load((CASES / "G-01.yaml").read_text(encoding="utf-8"))
+    settings, placed = case["settings"], case["settings"]["execution"]
+    config = SimConfig(at=ExecutionAtPolicy(placed["at"]), tif=placed["tif"],
+                       order_type=OrderTypePolicy(placed["order"]))  # fmt: skip
+    weights = {t["decision"]: t["weight"] for t in case["input"]["targets"]}
+    state = AccountState.start(1, settings["capital_minor"])
+    seen = {}
+    for n, bar in enumerate(case["tiny"]["bars_1d"], start=1):
+        day, close = bar["session_date"], np.array([float(bar["close"])])
+        target = np.array([weights[day]]) if day in weights else None
+        inputs = SessionInputs(n, np.array([float(bar["open"])]), close, close,
+                               np.ones(1, np.int64), 0, target)  # fmt: skip
+        result = step_session(state, None, inputs, config)
+        for phase in Phase:
+            fills = [e for p, e in result.events if p is phase and e.kind == "fill"]
+            seen[day, phase.name.lower()] = (result.after[phase], fills, result.value_minor)
+        state = result.state
+    cost = 0  # what the case has booked so far and the loop has not
+    for row in case["expected"]:
+        after, fills, value = seen[row["session"], row["phase"]]
+        cost += row["cost_minor"] or 0
+        assert row["order_qty"] in (None, int(after.order_requested_qty[0]))
+        if row["fill_qty"] is not None:
+            [fill] = fills
+            assert (fill.qty, fill.price, -fill.cash_minor) == (
+                row["fill_qty"], row["fill_price"], row["notional_minor"])  # fmt: skip
+        assert int(after.qty[0]) == row["qty"]
+        assert after.cash_minor == row["cash_minor"] + cost
+        assert row["value_minor"] in (None, value - cost)
+    assert (len(case["expected"]), cost) == (4, 4_950)
+    # By hand, without the cost: 10,000,000 - 990 x 10,000, and 990 x 10,200 + 100,000.
+    assert (state.cash_minor, result.value_minor) == (100_000, 10_198_000)
+
+
+def test_G129_open_not_positive_blocks_the_fill() -> None:  # noqa: N802 - plan T3.5c's name
+    """G-129 (b): an order due at an open of -1.00 is `blocked(no_open)` and the run is not
+    stopped. The case gives the bar of day 3 alone; the close of 10.00 on day 2, at which the
+    order is decided, is this test's. The case's other rows of (b) are the read's count of
+    such bars and the check at `verify = "full"`, not the loop's."""
+    case = yaml.safe_load((CASES / "G-129.yaml").read_text(encoding="utf-8"))
+    part = case["input"]["b"]
+    [bar] = part["bars"]
+    assert (part["order"], bar["obs_status"], bar["open"]) == (
+        {"type": "market", "at": "open", "due": "day 3"}, "traded", -1.0)  # fmt: skip
+    config, one, ten = SimConfig(), np.ones(1, np.int64), np.array([10.0])
+    start = AccountState.start(1, 100_000)  # 1,000.00 in cents: a buy of 100 at 10.00
+    all_in = SessionInputs(2, ten, ten, ten, one, 2, np.array([1.0]))
+    decided = step_session(start, None, all_in, config)
+    assert decided.state.order_requested_qty.tolist() == [100]
+    day3 = SessionInputs(3, np.array([bar["open"]]), np.array([math.nan]), ten, one, 2, None,
+                         np.zeros(1, np.int8))  # fmt: skip
+    result = step_session(decided.state, None, day3, config)  # it returns: the run goes on
+    facts = {r["fact"]: r["value"] for r in case["expected"] if r["part"] == "b"}
+    [event] = [e for p, e in result.events if p is Phase.OPEN]
+    assert f"{event.kind}({event.reason})" == facts["day_3_open_order"] == "blocked(no_open)"
+    assert facts["run_stopped"] is False
+    assert (result.state.cash_minor, result.state.qty.tolist()) == (100_000, [0])
