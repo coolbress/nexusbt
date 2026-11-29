@@ -336,7 +336,7 @@ def test_G46_split_and_dividend_same_day() -> None:  # noqa: N802 - plan T3.9's 
     found, others = due_events(now, before, ("US:T00001",), state.qty,
                                DecimalRatioPolicy.EXCLUDE_INSTRUMENT)  # fmt: skip
     assert dividend["kind"] == "cash_dividend"
-    assert ([d.ratio for d in found], others) == ([Fraction(2)], ["G46-1"])
+    assert ([d.ratio for d in found], others) == ([Fraction(2)], [("G46-1", "cash_dividend")])
     after, _ = convert_holding(state, 0, found[0].ratio, 50.00, 2, session=1)
     read = {r["session"]: r["qty"] for r in case["expected"] if "session" in r}
     assert (read[day_before], read[ex]) == (int(state.qty[0]), int(after.qty[0]))

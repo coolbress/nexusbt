@@ -73,16 +73,26 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             raise AssertionError("the resolver at a session's start without the one before it")
         read = (session.actions, session.before, session.instruments, state.qty)
         found, others = _actions.due_events(*read, config.decimal_ratio)
-        if others:
-            raise NotImplementedError(f"a held name's {others[0]}: cash dividends are T3.10a")
+        if others:  # cash dividends are T3.10a's, the other kinds T3.11's
+            raise NotImplementedError(f"a {others[0][1]} on a held name: T3.10a to T3.11")
     for due in found:
         i = due.instrument_idx
         marks = session.prev_mark  # 5.6.10's `prev_close_raw`, unknown after late terms
         price = math.nan if due.late or marks is None else float(marks[i])
-        state, _ = _actions.convert_holding(state, i, due.ratio, price, session.minor_unit,
-                                            session=session.session)  # fmt: skip
         live = np.isin(state.order_status, (Status.NEW, *_WAITING))
-        for row in np.flatnonzero(live & (state.order_instrument_idx == i)).tolist():
+        live &= state.order_instrument_idx == i
+        if due.late:  # #914 Decisions, 19: the holding at the effective session's start
+            starts = [(s, q) for s, ts, q in session.held_at_starts if ts >= due.ts_effective]
+            first, then = min(starts, key=lambda start: start[0], default=(-1, None))
+            if then is None or (state.order_eligible_from_session[live] > first).any():
+                raise NotImplementedError("a late share event without the effective session's"
+                                          " holding, or with an order decided since")  # fmt: skip
+            state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,
+                                           session=session.session, then=int(then[i]))  # fmt: skip
+        else:
+            state, _ = _actions.convert_holding(state, i, due.ratio, price, session.minor_unit,
+                                                session=session.session)  # fmt: skip
+        for row in np.flatnonzero(live).tolist():
             state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
             events += made
     for row in _rows(state, Status.NEW):

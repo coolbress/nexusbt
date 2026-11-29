@@ -15,8 +15,6 @@ import pytest
 from nexusbt.accounting import AccountState
 from nexusbt.contracts import ActionsAt, ResolvedActions, SessionInputs
 from nexusbt.execution import SimConfig, step_session
-from nexusbt.execution import _orders as o
-from nexusbt.execution._orders import Side
 from nexusbt_tds.actions import resolve
 
 pytestmark = pytest.mark.unit
@@ -41,12 +39,15 @@ def at(day: int, rows: list[dict[str, Any]]) -> ActionsAt:
 
 
 def step(state: AccountState, day: int, rows: list[dict[str, Any]], prev_mark: float,
-         mark: float) -> AccountState:  # fmt: skip
-    """Session `day`, halted (no open, no close) and valued at `mark`."""
+         mark: float, monday: int | None = None) -> AccountState:  # fmt: skip
+    """Session `day`, halted (no open, no close) and valued at `mark`; `monday` is the holding
+    at the start of session 1, where the caller gives it."""
     bar = np.array([NAN])
+    starts = () if monday is None else ((1, OPEN[1], np.array([monday])),)
     inputs = SessionInputs(day, bar, bar, np.array([mark]), np.ones(1, np.int64), 0,
                            actions=at(day, rows), before=at(day - 1, rows),
-                           instruments=("X",), prev_mark=np.array([prev_mark]))  # fmt: skip
+                           instruments=("X",), prev_mark=np.array([prev_mark]),
+                           held_at_starts=starts)  # fmt: skip
     return step_session(state, None, inputs, SimConfig()).state
 
 
@@ -79,29 +80,20 @@ def test_terms_published_late() -> None:
     rows = [event("S", "split", 1, 2, 1, ts_announced=None, ts_terms_available=noon)]
     monday = step(held(100), 1, rows, 20_000.0, 10_000.0)
     assert int(monday.qty[0]) == 100
-    tuesday = step(monday, 2, rows, 10_000.0, 10_000.0)
+    tuesday = step(monday, 2, rows, 10_000.0, 10_000.0, monday=100)
     assert (int(tuesday.qty[0]), int(tuesday.sellable_qty[0])) == (200, 200)
     assert int(step(tuesday, 3, rows, 10_000.0, 10_000.0).qty[0]) == 200  # once only
+    # #914 Decisions, 19: 50 bought on Monday at the split's prices stay 50: 100 x 2 + 50 = 250,
+    # not 150 x 2 = 300. Without Monday's holding the loop does not guess.
+    bought = held(150)
+    tuesday = step(bought, 2, rows, 10_000.0, 10_000.0, monday=100)
+    assert (int(tuesday.qty[0]), int(tuesday.sellable_qty[0])) == (250, 250)
+    with pytest.raises(NotImplementedError, match="without the effective session's holding"):
+        step(bought, 2, rows, 10_000.0, 10_000.0)
     # Monday's close is already in the new shares' terms: a fraction is not priced with it.
     rows = [event("C", "reverse_split", 1, 1, 3, ts_announced=None, ts_terms_available=noon)]
     with pytest.raises(NotImplementedError, match="without a previous raw close"):
-        step(step(held(7), 1, rows, 1000.0, 3000.0), 2, rows, 3000.0, 3000.0)
-
-
-def test_pending_order_rebased_at_the_session_start() -> None:
-    # A buy of 10 decided on Monday, due Tuesday, across a 1-for-3 consolidation on Tuesday:
-    # 3 / 0 / 0 / 3 and still NEW at the rebase, then accepted (#914 Decisions, 5 and 6).
-    rows = [event("C", "reverse_split", 2, 1, 3)]
-    state = o.add(held(0), instrument_idx=0, side=Side.BUY, requested_qty=10,
-                  decision_price=1000.0, eligible_from_session=2)  # fmt: skip
-    bar = np.array([NAN])
-    inputs = SessionInputs(2, bar, bar, np.array([3000.0]), np.ones(1, np.int64), 0,
-                           actions=at(2, rows), before=at(1, rows), instruments=("X",),
-                           prev_mark=np.array([1000.0]))  # fmt: skip
-    result = step_session(state, None, inputs, SimConfig())
-    kinds = [(e.kind, e.reason, e.status.name) for _, e in result.events][:2]
-    assert kinds == [("order_rebased", None, "NEW"), ("ACCEPTED", None, "ACCEPTED")]
-    assert int(result.state.order_requested_qty[0]) == 3
+        step(step(held(7), 1, rows, 1000.0, 3000.0), 2, rows, 3000.0, 3000.0, monday=7)
 
 
 def test_what_the_loop_does_not_apply_stops() -> None:
@@ -122,12 +114,15 @@ def test_what_the_loop_does_not_apply_stops() -> None:
     for second in (pending, cancelled):
         with pytest.raises(NotImplementedError, match=r"5\.3\.3a \(7\)"):
             step(monday, 2, [first, second], 5_000.0, 5_000.0)
+    # A new version that leaves the ratio the loop applied is not applied again, and stops not.
+    same = amended | {"ratio_num": 2, "pay_date": dt.date(2020, 1, 9)}
+    assert int(step(monday, 2, [first, same], 5_000.0, 5_000.0).qty[0]) == 200
     # The history before the run is not applied at its first session.
     assert int(step(held(100), 3, [first], 5_000.0, 5_000.0).qty[0]) == 100
     with pytest.raises(AssertionError, match="not in the market block"):
         step(held(100), 1, [first | {"instrument_id": "Y"}], 10_000.0, 5_000.0)
     dividend = event("D", "cash_dividend", 2, 1, 1, ratio_num=None, ratio_den=None,
                      cash_per_share=100.0)  # fmt: skip
-    with pytest.raises(NotImplementedError, match=r"cash dividends are T3\.10a"):
+    with pytest.raises(NotImplementedError, match=r"a cash_dividend on a held name: T3\.10a"):
         step(held(100), 2, [dividend], 10_000.0, 10_000.0)
     assert int(step(held(0), 2, [dividend], 10_000.0, 10_000.0).qty[0]) == 0

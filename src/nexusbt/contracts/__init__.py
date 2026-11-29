@@ -447,7 +447,8 @@ class SessionInputs:
     the session before the run at its first (`actions` `None`: no corporate action is read,
     and `before` is then not read either); `instruments` are the block's `instrument_id`s by
     position, and `prev_mark` the previous session's `mark`, the price of a fraction of a
-    share (5.6.10)."""
+    share (5.6.10). `held_at_starts` are (session, its `ts_open`, `qty` before its (a)) of the
+    recent sessions, for a share event applied after its effective session (5.3.3a (6), (10))."""
 
     session: int
     open_price: npt.NDArray[np.float64]
@@ -464,6 +465,7 @@ class SessionInputs:
     before: ActionsAt | None = None
     instruments: tuple[str, ...] = ()
     prev_mark: npt.NDArray[np.float64] | None = None
+    held_at_starts: tuple[tuple[int, dt.datetime, npt.NDArray[np.int64]], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
