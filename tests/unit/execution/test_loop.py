@@ -80,9 +80,12 @@ def test_phase_order_skeleton() -> None:
                            ("OPEN", 2, "fill", None, 10_400)]  # fmt: skip
     assert (three.state.cash_minor, three.value_minor) == (74_000, 1_040_000)
     assert three.state.order_age_sessions.tolist() == [0, 1, 0]
-    # At 50 the buy would take 520,000 from 490,000: the allocation is T3.5d's, not a debt.
-    with pytest.raises(NotImplementedError, match="a buy beyond the cash"):
-        step_session(two.state, None, session(3, [NAN, 50], [NAN, 50], [110, 50]), config)
+    # At 50 the buy would take 520,000 from 490,000: it is scaled to the cash (#913), 9,800
+    # bought for 490,000 and 600 cancelled, not a debt.
+    tight = step_session(two.state, None, session(3, [NAN, 50], [NAN, 50], [110, 50]), config)
+    assert told(tight)[-2:] == [("OPEN", 2, "fill", None, 9_800),
+                                ("OPEN", 2, "qty_cancelled", "insufficient_cash", 600)]  # fmt: skip
+    assert (tight.state.cash_minor, quantities(tight.state, 2)) == (0, (10_400, 9_800, 600, 0))
     # An order at the close fills in `close_fill`, at the close.
     at_close = SimConfig(at=ExecutionAtPolicy.CLOSE)
     late = run(start, at_close, decided, session(2, [90, 50], [80, 50]))

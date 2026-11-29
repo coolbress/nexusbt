@@ -4,7 +4,7 @@ Market orders at no cost: one fills at its phase's raw price, and not on a bar t
 `traded`, that is halted all day, or that has no such price (5.6.5, 5.6.4), where it records a
 `blocked` event and carries over. What a phase does not do yet raises `NotImplementedError`
 where a run would otherwise go on wrongly, or is named in its function: the fill's `avg_cost`,
-the other tradability rules (T3.5a), the cash allocation (T3.5d), limit and stop orders (T3.6),
+the other tradability rules (T3.5a), the volume cap (T3.5b), limit and stop orders (T3.6),
 costs, corporate actions and receivables, the ruin check.
 """
 
@@ -20,7 +20,7 @@ from nexusbt.accounting import AccountState, _actions, _state
 from nexusbt.contracts import OrderTypePolicy, Phase, SessionInputs, SnapshotError
 from nexusbt.execution import _orders as o
 from nexusbt.execution import _step
-from nexusbt.execution._orders import At, OrderEvent, OrderType, Purpose, Status, Tif
+from nexusbt.execution._orders import At, OrderEvent, OrderType, Purpose, Side, Status, Tif
 from nexusbt.execution._sizing import place, target_shares
 
 if TYPE_CHECKING:
@@ -110,8 +110,9 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                  state.order_eligible_from_session, state.order_remaining_qty, of)  # fmt: skip
         due = _step.fillable(*cells, np.ones(n), session.session, at) > 0
         qty = _step.fillable(*cells, np.where(block == 0, price, np.nan), session.session, at)
-        cash = _step.cash_amounts(state.order_side, qty, price[of], session.minor_unit)
-        order = _step.fill_order(state.order_side, state.order_purpose, of)
+        side, unit = state.order_side, session.minor_unit
+        buys, bought = (side == Side.BUY) & (qty > 0), None
+        order = _step.fill_order(side, state.order_purpose, of)
         events = []
         for row in (int(r) for r in order if due[r]):
             seq, i = int(state.order_seq[row]), int(of[row])
@@ -120,13 +121,27 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                 waits = Status(int(state.order_status[row]))
                 events.append(OrderEvent(seq, "blocked", why, 0, waits))
                 continue
-            left, short = _state.book(state.cash_minor, int(cash[row]))
+            fills = int(qty[row])
+            if buys[row]:  # 5.6.7: within the cash the sells before it have left
+                if bought is None:
+                    if state.cash_minor < 0:
+                        raise NotImplementedError("a buy with cash below 0: blocked(collateral)")
+                    bought = qty.copy()
+                    bought[buys] = _step.allocate(qty[buys], price[of[buys]], session.lot[of[buys]],
+                                                  of[buys], state.cash_minor, unit)  # fmt: skip
+                fills = int(bought[row])
+            entry = int(_step.cash_amounts(side[[row]], np.array([fills]), price[[i]], unit)[0])
+            left, short = _state.book(state.cash_minor, entry)
             if short:
-                raise NotImplementedError("a buy beyond the cash: the allocation of T3.5d")
-            state, event = o.fill(state, row, int(qty[row]))
-            state = dataclasses.replace(state, cash_minor=left)
-            paid = dataclasses.replace(event, price=float(price[i]), cash_minor=int(cash[row]))
-            events.append(paid)
+                raise NotImplementedError("a cover beyond the cash: its allocation of 5.6.7")
+            if fills:
+                state, event = o.fill(state, row, fills)
+                state = dataclasses.replace(state, cash_minor=left)
+                events.append(dataclasses.replace(event, price=float(price[i]), cash_minor=entry))
+            if fills < qty[row]:  # the part not bought is cancelled, not carried over
+                gone = int(qty[row]) - fills
+                state, event = o.qty_cancelled(state, row, gone, "insufficient_cash")
+                events.append(dataclasses.replace(event, price=float(price[i])))
         return state, events
 
     return run
