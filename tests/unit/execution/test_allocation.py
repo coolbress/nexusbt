@@ -11,7 +11,7 @@ import pytest
 from nexusbt.accounting import AccountState
 from nexusbt.contracts import SessionInputs
 from nexusbt.execution import SimConfig, _step, step_session
-from nexusbt.execution._orders import Status
+from nexusbt.execution._orders import Side, Status, add
 
 pytestmark = pytest.mark.unit
 
@@ -74,3 +74,9 @@ def test_need_in_integer_minor_units_terminates() -> None:
     with pytest.raises(NotImplementedError, match="a buy with cash below 0"):
         step_session(replace(decided, cash_minor=-1), None,
                      SessionInputs(2, gap, gap, gap, one, 0), SimConfig())  # fmt: skip
+    # Nor a cover: a short of 10 with no cash and a cover of 10 at 10,000 stops there.
+    short = replace(AccountState.start(1, 0), qty=np.array([-10]))
+    cover = add(short, instrument_idx=0, side=Side.BUY_TO_COVER, requested_qty=10,
+                decision_price=10_000.0, eligible_from_session=2)  # fmt: skip
+    with pytest.raises(NotImplementedError, match="a cover beyond the cash"):
+        step_session(cover, None, SessionInputs(2, gap, gap, gap, one, 0), SimConfig())
