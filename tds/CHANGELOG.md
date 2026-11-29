@@ -138,6 +138,9 @@ package version follows the `tds_version` it checks (`1.0.x`), tagged
 - `tds_draft` in `tds.json` (TDS 4.2, 10.5): the date of the draft text a package follows,
   `2026-11-18`; `tds manifest build` and `tds import csv` write it, and a value that is not a
   `YYYY-MM-DD` date is TDS-M001. It is not in the semantic hash
+- `actions.Resolution.terms_pending` and `ts_terms`: a cash distribution whose `cash_per_share`
+  and `ts_terms_available` are both null is `terms_pending` at every cutoff, its `ts_terms` None
+  (TDS 5.11 step 2)
 - `actions.Resolution.kind`: the chosen version's `kind`, for the engine's share events (5.6.10)
 - `actions.Resolution.share_factor_column`: the row's own `share_factor`, for `literal` (5.6.1)
 - `actions.Resolution.affects`: the chosen version's `affects`, so the engine picks the events
