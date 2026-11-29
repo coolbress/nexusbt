@@ -47,19 +47,19 @@ def test_halted_or_missing_bar_does_not_fill() -> None:
     # The bars of 5.6.5 that block everything, each with its reason of 5.6.2: a halted bar; a
     # traded bar of a day halted in full, open 51.00; a missing bar after a close of 48.00; a
     # `no_trade` bar that has a close of 49.00.
-    bars = {"halted": (50.0, bar(2, NAN, NAN, 50.0, HALTED)),
-            "halted ": (50.0, bar(2, 51.0, 51.0, 51.0, TRADED, halted=True)),
-            "missing_bar": (48.0, bar(2, NAN, NAN, 48.0, MISSING)),
-            "no_trade": (49.0, bar(2, NAN, 49.0, 49.0, NO_TRADE))}  # fmt: skip
-    for reason, (close, inputs) in bars.items():
-        waiting = due(close, config)
-        result = step_session(waiting, None, inputs, config)
+    # The order is for 5,000.00 at the close: 100 at 50.00, 104 at 48.00, 102 at 49.00.
+    bars = {"halted": (50.0, 100, bar(2, NAN, NAN, 50.0, HALTED)),
+            "halted ": (50.0, 100, bar(2, 51.0, 51.0, 51.0, TRADED, halted=True)),
+            "missing_bar": (48.0, 104, bar(2, NAN, NAN, 48.0, MISSING)),
+            "no_trade": (49.0, 102, bar(2, NAN, 49.0, 49.0, NO_TRADE))}  # fmt: skip
+    for reason, (close, shares, inputs) in bars.items():
+        result = step_session(due(close, config), None, inputs, config)
         assert told(result) == [accepted, ("OPEN", "blocked", reason.strip(), 0)]
         assert (result.state.cash_minor, result.state.qty.tolist()) == (1_000_000, [0])
-        assert result.state.order_remaining_qty.tolist() == waiting.order_requested_qty.tolist()
+        assert result.state.order_remaining_qty.tolist() == [shares]
     # Nor at the close, though the `no_trade` bar has a price there: the state comes first.
     at_close = SimConfig(at=ExecutionAtPolicy.CLOSE)
-    result = step_session(due(49.0, at_close), None, bars["no_trade"][1], at_close)
+    result = step_session(due(49.0, at_close), None, bars["no_trade"][2], at_close)
     assert told(result) == [accepted, ("CLOSE_FILL", "blocked", "no_trade", 0)]
     assert result.state.cash_minor == 1_000_000
     # An open of -1.00 or 0.00 is no price (4.4): `blocked(no_open)`, not a fill at the close of
@@ -73,11 +73,11 @@ def test_halted_or_missing_bar_does_not_fill() -> None:
             ("fill", 51.0, -510_000)]  # fmt: skip
     # A day order that expires in such a session has its `blocked` event before `EXPIRED`.
     day = replace(config, tif="day")
-    result = step_session(due(50.0, day), None, bars["halted"][1], day)
+    result = step_session(due(50.0, day), None, bars["halted"][2], day)
     assert told(result) == [accepted, ("OPEN", "blocked", "halted", 0),
                             ("CLOSE_MARK", "EXPIRED", "day_end", 100)]  # fmt: skip
     # Replaced in that session: the decision's event is the session's one reason (5.6.2).
-    again = replace(bars["halted"][1], weight=np.array([0.3]))
+    again = replace(bars["halted"][2], weight=np.array([0.3]))
     assert told(step_session(due(50.0, config), None, again, config)) == [
         accepted, ("DECISION", "CANCELLED", "replaced", 100)]  # fmt: skip
     # A bar that states no state stops the run (#912 Decisions): E14, naming where.

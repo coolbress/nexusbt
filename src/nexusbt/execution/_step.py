@@ -38,10 +38,12 @@ def bar_block(obs_status: I8, halted_full_day: Flags, price: F64) -> I8:
     """Per instrument, what keeps an order from filling at `price` in this session (5.6.5,
     5.6.4), as a code: 0 nothing; 1 `halted`, by the bar's state or the day's flag; 2
     `missing_bar`; 3 `no_trade`; 4 a traded bar without that price, null or 0 or below (4.4:
-    read as no price); 5 a bar that states no state; 6 no bar. A state is read before a price,
-    so a `no_trade` bar with a close blocks."""
+    read as no price); 5 a bar that states no state, or a code this does not know; 6 no bar. A
+    state is read before a price, so a `no_trade` bar with a close blocks; a bar without a
+    state before the day's flag; the flag before `missing` and `no_trade`."""
     priced = np.isfinite(price) & (price > 0)
-    states = [obs_status == 4, obs_status == -1, (obs_status == 2) | halted_full_day,
+    unstated = (obs_status < -1) | (obs_status > 3)
+    states = [unstated, obs_status == -1, (obs_status == 2) | halted_full_day,
               obs_status == 3, obs_status == 1, ~priced]  # fmt: skip
     code: I8 = np.select(states, [5, 6, 1, 2, 3, 4], 0).astype(np.int8)
     return code
