@@ -49,4 +49,6 @@ def cash_amounts(side: I8, qty: I64, price: F64, minor_unit: int) -> I64:
     a buy or a cover and a credit for a sell or a short sale; 0 where nothing fills, whatever
     the price cell holds. No cost is in it."""
     sign = np.where((side == Side.BUY) | (side == Side.BUY_TO_COVER), -1.0, 1.0)
-    return _state.round_minor(np.where(qty > 0, sign * qty * price * 10.0**minor_unit, 0.0))
+    read: F64 = np.where(qty > 0, price, 0.0)  # 0 x infinity is not a number, and warns
+    amount: F64 = sign * qty * read * 10.0**minor_unit
+    return _state.round_minor(amount)

@@ -30,6 +30,8 @@ from nexusbt.contracts._terminal import TerminalRule as TerminalRule
 from nexusbt.contracts._terminal import terminal_value as terminal_value
 
 if TYPE_CHECKING:
+    import numpy as np
+    import numpy.typing as npt
     import pyarrow as pa
 
 #: The instrument key, in data, internals, outputs, the API and documents alike (spec header
@@ -414,7 +416,20 @@ class ResolvedActions:
 
 
 @dataclass(frozen=True, slots=True)
-class SessionInputs: ...
+class SessionInputs:
+    """One session of one market as the session loop reads it (5.6.3), one cell per instrument
+    of the market block. `session` is its position in the market's calendar. `open_price` and
+    `close_price` are the raw prices (NaN: none, as on a halted or missing bar). `mark` is the
+    valuation price of `close_mark`: the raw close, or the stale valuation price where there is
+    none. `weight` is the final target of this session's decision, `None` without one."""
+
+    session: int
+    open_price: npt.NDArray[np.float64]
+    close_price: npt.NDArray[np.float64]
+    mark: npt.NDArray[np.float64]
+    lot: npt.NDArray[np.int64]
+    minor_unit: int
+    weight: npt.NDArray[np.float64] | None = None
 
 
 @dataclass(frozen=True, slots=True)

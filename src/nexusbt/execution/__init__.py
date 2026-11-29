@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import nexusbt.contracts as c
+from nexusbt.execution._loop import StepResult as StepResult
+from nexusbt.execution._loop import step_session as step_session
 
 if TYPE_CHECKING:
     from nexusbt.accounting import AccountState
-    from nexusbt.contracts import EventSink, MarketView, SessionInputs, TargetFrame
+    from nexusbt.contracts import EventSink, MarketView, TargetFrame
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,10 +102,6 @@ class SimConfig:
 class SimResult: ...
 
 
-@dataclass(frozen=True, slots=True)
-class StepResult: ...
-
-
 def simulate(
     targets: TargetFrame,
     market: MarketView,
@@ -111,10 +109,4 @@ def simulate(
     initial: AccountState,
     sink: EventSink,
 ) -> SimResult:
-    raise NotImplementedError
-
-
-def step_session(
-    state: AccountState, orders: object, session: SessionInputs, config: SimConfig
-) -> StepResult:
     raise NotImplementedError
