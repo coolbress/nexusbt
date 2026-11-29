@@ -96,6 +96,47 @@ def test_refused_without_a_write(
     assert sorted(p.name for p in project.iterdir()) == ["nexusbt.toml", "root"]  # no index
 
 
+def test_demo_writes_snapshot_that_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """When I run `nexusbt init --demo` in an empty folder, then I see `nexusbt.toml` and the
+    demo snapshot written, and `nexusbt doctor` opens it. It is the generator's `small` package
+    (#926 Decisions), so its semantic hash is the literal `test_synth` holds on every machine."""
+    monkeypatch.chdir(tmp_path)
+    assert main(["init", "--demo"]) == 0
+    assert capsys.readouterr().out == (
+        "wrote nexusbt.toml and the demo snapshot in demo-snapshot/ (synthetic, KR 120 and US 180"
+        " instruments, 2015-01-02 to 2019-12-31): [data] path, [research] family_id; next:"
+        " nexusbt doctor\n"
+    )
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["demo-snapshot", TOML]
+    assert load_config(tmp_path / TOML).values["data"]["path"] == "demo-snapshot"  # relative
+    family_id(tmp_path)
+    assert main(["doctor"]) == 0
+    report = capsys.readouterr().out.splitlines()
+    semantic = "cb2fa7d4fc5c8bc2ea6de79952f179abaeee4d5e634654a61660cc3609b8ae20"
+    assert report[:2] == ["snapshot   synth-0001", f"semantic   {semantic}"]
+    assert [line.split("instruments ")[1].split()[0] for line in report if "market" in line] == [
+        "120", "180",
+    ]  # fmt: skip
+    toml = (tmp_path / TOML).read_bytes()
+    for argv, what, fix in (
+        ([], f"{TOML} already exists", "keep it, or delete it and run init again"),
+        (["--data-root", "x"], "--demo with --data-root",
+         "run one of them: --demo writes its own snapshot"),
+        (["--new-family", "why"], "--demo with --new-family", "run them as two commands"),
+        ([], "demo-snapshot already exists", "keep it and run init --data-root demo-snapshot,"
+         " or delete it and run init --demo again"),
+    ):  # fmt: skip
+        if what.startswith("demo-snapshot"):  # the folder alone is there
+            assert (tmp_path / TOML).read_bytes() == toml  # the refusals before wrote nothing
+            (tmp_path / TOML).unlink()
+        assert main(["init", "--demo", *argv]) == 1
+        said = capsys.readouterr().err.splitlines()
+        assert (said[2], said[5]) == (f"  what   {what}", f"  fix    {fix}")
+    assert [p.name for p in tmp_path.iterdir()] == ["demo-snapshot"]  # no file, no `.writing`
+
+
 def test_init_writes_the_family_when_the_data_root_is_not_there(project: Path) -> None:
     """Only `[research]` is read: a data root on a drive not mounted stops neither command."""
     (project / TOML).write_text('[data]\nroot = "/not/mounted"\n', encoding="utf-8")

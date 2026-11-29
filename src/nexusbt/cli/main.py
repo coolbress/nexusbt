@@ -75,6 +75,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = {name: commands.add_parser(name, help=help_text) for name, help_text in COMMANDS}
     sub["init"].add_argument("--data-root", metavar="PATH")
     sub["init"].add_argument("--new-family", metavar="REASON")
+    demo = "write the small synthetic KR+US demo snapshot here and point nexusbt.toml at it"
+    sub["init"].add_argument("--demo", action="store_true", help=demo)
     sub["rerun"].add_argument("run_id", metavar="RUN_ID")
     for flag in ("--new-snapshot", "--trust", "--save-detail"):  # 3.10's row
         sub["rerun"].add_argument(flag, action="store_true")
@@ -116,7 +118,7 @@ def _run(args: argparse.Namespace) -> int:
         print(_bundle(args.run_id))
         return 0
     if args.command == "init":
-        print(api_doctor.init(args.data_root, new_family=args.new_family))
+        print(api_doctor.init(args.data_root, new_family=args.new_family, demo=args.demo))
         return 0
     if args.command == "doctor":
         print(api_doctor.doctor())

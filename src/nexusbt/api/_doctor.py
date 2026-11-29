@@ -18,7 +18,7 @@ from nexusbt.contracts import ConfigError
 from nexusbt.data import GENERIC, DataConfig, _data_root, open_snapshot
 from nexusbt.data._datasets import chosen
 
-TOML = Path("nexusbt.toml")
+TOML, DEMO = Path("nexusbt.toml"), Path("demo-snapshot")
 _DATA, _RESEARCH = "config — nexusbt.toml [data] -", "config — nexusbt.toml [research] family_id"
 #: What `init` says when no data root is given anywhere (3.10; no personal path, 2.7).
 NO_ROOT = (
@@ -29,12 +29,15 @@ NO_ROOT = (
 _STALE = "stale: not what nexusbt stubs writes for this snapshot's columns; run nexusbt stubs"
 
 
-def init(data_root: str | None = None, *, new_family: str | None = None) -> str:
+def init(data_root: str | None = None, *, new_family: str | None = None, demo: bool = False) -> str:
     """Write `nexusbt.toml` naming the snapshot, from `data_root` or `$NEXUSBT_DATA_ROOT` (3.10).
 
     A package folder (with tds.json) goes in `[data] path`, a root (with `LATEST`) in `root`
     (3.11); a new project's `[research] family_id` is a new UUID4 (6.2). `new_family` is the
-    reason of `--new-family`. The commented two-tier template is T5.21's, `--demo` T5.18's."""
+    reason of `--new-family`; `demo` first makes the demo snapshot in the working folder. The
+    commented two-tier template is T5.21's."""
+    if demo:
+        return _demo(data_root, new_family)
     if new_family is not None:
         return _new_family(new_family, data_root)
     if TOML.exists() and data_root is None:
@@ -46,10 +49,44 @@ def init(data_root: str | None = None, *, new_family: str | None = None) -> str:
         raise _refused("no data root to write", NO_ROOT)
     key = "path" if (Path(given) / "tds.json").is_file() else "root"
     source = "--data-root" if data_root else "$NEXUSBT_DATA_ROOT"
+    _write(key, given, source)
+    return f"wrote {TOML}: [data] {key} from {source}, [research] family_id; next: nexusbt doctor"
+
+
+def _write(key: str, given: str, source: str) -> None:
     text = f"# written by `nexusbt init` from {source} (spec 3.10, 3.11)\n[data]\n"
     text += f"{key} = {json.dumps(given, ensure_ascii=False)}\n\n"
     TOML.write_text(text + f'[research]\nfamily_id = "{uuid.uuid4()}"\n', encoding="utf-8")
-    return f"wrote {TOML}: [data] {key} from {source}, [research] family_id; next: nexusbt doctor"
+
+
+def _demo(data_root: str | None, new_family: str | None) -> str:
+    """`--demo` (3.10; #926 Decisions): the generator's `small` package (4.8), made in
+    `demo-snapshot` of the working folder, and a new `nexusbt.toml` whose `[data] path` names
+    it relative, so no personal path is written (2.7). Refused before anything is written
+    when another option comes with it or either of the two is already there."""
+    one = "--demo writes its own snapshot and a new nexusbt.toml (3.10)"
+    if data_root is not None:
+        fix = "run one of them: --demo writes its own snapshot"
+        raise _refused("--demo with --data-root", fix, one)
+    if new_family is not None:
+        raise _refused("--demo with --new-family", "run them as two commands", one)
+    if TOML.exists():
+        raise _refused(f"{TOML} already exists", "keep it, or delete it and run init again")
+    if DEMO.exists():
+        fix = f"keep it and run init --data-root {DEMO}, or delete it and run init --demo again"
+        raise _refused(f"{DEMO} already exists", fix, one, where=f"{DEMO} in the working folder")
+    from nexusbt.testing import synth  # exchange_calendars: loaded for this command only
+
+    part = DEMO.with_name(DEMO.name + ".writing")  # a killed run leaves no half demo-snapshot
+    synth.make_snapshot(part, preset="small")
+    os.replace(part, DEMO)
+    _write("path", str(DEMO), "--demo")
+    small = synth.PRESETS["small"]
+    made = f"KR {small.counts['KR']} and US {small.counts['US']} instruments"
+    return (
+        f"wrote {TOML} and the demo snapshot in {DEMO}/ (synthetic, {made}, {small.start} to"
+        f" {small.end}): [data] path, [research] family_id; next: nexusbt doctor"
+    )
 
 
 #: A `[research]` header on a line of its own, with what ends that line (TOML 1.0 tables).
@@ -209,9 +246,10 @@ def _yes(flag: bool) -> str:
 
 
 def _refused(
-    what: str, fix: str, why: str = "init writes the file once (3.10)", layer: str = _DATA
-) -> ConfigError:
+    what: str, fix: str, why: str = "init writes the file once (3.10)", layer: str = _DATA,
+    where: str = f"{TOML} in the working folder",
+) -> ConfigError:  # fmt: skip
     return ConfigError(
-        what=what, where=f"{TOML} in the working folder", why=why, fix=fix,
+        what=what, where=where, why=why, fix=fix,
         more="spec 3.10 nexusbt init and doctor", layer=layer,
     )  # fmt: skip
