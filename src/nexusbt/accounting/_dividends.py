@@ -20,6 +20,8 @@ from nexusbt.contracts import ActionsAt, CapabilityError, Resolution, SessionInp
 
 #: The receivables table's `kind` of a cash dividend (4.6).
 CASH_DIVIDEND = 2
+#: 4.6 sends these to 5.6.11; only `cash_dividend` is booked yet.
+CASH_KINDS = ("cash_dividend", "special_dividend", "return_of_capital")
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
@@ -31,10 +33,10 @@ def _in_effect(r: Resolution | None, at: ActionsAt) -> bool:
 
 
 def taking_effect(now: ActionsAt, before: ActionsAt) -> list[tuple[str, Resolution]]:
-    """The cash dividend chains, by chain id, that have effect at `now`'s session start and had
-    none at `before`'s: once each, whenever their amount is published."""
+    """The cash distribution chains, by chain id, that have effect at `now`'s session start and
+    had none at `before`'s: once each, whenever their amount is published."""
     return [(chain_id, r) for chain_id, r in now.actions.chains.items()
-            if r.kind == "cash_dividend" and _in_effect(r, now)
+            if r.kind in CASH_KINDS and _in_effect(r, now)
             and not _in_effect(before.actions.chains.get(chain_id), before)]  # fmt: skip
 
 

@@ -182,6 +182,10 @@ def test_what_an_unknown_amount_leaves_or_stops() -> None:
     for change in ({"status": "cancelled"}, {"ts_effective": OPEN[1]}):
         with pytest.raises(NotImplementedError, match="cancelled or changed before its amount"):
             step(state, 3, [first, later | change])
+    # The two other cash distributions are not booked yet: held, they stop, amount or none.
+    for kind in ("special_dividend", "return_of_capital"):
+        with pytest.raises(NotImplementedError, match=f"a {kind} on a held name"):
+            step(holding(100), MONDAY, [never[0] | {"kind": kind}])
     # The E18 of a withholding reaches an entitlement as it is made.
     with pytest.raises(CapabilityError, match="withholding other than 0"):
         step(holding(100), MONDAY, never, config=SimConfig(withholding=0.15))
@@ -202,9 +206,14 @@ def test_a_dividend_learned_late_is_not_passed_over() -> None:
     # a name with nothing held and no order ever, whatever the starts say.
     for state, held_at in ((holding(50), {1: 0, MONDAY: 0}), (holding(0), None)):
         assert waiting(step(state, 3, late, held_at).state) == ([], [])
+    with pytest.raises(NotImplementedError, match="read after its effective session"):
+        step(holding(0), 3, late, {1: 3, MONDAY: 3})  # the starts say held: no order needed
     # A split of Friday whose terms come out on Monday or Tuesday, around Monday's ex-date: no
     # sentence says whether Monday's 500 won is on 100 shares or 200, so applying it stops.
     split = event("S", "split", day=1, ratio_num=2, ratio_den=1, ts_announced=None,
                   ts_terms_available=OPEN[MONDAY] + dt.timedelta(hours=3))  # fmt: skip
     with pytest.raises(NotImplementedError, match="cash dividend's ex-date since"):
         step(holding(100), 3, [split, dividend()], {0: 100, 1: 100, MONDAY: 100})
+    # Already at Monday's ex-date, the split's terms still out: they may never come in a run.
+    with pytest.raises(NotImplementedError, match="whose terms are not yet published"):
+        step(holding(100), MONDAY, [split | {"ts_announced": KNOWN}, dividend()])

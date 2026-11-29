@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from nexusbt.accounting import AccountState, _actions, _dividends, _state
+from nexusbt.accounting import AccountState, _actions, _dividends, _ratios, _state
 from nexusbt.contracts import (
     BonusSharesTradablePolicy,
     OrderTypePolicy,
@@ -86,6 +86,15 @@ def _ex_since(session: SessionInputs, i: int, ts_effective: dt.datetime) -> bool
         for r in now.actions.chains.values())  # fmt: skip
 
 
+def _split_waiting(session: SessionInputs, i: int, ex: dt.datetime) -> bool:
+    """A share event of instrument `i` took effect before `ex` and waits for its terms."""
+    now = session.actions
+    return now is not None and any(r.kind in _ratios.SPLIT_TYPE and r.effective
+        and r.terms_pending and r.ts_effective is not None and r.ts_effective < ex
+        and r.instrument_id == session.instruments[i]
+        for r in now.actions.chains.values())  # fmt: skip
+
+
 def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I64,
                     paying: list[tuple[str, Resolution]], config: SimConfig,
 ) -> AccountState:  # fmt: skip
@@ -101,10 +110,15 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
         if r.ts_effective <= session.before.ts_open:
             then = _held_at(session, r.ts_effective)[1]
             traded = bool(held[i]) or bool((state.order_instrument_idx == i).any())
-            if traded and (then is None or then[i]):
+            if traded if then is None else then[i]:
                 raise NotImplementedError("a cash dividend read after its effective session:"
                                           " T3.10a")  # fmt: skip
         elif held[i]:
+            if r.kind != "cash_dividend":
+                raise NotImplementedError(f"a {r.kind} on a held name: T3.10a to T3.11")
+            if _split_waiting(session, i, r.ts_effective):  # #915 Decisions, 3: not built
+                raise NotImplementedError("a cash dividend after a split whose terms are not"
+                                          " yet published: the shares after it")  # fmt: skip
             make = _dividends.entitle if r.terms_pending else _dividends.book
             state = make(state, r, i, int(held[i]), session, config.withholding)
     return state
