@@ -21,6 +21,7 @@ from .hash import canonical_json
 SPLIT_LIKE = frozenset(
     {"split", "reverse_split", "stock_dividend", "bonus_issue", "capital_reduction"}
 )
+CASH_DISTRIBUTIONS = frozenset({"cash_dividend", "special_dividend", "return_of_capital"})
 
 
 class ActionsError(ValueError):
@@ -93,6 +94,13 @@ def _ts_terms(row: Row) -> dt.datetime:
     return terms if terms is not None else _ts_known(row)
 
 
+def _unpublished(row: Row) -> bool:
+    """A cash distribution with a null amount and a null `ts_terms_available`: its terms are
+    not yet published at any cutoff, and it has no terms time (TDS 5.11 step 2)."""
+    cash = row["kind"] in CASH_DISTRIBUTIONS
+    return cash and row.get("cash_per_share") is None and row.get("ts_terms_available") is None
+
+
 def _share_factor(row: Row) -> float | None:
     num, den, r = row.get("ratio_num"), row.get("ratio_den"), row.get("ratio_new_per_old")
     if (num is None) != (den is None) or (num is not None and min(num, den) <= 0):
@@ -135,7 +143,8 @@ def _resolve(chain_id: str, versions: list[Row], cutoff: dt.datetime | None) -> 
         return out
     row = max(reversed(known), key=_ts_known)  # ties: the last in ascending `event_id`
     after = cutoff is None or row["ts_effective"] <= cutoff
-    pending = cutoff is not None and _ts_terms(row) > cutoff
+    unpublished = _unpublished(row)
+    pending = unpublished or (cutoff is not None and _ts_terms(row) > cutoff)
     effective = row["status"] == "effective" or (row["status"] == "announced" and not after)
     effects = _effects(row) if effective else Effects()
     if pending:
@@ -144,7 +153,8 @@ def _resolve(chain_id: str, versions: list[Row], cutoff: dt.datetime | None) -> 
         effects = dataclasses.replace(effects, **dict.fromkeys(amounts))
     return dataclasses.replace(
         out, event_id=row["event_id"], status=row["status"], ts_effective=row["ts_effective"],
-        ts_known=_ts_known(row), ts_terms=_ts_terms(row), effective=effective,
+        ts_known=_ts_known(row), ts_terms=None if unpublished else _ts_terms(row),
+        effective=effective,
         stale_announced=row["status"] == "announced" and after, terms_pending=pending,
         late_discovered=_ts_known(first) > first["ts_effective"], effects=effects,
         affects=row.get("affects"), kind=row["kind"],

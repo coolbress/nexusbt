@@ -1,48 +1,51 @@
-"""A cash dividend at a session's start (spec 5.6.11): where its amount is known by the
-ex-date, a receivable for the holding at the previous close, which `_actions.pay` pays."""
+"""A cash dividend at a session's start (spec 5.6.11) for the holding at the previous close:
+where its amount is known, a receivable, which `_actions.pay` pays; else an entitlement of
+unknown amount, a receivable from the session whose start has the amount."""
 
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import datetime as dt
 import math
 from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
+import pyarrow as pa
 
 from nexusbt.accounting import _actions, _state
 from nexusbt.accounting._state import AccountState
-from nexusbt.contracts import ActionsAt, CapabilityError, Resolution
+from nexusbt.contracts import ActionsAt, CapabilityError, Resolution, SessionInputs
 
 #: The receivables table's `kind` of a cash dividend (4.6).
 CASH_DIVIDEND = 2
+#: 4.6 sends these to 5.6.11; only `cash_dividend` is booked yet.
+CASH_KINDS = ("cash_dividend", "special_dividend", "return_of_capital")
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
+def _in_effect(r: Resolution | None, at: ActionsAt) -> bool:
+    """`r` has effect at `at`'s session start, its terms published or not (5.3.3a (3), (4))."""
+    if r is None or not r.effective or r.ts_effective is None:
+        return False
+    return r.ts_effective <= at.ts_open
+
+
 def taking_effect(now: ActionsAt, before: ActionsAt) -> list[tuple[str, Resolution]]:
-    """The cash dividend chains, by chain id, that have effect at `now`'s session start and had
-    none at `before`'s, those whose terms are still unpublished included (5.3.3a (3), (4))."""
-
+    """The cash distribution chains, by chain id, that have effect at `now`'s session start and
+    had none at `before`'s: once each, whenever their amount is published."""
     return [(chain_id, r) for chain_id, r in now.actions.chains.items()
-            if r.kind == "cash_dividend" and r.effective and r.ts_effective is not None
-            and r.ts_effective <= now.ts_open
-            and not _actions._applies(before.actions.chains.get(chain_id), before)]  # fmt: skip
+            if r.kind in CASH_KINDS and _in_effect(r, now)
+            and not _in_effect(before.actions.chains.get(chain_id), before)]  # fmt: skip
 
 
-def book(state: AccountState, r: Resolution, i: int, held: int, minor_unit: int, *,
-         session: int, calendar: tuple[dt.date, ...], currency: str | None = None,
-         withholding: object = None) -> AccountState:  # fmt: skip
-    """The dividend `r` on `held` shares of instrument `i`, on the holding at the previous
-    close, at the ex-date's session: a receivable of `held x D`, rounded once and 0 included,
-    to be paid at the first session on or after the pay date. A pay date before the ex-date is
-    paid in this session (5.6.11); its `pay_before_ex` count and E30 are not written yet."""
-    if r.terms_pending:
-        raise NotImplementedError("a cash dividend whose amount is not yet published: T3.10a")
+def _refused(r: Resolution, held: int, withholding: object) -> None:
+    """What stops a dividend on `held` shares, whether its amount is known or not."""
     if held < 0:
         raise NotImplementedError("a cash dividend on a short holding: 5.6.11's obligation")
-    effects = r.effects
     rates = withholding.values() if isinstance(withholding, Mapping) else (withholding,)
-    if effects.gross_or_net != "net" and any(rate not in (None, 0) for rate in rates):
+    if r.effects.gross_or_net != "net" and any(rate not in (None, 0) for rate in rates):
         raise CapabilityError(
             what="a cash dividend with a withholding other than 0 is not built yet",
             where=f"[dividends] withholding, on dividend {r.chain_id} of {r.instrument_id}",
@@ -50,19 +53,84 @@ def book(state: AccountState, r: Resolution, i: int, held: int, minor_unit: int,
             fix="leave [dividends] withholding out of the config: it is 0 in every market",
             more="spec 5.6.11 and 6.6 E18; tickets T3.10 and T3.23",
             layer="config — [dividends] withholding")  # fmt: skip
+
+
+def _amount(held: int, cash: float, minor_unit: int) -> int:
+    """`held x D` in minor units, rounded once."""
+    return int(_state.round_minor(np.array([held * cash * 10.0**minor_unit]))[0])
+
+
+def book(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionInputs,
+         withholding: object = None) -> AccountState:  # fmt: skip
+    """The dividend `r`, its amount published, on `held` shares of instrument `i`: a
+    receivable of `held x D`, 0 included, to be paid at the first session on or after the pay
+    date. A pay date that has passed is paid in this session (5.6.11); the `pay_before_ex`
+    count and E30 are not written yet."""
+    _refused(r, held, withholding)
+    effects = r.effects
     cash = effects.cash_per_share
     if cash is None or not (math.isfinite(cash) and cash >= 0):
         raise NotImplementedError(f"a cash dividend whose cash_per_share is {cash}")
     if effects.pay_date is None or effects.pay_date_status not in (None, "observed", "estimated"):
         raise NotImplementedError(f"a cash dividend's pay date {effects.pay_date}"
                                   f" ({effects.pay_date_status}): T3.10")  # fmt: skip
-    if effects.currency is not None and effects.currency != currency:  # as #914 Decisions, 20
-        raise NotImplementedError(f"a cash dividend's cash in {effects.currency}, not {currency}")
-    if session >= len(calendar) or r.ts_terms is None:
+    if effects.currency is not None and effects.currency != inputs.currency:  # #914, 20
+        raise NotImplementedError(f"a cash dividend's cash in {effects.currency},"
+                                  f" not {inputs.currency}")  # fmt: skip
+    if inputs.session >= len(inputs.calendar) or r.ts_terms is None:
         raise AssertionError("a cash dividend without the calendar or its terms time")
-    amount = _state.round_minor(np.array([held * cash * 10.0**minor_unit]))
     # no session on or after it: the position after the last one, never reached
-    paid = max(bisect.bisect_left(calendar, effects.pay_date), session)
-    return _actions.owe(state, kind=CASH_DIVIDEND, instrument_idx=i, amount_minor=amount[0],
-                        pay_session=paid, estimated=effects.pay_date_status == "estimated",
-                        ts_known=(r.ts_terms - _EPOCH) // dt.timedelta(microseconds=1))  # fmt: skip
+    paid = max(bisect.bisect_left(inputs.calendar, effects.pay_date), inputs.session)
+    known = (r.ts_terms - _EPOCH) // dt.timedelta(microseconds=1)
+    return _actions.add_row(state, "receivable", kind=CASH_DIVIDEND, instrument_idx=i,
+                            amount_minor=_amount(held, cash, inputs.minor_unit),
+                            pay_session=paid, estimated=effects.pay_date_status == "estimated",
+                            ts_known=known)  # fmt: skip
+
+
+def entitle(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionInputs,
+            withholding: object = None) -> AccountState:  # fmt: skip
+    """An entitlement of unknown amount for `held` shares, that quantity fixed (5.3.3a (4)).
+    Its amount after the fact, for `nav_economic` alone (5.6.9), is the whole package's
+    version, 0 where that gives none. `ts_terms_expected` is -1: none is given."""
+    _refused(r, held, withholding)
+    if inputs.after_the_fact is None:
+        raise AssertionError("an entitlement of unknown amount without the resolver after the fact")
+    last = inputs.after_the_fact.chains.get(r.chain_id)
+    cash = last.effects.cash_per_share if last is not None and last.effective else None
+    amount = 0
+    if cash is not None and math.isfinite(cash) and cash >= 0:
+        amount = _amount(held, cash, inputs.minor_unit)
+    state = _actions.add_row(state, "entitlement", instrument_idx=i, qty=held,
+                             ts_terms_expected=-1, amount_minor=amount)  # fmt: skip
+    ids = state.entitlement_event_chain_id
+    ids = pa.concat_arrays([ids, pa.array([r.chain_id], ids.type)])
+    return dataclasses.replace(state, entitlement_event_chain_id=ids)
+
+
+def publish(state: AccountState, inputs: SessionInputs, withholding: object = None) -> AccountState:
+    """5.6.3 (1)(b): each entitlement whose amount is public by this session's start, that
+    instant included, becomes a receivable for its fixed quantity. One whose dividend no
+    longer has the effect it was made from stops."""
+    now, before = inputs.actions, inputs.before
+    ids = state.entitlement_event_chain_id.to_pylist()
+    if now is None or before is None or not ids:
+        return state
+    waiting = np.ones(len(ids), np.bool_)
+    for k, chain_id in enumerate(ids):
+        i = int(state.entitlement_instrument_idx[k])
+        r, was = now.actions.chains.get(chain_id), before.actions.chains.get(chain_id)
+        same = r is not None and _in_effect(r, now) and (r.kind, r.instrument_id) == (
+            "cash_dividend", inputs.instruments[i])  # fmt: skip
+        moved = was and r and _in_effect(was, before) and was.ts_effective != r.ts_effective
+        if r is None or not same or moved:
+            raise NotImplementedError("a dividend cancelled or changed before its amount: T3.10")
+        if not r.terms_pending:
+            waiting[k] = False
+            state = book(state, r, i, int(state.entitlement_qty[k]), inputs, withholding)
+    names = [f.name for f in dataclasses.fields(state) if f.name.startswith("entitlement_")]
+    kept: dict[str, Any] = {}
+    for name in names:
+        column = getattr(state, name)
+        kept[name] = column.filter(pa.array(waiting)) if name.endswith("_id") else column[waiting]
+    return dataclasses.replace(state, **kept)

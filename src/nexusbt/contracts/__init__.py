@@ -482,6 +482,9 @@ class SessionInputs:
     held_at_starts: tuple[tuple[int, dt.datetime, npt.NDArray[np.int64]], ...] = ()
     calendar: tuple[dt.date, ...] = ()  # the market's session dates by position, for pay dates
     currency: str | None = None  # the market's, which a corporate action's cash is checked by
+    # The resolver over the whole package (cutoff None), read for one thing: the amount after
+    # the fact of an entitlement of unknown amount, which no decision reads (5.6.9).
+    after_the_fact: ResolvedActions | None = None
 
 
 @dataclass(frozen=True, slots=True)
