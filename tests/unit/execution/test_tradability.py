@@ -4,6 +4,7 @@ buy of 100 decided at a close, due the next session. Expected values are written
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import replace
 
 import numpy as np
@@ -93,6 +94,14 @@ def test_halted_or_missing_bar_does_not_fill() -> None:
         assert error.parts["fix"] == UNSTATED_FIX
         assert error.layer == ("data — snapshot {} / bars / column obs_status / producer {}"
                                .format(*package))  # fmt: skip
+    # With the ids and the dates the runner gives, a person reads them (#912's note).
+    days = tuple(dt.date(2020, 1, d) for d in (6, 7, 8))
+    dated = replace(unstated, instruments=("KR:T00001",), calendar=days)
+    with pytest.raises(SnapshotError) as caught:
+        step_session(due(50.0, config), dated, config)
+    assert caught.value.parts["what"] == (
+        "a bar an order is due on has no obs_status: instrument KR:T00001, session 2020-01-08"
+    )
     # No bar at all, and a traded bar without a close for an order at the close: later tickets.
     for config_, inputs in ((config, bar(2, NAN, NAN, 50.0, NO_BAR)),
                             (at_close, bar(2, 50.0, NAN, 50.0))):  # fmt: skip

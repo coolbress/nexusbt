@@ -76,6 +76,26 @@ def _lots(table: pa.Table | None, ids: tuple[str, ...]) -> np.ndarray:
     return np.array(lots, np.int64)
 
 
+def _closes_before(snapshot: Snapshot, market: str, dates: np.ndarray,
+                   ids: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+    """Each of `ids`' last traded raw close on a session of `dates`, the calendar's sessions
+    before the view, and that session's calendar position: NaN and -1 without one."""
+    close, session = np.full(len(ids), np.nan), np.full(len(ids), -1, np.int64)
+    if not len(dates):
+        return close, session
+    past = snapshot.market_block(market, ("close",), dates)
+    rows = np.searchsorted(dates, past.dates)
+    values = past.values["close"]
+    traded = (past.obs_status == 0) & np.isfinite(values) & (values > 0)
+    for j, name in enumerate(ids):
+        if name in past.instrument_ids:
+            k = past.instrument_ids.index(name)
+            hit = np.flatnonzero(traded[:, k])
+            if len(hit):
+                close[j], session[j] = values[hit[-1], k], rows[hit[-1]]
+    return close, session
+
+
 def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -> MarketView:
     """`market`'s sessions from `start` to `end` of a snapshot opened for `backtest` (4.3:
     raw bars with `obs_status`, `corporate_actions`, `delistings`)."""
@@ -100,6 +120,7 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -
         raise NotImplementedError(f"market {market} under the generic pack: its minor unit")
     ids = block.instrument_ids
     halts = _halts(_rows(manifest, "tradability_daily"), ids, block.dates)
+    before, at = _closes_before(snapshot, market, calendar.dates[:begin], ids)
     return MarketView(
         market=market, snapshot_id=snapshot.id,
         producer=str(producer.get("name", "-")) if isinstance(producer, dict) else "-",
@@ -109,4 +130,5 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -
         lot=_lots(mine, ids), open_price=block.values["open"],
         close_price=block.values["close"], obs_status=block.obs_status,
         halted_full_day=halts, actions=_resolver(events), delistings=rows,
+        close_before=before, close_before_session=at,
     )  # fmt: skip

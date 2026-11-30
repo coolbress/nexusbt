@@ -522,7 +522,9 @@ class MarketView:
     `halted_full_day` `tradability_daily`'s flag, `None` without that table. `lot` is each
     instrument's `lot_size`, `minor_unit` and `currency` the market's. `actions(ts)` is the
     resolver over the market's corporate actions at instant `ts`, `None` the whole package;
-    `delistings` its TDS 5.13 rows, a column's value by its name."""
+    `delistings` its TDS 5.13 rows, a column's value by its name. `close_before` is each
+    instrument's last traded raw close of a session before `first`, and
+    `close_before_session` that session's position: NaN and -1 without one."""
 
     market: str
     snapshot_id: str
@@ -540,6 +542,8 @@ class MarketView:
     halted_full_day: npt.NDArray[np.bool_] | None
     actions: Callable[[dt.datetime | None], ResolvedActions]
     delistings: tuple[Mapping[str, Any], ...] = ()
+    close_before: npt.NDArray[np.float64] | None = None
+    close_before_session: npt.NDArray[np.int64] | None = None
 
 
 class EventSink(Protocol): ...
