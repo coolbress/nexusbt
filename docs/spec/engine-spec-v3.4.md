@@ -1790,7 +1790,7 @@ v1 fixes the definitions of this section as normative (the INV-08 wording, `Deci
 - Receivables table: `kind`, `instrument_idx`, `amount_minor[int64]`, `pay_session[int32]`, `estimated[bool]`, `ts_known[int64 us]`. Table of entitlements of unknown amount: `event_chain_id`, `instrument_idx`, `qty[int64]`, `ts_terms_expected`, the after-the-fact amount (for reports, not a decision input).
 - `seq` (event sequence number), `state_version` (ledger transaction, 5.9.6), `target_state` (`TargetState = (S_long, S_short, missing_streak)`, 5.5.3; always empty before T7.1), the sleeve state `ruined[bool]`·`ruined_session[int32]`, short collateral `reserved_minor[int64]` (5.6.7), the ledger manual-instruction table (5.9.6).
 - **Seam**: this state and the entry functions sit behind the Arrow-array seam (2.4) of `nx.accounting._state`.
-- **Checkpoint** = Arrow IPC (uncompressed) of the arrays above + a meta JSON (`schema = "nexusbt-checkpoint/1"`, the last processed session and phase, the snapshot ids, `state_version`). No pickle (2.6). The same state + the same input give the same result [INV-10].
+- **Checkpoint** = Arrow IPC (uncompressed) of the arrays above + a meta JSON (`schema = "nexusbt-checkpoint/1"`, the last processed session and phase, the snapshot ids, `state_version`). A checkpoint cut inside a session, at a phase boundary before `session_end`, also holds that session's order events and ledger entries so far, as a second Arrow IPC table beside the state's, since the loop settles a session's events at its end (5.6.2 "Why an order did not fill"); a cut at `session_end` leaves that table empty (the owner, 2026-12-01, #918). No pickle (2.6). The same state + the same input give the same result [INV-10].
 
 #### 5.6.2 Orders and status
 

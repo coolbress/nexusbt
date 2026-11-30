@@ -675,15 +675,29 @@ def _needed(state: AccountState, session: SessionInputs) -> _state.Flags:
     return needed
 
 
-def step_session(state: AccountState, session: SessionInputs, config: SimConfig) -> StepResult:
-    """One session of one sleeve through the seven phases; the orders are the state's order
-    table (5.6.1), and no other argument carries any (#918 Decisions, 1). A knob this version
-    does not apply stops it before the first phase (`refuse_unapplied`)."""
+@dataclasses.dataclass(frozen=True, slots=True)
+class Partial:
+    """A session run through phase `done` (`None`: none yet): the state then, the session's
+    order events and ledger entries so far, which the session's end settles (#918 Decisions,
+    8), and the state after each phase run since this session started or was resumed."""
+
+    state: AccountState
+    done: Phase | None = None
+    events: tuple[tuple[Phase, OrderEvent], ...] = ()
+    entries: tuple[Event, ...] = ()
+    after: tuple[AccountState, ...] = ()
+
+
+def run_phases(partial: Partial, session: SessionInputs, config: SimConfig,
+               through: Phase = Phase.SESSION_END) -> Partial:  # fmt: skip
+    """The phases of `session` after `partial.done`, through `through`, in 5.6.3's order."""
     refuse_unapplied(config)
-    after, events = [], []
-    entries: list[Event] = []
-    priced, status = _valued(session, np.zeros(len(state.qty), np.bool_))
+    state, done = partial.state, partial.done
+    events, entries, after = list(partial.events), list(partial.entries), list(partial.after)
+    priced, _ = _valued(session, np.zeros(len(state.qty), np.bool_))
     for phase, run in PHASES.items():
+        if (done is not None and phase <= done) or phase > through:
+            continue
         if phase is Phase.SESSION_START:
             state, made = _session_start(state, priced, config, entries)
             _valued(session, _needed(state, session))  # its own stops, and who left, come first
@@ -691,11 +705,29 @@ def step_session(state: AccountState, session: SessionInputs, config: SimConfig)
             state, made = run(state, priced, config)
         after.append(state)
         events += [(phase, event) for event in made]
-    if any(event.kind == "fill" for _, event in events):
+        done = phase
+    return Partial(state, done, tuple(events), tuple(entries), tuple(after))
+
+
+def finish(partial: Partial, session: SessionInputs) -> StepResult:
+    """The session's result once its last phase has run: its events settled (5.6.2, one reason
+    a session), its entries with `fill` where one filled, its value at `close_mark`."""
+    if partial.done is not Phase.SESSION_END:
+        raise AssertionError(f"session {session.session} finished after {partial.done}")
+    priced, status = _valued(session, np.zeros(len(partial.state.qty), np.bool_))
+    entries = list(partial.entries)
+    if any(event.kind == "fill" for _, event in partial.events):
         entries.append(Event("fill"))
-    worth = value_minor(state, priced)
-    return StepResult(state, tuple(after), one_reason(events), worth, priced.mark, status,
-                      tuple(entries))  # fmt: skip
+    worth = value_minor(partial.state, priced)
+    return StepResult(partial.state, partial.after, one_reason(list(partial.events)), worth,
+                      priced.mark, status, tuple(entries))  # fmt: skip
+
+
+def step_session(state: AccountState, session: SessionInputs, config: SimConfig) -> StepResult:
+    """One session of one sleeve through the seven phases; the orders are the state's order
+    table (5.6.1), and no other argument carries any (#918 Decisions, 1). A knob this version
+    does not apply stops it before the first phase (`refuse_unapplied`)."""
+    return finish(run_phases(Partial(state), session, config), session)
 
 
 def _left(event: OrderEvent) -> bool:

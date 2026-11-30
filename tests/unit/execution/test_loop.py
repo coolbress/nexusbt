@@ -16,7 +16,9 @@ import pyarrow as pa
 import pytest
 
 import nexusbt as nx
+import nexusbt.accounting as accounting
 import nexusbt.contracts as c
+import nexusbt.execution._loop as loop
 from nexusbt.accounting import AccountState
 from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
 from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
@@ -25,6 +27,7 @@ from nexusbt.execution import _orders as o
 from nexusbt.execution._feed import Feed
 from nexusbt.execution._loop import PHASES, one_reason
 from nexusbt.execution._orders import At, Side, Status, Tif
+from nexusbt.execution._resume import cut, restore
 from nexusbt.execution._simulate import simulate, weights
 from nexusbt.portfolio import build_targets
 from nexusbt.testing.synth import make_snapshot
@@ -376,3 +379,92 @@ def test_held_name_turning_nan_is_sold() -> None:
     assert sides == [(Side.BUY, 5_000, Status.FILLED), (Side.SELL, 5_000, Status.FILLED)]
     assert [int(s.state.qty[0]) for s in run.steps] == [0, 5_000, 0, 0, 0]
     assert state.qty.tolist() == [0, 5_000, 5_000]
+
+
+def resumed_week() -> tuple[c.TargetFrame, c.MarketView, AccountState]:
+    """X and Y at 100, X halted on Wednesday; 100 X held, no cash. Monday's decision takes Y,
+    Tuesday's X, Wednesday's Y again. Y pays 10.00 a share, ex Wednesday, paid Thursday."""
+    dividend = {"event_id": "D", "instrument_id": "Y", "kind": "cash_dividend",
+                "ts_effective": OPENS[2], "ts_announced": OPENS[0] - dt.timedelta(days=30),
+                "ts_terms_available": OPENS[0] - dt.timedelta(days=30), "status": "effective",
+                "revision_of": None, "cash_per_share": 10.0, "ratio_num": None,
+                "ratio_den": None, "pay_date": DAYS[3], "pay_date_status": None,
+                "currency": None, "gross_or_net": None}  # fmt: skip
+    view = flat(("X", "Y"), [dividend])
+    prices = view.open_price.copy()
+    prices[2, 0] = NAN
+    status = view.obs_status.copy()
+    status[2, 0] = 2  # halted
+    view = replace(view, open_price=prices, close_price=prices, obs_status=status)
+    picks = {DAYS[0]: {"Y": 1.0}, DAYS[1]: {"X": 1.0}, DAYS[2]: {"Y": 1.0}}
+    made = tuple(OPENS[DAYS.index(d)] + dt.timedelta(hours=7) for d in picks)
+    grid = c.DecisionGrid("KR", "XKRX", "KR_close", DAYS[0], DAYS[2], tuple(picks), made)
+    targets = build_targets(scores(picks), nx.top(1), grid)[0]
+    held = replace(AccountState.start(2, 0), qty=np.array([100, 0]),
+                   sellable_qty=np.array([100, 0]))  # fmt: skip
+    return targets, view, held
+
+
+def resume_at(cut_at: int, phase: Phase) -> list[StepResult]:
+    """The week, cut after `phase` of session `cut_at` into 5.6.1's bytes and resumed."""
+    targets, view, state = resumed_week()
+    feed, decided, results = Feed(view), weights(targets, view), []
+    for t in range(5):
+        inputs = feed.inputs(t, state, decided.get(t))
+        if t != cut_at:
+            result = step_session(state, inputs, SimConfig())
+        else:
+            before = loop.run_phases(loop.Partial(state), inputs, SimConfig(), phase)
+            back = restore(*cut(before, DAYS[t], ["s"]))
+            assert same(back.state, before.state)
+            if phase is Phase.SESSION_END:  # finished before the cut; the next starts anew
+                assert (back.events, back.entries) == ((), ())
+                result = loop.finish(before, inputs)
+            else:
+                assert repr((back.events, back.entries)) == repr((before.events, before.entries))
+                result = loop.finish(loop.run_phases(back, inputs, SimConfig()), inputs)
+        feed.seen(result)
+        results.append(result)
+        state = result.state
+    return results
+
+
+def test_resume_at_phase_boundary() -> None:
+    # Cases 4 and 5, INV-07, INV-10, #918 Decisions, 8.
+    targets, view, start = resumed_week()
+    whole = simulate(targets, view, SimConfig(), start, None).steps
+    told = [[(p.name, e.order_seq, e.kind, e.reason, e.qty) for p, e in s.events] for s in whole]
+    # Case 5: Tuesday's open sells 100 X for 10,000 and buys 100 Y with it.
+    assert [e for e in told[1] if e[0] == "OPEN"] == [("OPEN", 0, "fill", None, 100),
+                                                      ("OPEN", 1, "fill", None, 100)]  # fmt: skip
+    # Wednesday: the buy of 100 X blocked by the halt and replaced by that day's decision
+    # records `CANCELLED(replaced)` alone; the dividend of 1,000 is booked at its start and
+    # paid Thursday, which buys 110 Y with it.
+    assert [e for e in told[2] if e[1] == 3] == [("SESSION_START", 3, "ACCEPTED", None, 0),
+                                                 ("DECISION", 3, "CANCELLED", "replaced",
+                                                  100)]  # fmt: skip
+    assert whole[2].entries[0] == accounting.Event("distributions", 1_000)
+    assert (whole[3].state.cash_minor, whole[4].state.qty.tolist()) == (0, [0, 110])
+    # Cut after every phase of Wednesday, and after Tuesday's open: each session's events,
+    # entries, value and state as in one go; each fill and payment once.
+    for at, phase in [(1, Phase.OPEN), *((2, p) for p in Phase)]:
+        again = resume_at(at, phase)
+        for one, two in zip(whole, again, strict=True):
+            assert (repr(one.events), one.entries, one.value_minor) == (
+                repr(two.events), two.entries, two.value_minor), (at, phase)  # fmt: skip
+            assert same(one.state, two.state)
+    # Without the session's table, a resume after Wednesday's open loses that day's entries
+    # and its acceptance: the run is not the same (why the checkpoint holds it).
+    _, view, state = resumed_week()
+    feed, decided = Feed(view), weights(targets, view)
+    for t in range(2):
+        result = step_session(state, feed.inputs(t, state, decided.get(t)), SimConfig())
+        feed.seen(result)
+        state = result.state
+    inputs = feed.inputs(2, state, decided.get(2))
+    opened = loop.run_phases(loop.Partial(state), inputs, SimConfig(), Phase.OPEN)
+    cut_events = [(p.name, e.order_seq, e.kind, e.reason, e.qty) for p, e in opened.events]
+    assert ("OPEN", 3, "blocked", "halted", 100) in cut_events  # settled away at the end
+    bare = replace(opened, events=(), entries=())
+    lost = loop.finish(loop.run_phases(bare, inputs, SimConfig()), inputs)
+    assert lost.entries == () != whole[2].entries
