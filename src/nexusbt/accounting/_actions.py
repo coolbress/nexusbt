@@ -11,6 +11,7 @@ import bisect
 import dataclasses
 import datetime as dt
 import math
+from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
 
@@ -174,11 +175,13 @@ def convert_holding(
     session: int,
     locked_until_session: int = -1,
     free_ratio: Fraction | None = None,
+    new_terms: bool = False,
 ) -> tuple[AccountState, ShareChange]:
     """The holding of one instrument at the start of `session`, by `ratio`: `q'` in whole
     shares, the fraction paid in cash at `prev_close`, the previous raw close, in new-share
-    terms and rounded once (a short pays it), and `avg_cost` and the high-water close divided
-    by the ratio. The shares a long holding gains are not sellable before the start of
+    terms and rounded once (a short pays it), or as it is where it is a close `new_terms`
+    already, one after the event (#969 Decisions, 2), and `avg_cost` and the high-water
+    close divided by the ratio. The shares a long holding gains are not sellable before the start of
     `locked_until_session`, a stock dividend's or bonus issue's pay date under
     `bonus_shares_tradable = at_pay_date`; -1, or a session already here, locks none. The
     sellable shares are converted by `free_ratio` (the ratios of the date other than a
@@ -194,7 +197,8 @@ def convert_holding(
     if fraction:
         if not (math.isfinite(prev_close) and prev_close > 0):
             raise NotImplementedError("a fraction's cash without a previous raw close")
-        unrounded = _ratios.cash_in_lieu(held, fraction, ratio, prev_close, minor_unit)
+        by = Fraction(1) if new_terms else ratio
+        unrounded = _ratios.cash_in_lieu(held, fraction, by, prev_close, minor_unit)
     paid = int(_state.round_minor(np.array([unrounded]))[0])
     cash, shortfall = _state.book(state.cash_minor, paid)
     if shortfall:  # 5.6.7's list of mandatory obligations does not name it
@@ -221,10 +225,11 @@ def convert_holding(
 
 def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: float,
                   minor_unit: int, *, session: int, then: int,
-                  low: int = 0) -> AccountState:  # fmt: skip
+                  low: int = 0, new_terms: bool = False) -> AccountState:  # fmt: skip
     """An event applied late (#914 Decisions, 19): `then`, held at the effective session's
-    start, is converted; what was traded since stays. A short, a cost to split, or more
-    sold since, now or by `low` at a start between, than the conversion leaves to sell
+    start, is converted, its fraction paid by `prev_close` and `new_terms` as
+    `convert_holding` reads them; what was traded since stays. A short, a cost to split, or
+    more sold since, now or by `low` at a start between, than the conversion leaves to sell
     (#969 Decisions, 10) stops."""
     traded = NotImplementedError("a late share event on a holding traded since: T3.5c")
     since = int(state.qty[i]) - then
@@ -237,7 +242,8 @@ def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: floa
     qty, sellable = state.qty.copy(), state.sellable_qty.copy()
     qty[i], sellable[i] = qty[i] - since, sellable[i] - since
     state, _ = convert_holding(dataclasses.replace(state, qty=qty, sellable_qty=sellable), i,
-                               ratio, prev_close, minor_unit, session=session)  # fmt: skip
+                               ratio, prev_close, minor_unit, session=session,
+                               new_terms=new_terms)  # fmt: skip
     sold = min(since, low)  # a holding in the market could not have sold more
     if sold < 0 < then and min(int(state.qty[i]), int(state.sellable_qty[i])) + sold < 0:
         raise traded
@@ -245,6 +251,73 @@ def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: floa
     qty[i], sellable[i] = qty[i] + since, sellable[i] + since
     first[i] = opened if qty[i] else first[i]
     return dataclasses.replace(state, qty=qty, sellable_qty=sellable, opened_session=first)
+
+
+def convert_composed(state: AccountState, i: int, ratio: Fraction, prev_close: float,
+                     minor_unit: int, *, session: int, then: int, ends: int,
+                     new_terms: bool = False) -> AccountState:  # fmt: skip
+    """A late consolidation that alone leaves a fraction, with later share events applied
+    (#969 Decisions, 9): `then` is converted and its fraction paid, and the holding is
+    `ends`, which those events make of the result. Locked shares stop."""
+    if state.locked_until_session[i] >= 0 or state.sellable_qty[i] != state.qty[i]:
+        raise NotImplementedError("a late share event and another share event since, with a"
+                                  " fraction or cash: what was booked would change")  # fmt: skip
+    qty, sellable = state.qty.copy(), state.sellable_qty.copy()
+    qty[i] = sellable[i] = then
+    state, _ = convert_holding(dataclasses.replace(state, qty=qty, sellable_qty=sellable), i,
+                               ratio, prev_close, minor_unit, session=session,
+                               new_terms=new_terms)  # fmt: skip
+    qty, sellable = state.qty.copy(), state.sellable_qty.copy()
+    qty[i] = sellable[i] = ends
+    return dataclasses.replace(state, qty=qty, sellable_qty=sellable)
+
+
+def _split_took_effect(inputs: SessionInputs, i: int,
+                       within: Callable[[Resolution, dt.datetime], bool]) -> bool:  # fmt: skip
+    """A share event of instrument `i` that has effect, applied or not, is `within`."""
+    chains = () if inputs.actions is None else inputs.actions.actions.chains.values()
+    return any(r.kind in _ratios.SPLIT_TYPE and r.instrument_id == inputs.instruments[i]
+               and r.effective and r.ts_effective is not None and within(r, r.ts_effective)
+               for r in chains)  # fmt: skip
+
+
+def late_price(inputs: SessionInputs, i: int, first: int, due: Due) -> tuple[float, bool]:
+    """What a late event's fraction is paid by (#969 Decisions, 2), and whether that is in
+    the new shares' terms already: the valuation price of the session before the effective
+    one, `first`, which is its raw close or the last one with the factors since (5.6.3 (6));
+    where the data holds no close before, the first one traded from `first` on. NaN, which
+    stops a fraction: a session not given up to the one read, none traded yet, a halt
+    before `first` with an earlier split not published by then, whose factor the valuation
+    price cannot hold, or a first close after another share event took effect from the late
+    one's time on, which is in that one's terms too."""
+    effective, own = due.ts_effective, set(due.chain_id.split("+"))
+    starts = {n: ts for n, ts, _ in inputs.held_at_starts}
+    past = {n: (float(mark[i]), float(close[i])) for n, mark, close in inputs.past_prices}
+    mark, close = past.get(first - 1, (math.nan, math.nan))
+    if first - 1 not in past:
+        return math.nan, False
+    if mark > 0:
+        since = starts.get(first - 1)
+        unheld = not close > 0 and _split_took_effect(inputs, i, lambda r, at: at < effective
+            and (since is None or r.terms_pending or (r.ts_terms or since) > since))  # fmt: skip
+        return (math.nan if unheld else mark), False
+    later = range(first, inputs.session)  # a session not given ends the search
+    n = next((n for n in later if n not in past or past[n][1] > 0), -1)
+    until = starts.get(n)
+    if n not in past or until is None:
+        return math.nan, False
+    other = _split_took_effect(
+        inputs, i, lambda r, at: r.chain_id not in own and effective <= at <= until
+    )
+    return (math.nan if other else past[n][1]), True
+
+
+def close_before(inputs: SessionInputs, i: int) -> float:
+    """The previous session's traded raw close, NaN without one: what the fraction of an
+    event on time is paid by where a late one is applied at the same start (#969 Decisions,
+    12), as the valuation price may be in the terms from before the late one."""
+    last = inputs.session - 1
+    return next((float(c[i]) for n, _, c in inputs.past_prices if n == last), math.nan)
 
 
 def _applied_shares(inputs: SessionInputs, i: int,
@@ -318,7 +391,7 @@ def _dated(events: list[Resolution], policy: DecimalRatioPolicy) -> Dated:
 
 def kept_since(inputs: SessionInputs, i: int, qty: int, first: int, then: int,
                late: tuple[dt.datetime, Fraction] | None,
-               policy: DecimalRatioPolicy) -> int:  # fmt: skip
+               policy: DecimalRatioPolicy) -> tuple[int, int | None]:  # fmt: skip
     """The `then` that `convert_since` takes for a late event of instrument `i`, `late` its
     effective time and ratio, `qty` held now. `then`, held at the start of the effective
     session `first`, unless another share event of the name was applied from that start on.
@@ -328,7 +401,10 @@ def kept_since(inputs: SessionInputs, i: int, qty: int, first: int, then: int,
     fill's session is recorded), no cash from `first` on, and no fraction on any effective
     date, read one date at a time: on the account, with the late event first, nor as they
     all took effect; else it stops. With no `late`, its ratio not out yet, no fraction
-    stops it: only a trade, cash or a missing start."""
+    stops it: only a trade, cash or a missing start. The second value is None, but for one
+    case (Decisions, 9): the only fraction is the one a late consolidation leaves of `then`,
+    every other event having taken effect after it; it is then the holding they make of
+    that, which `convert_composed` takes."""
     if inputs.actions is None:
         raise AssertionError("a late share event without the resolver")
     starts = {n: (ts, int(held[i])) for n, ts, held in inputs.held_at_starts}
@@ -338,7 +414,7 @@ def kept_since(inputs: SessionInputs, i: int, qty: int, first: int, then: int,
     since = starts[first - 1][0]  # what was applied at `first` or later came after this
     others = [r for ready, r in booked if ready > since]
     if not others:
-        return then
+        return then, None
     what = "a late share event and another share event since"
     # One of them that took effect before `first`: a trade from its session on is in its shares.
     lo = min([first] + [min(n for n, (ts, _) in starts.items() if ts >= r.ts_effective)
@@ -347,7 +423,7 @@ def kept_since(inputs: SessionInputs, i: int, qty: int, first: int, then: int,
         raise NotImplementedError(f"{what}, without every session's holding since")
     # the holding with the late event first
     shares, left = _ratios.convert(then, Fraction(1) if late is None else late[1])
-    paid, fraction = False, bool(left)
+    paid, fraction = False, False  # `fraction`: one that is not the late event's of `then`
     for n in range(lo, inputs.session):
         previous, ts = starts[n - 1][0], starts[n][0]
         applied = [r for ready, r in booked if previous < ready <= ts]
@@ -360,11 +436,18 @@ def kept_since(inputs: SessionInputs, i: int, qty: int, first: int, then: int,
             paid = paid or (cash and starts[n][1] != 0)
             shares, with_late = in_effective_order(shares, dated)
             fraction = fraction or on_account or with_late
+    alone = late is not None and left and late[1] < 1 and not (paid or fraction)
+    if alone and late and all(r.ts_effective and r.ts_effective > late[0] for r in others):
+        # as they took effect, which may not be the order the others were applied in
+        ends, more = in_effective_order(_ratios.convert(then, late[1])[0], _dated(others, policy))
+        if not more:
+            return qty, ends
     if late is not None:  # and as the events took effect, the late one at its own date
+        fraction = fraction or bool(left)
         fraction = fraction or in_effective_order(then, [late, *_dated(others, policy)])[1]
     if paid or (late is not None and fraction):
         raise NotImplementedError(f"{what}, with a fraction or cash: what was booked would change")
-    return qty
+    return qty, None
 
 
 def pay_session(calendar: tuple[dt.date, ...], pay_date: dt.date | None, session: int) -> int:

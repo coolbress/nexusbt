@@ -124,6 +124,7 @@ def walk(
     traded: dict[int, int] | None = None,
     without: int | None = None,
     calendar: tuple[dt.date, ...] = (),
+    past: dict[int, tuple[float, float]] | None = None,
 ) -> AccountState:
     """Sessions `days` one after another, from the starts since Thursday (session -1): `traded`
     shares are added after that session, and `without`'s start is left out of the starts."""
@@ -132,10 +133,12 @@ def walk(
     for day in days:
         now = at(day, rows)
         given = tuple(s for s in starts if s[0] != without)
+        prices = tuple((n, np.array([mark]), np.array([close]))
+                       for n, (mark, close) in (past or {}).items() if n < day)  # fmt: skip
         inputs = SessionInputs(day, bar, bar, np.array([1000.0]), np.ones(1, np.int64), 0,
                                actions=now, before=at(day - 1, rows), instruments=("X",),
                                prev_mark=np.array([1000.0]), held_at_starts=given,
-                               calendar=calendar,
+                               calendar=calendar, past_prices=prices,
                                after_the_fact=ResolvedActions(resolve(table(rows), None).chains)
                                )  # fmt: skip
         starts.append((day, now.ts_open, state.qty))
@@ -179,11 +182,10 @@ def test_a_late_share_event_composes_with_the_others() -> None:
         walk(rows, without=1)
     # Nothing held and nothing traded stays nothing.
     assert int(walk(rows, 0).qty[0]) == 0
-    # A fraction in either order is cash that was booked, or would be, on another holding: 101
-    # shares by 1-for-2 on Monday; and a 1-for-2 applied late to 101 before a 2-for-1.
-    for first, second, opening in (((2, 1), (1, 2), 101), ((1, 2), (2, 1), 101)):
-        with pytest.raises(NotImplementedError, match="a fraction or cash"):
-            walk([split("A", 0, *first, late=1), split("B", 1, *second)], opening)
+    # A fraction the other event leaves is cash that was booked on another holding: 101
+    # shares by 1-for-2 on Monday. The late event's own is paid (Decisions, 9).
+    with pytest.raises(NotImplementedError, match="a fraction or cash"):
+        walk([split("A", 0, 2, 1, late=1), split("B", 1, 1, 2)], 101)
     # A capital reduction's cash since was booked on the shares without the late event.
     cut = event("B", "capital_reduction", 1, 1, 1, cash_per_share=10.0,
                 pay_date=dt.date(2020, 1, 9))  # fmt: skip
@@ -309,9 +311,15 @@ def test_a_late_and_an_on_time_event_at_one_start_compose() -> None:
     # A dividend ex Monday is per share before Monday's own events (5.6.11): on the 200.
     after = walk([*rows, paying(1)], days=(0, 1), calendar=CALENDAR)
     assert (int(after.qty[0]), after.entitlement_qty.tolist()) == (400, [200])
-    # A fraction the on-time one leaves is not priced: Friday's close may be in either terms.
-    with pytest.raises(NotImplementedError, match="without a previous raw close"):
-        walk([rows[0], split("B", 1, 1, 3)], days=(0, 1))
+    # Decisions, 12: a fraction the on-time one leaves is paid at Friday's traded close,
+    # 1,500: 200 to 66 shares, and 2/3 x 1,500 x 3 = 3,000. Without one it stops, whatever
+    # Friday's valuation price.
+    third = [rows[0], split("B", 1, 1, 3)]
+    after = walk(third, days=(0, 1), past={0: (1500.0, 1500.0)})
+    assert (int(after.qty[0]), after.cash_minor) == (66, 3_000)
+    for past in (None, {0: (1500.0, NAN)}):
+        with pytest.raises(NotImplementedError, match="without a previous raw close"):
+            walk(third, days=(0, 1), past=past)
     # Two dates at one start are read one by one. A 1-for-2, applied Monday with B 2-for-1,
     # and C 1-for-4, also of Friday, its ratio out Monday noon: Friday's 100 by 1/8 leave a
     # fraction, which the product of A and B would hide.
@@ -364,6 +372,78 @@ def test_a_dividend_counts_an_event_applied_late_on_its_ex_date(announced: bool)
     stop = "after two share events" if announced else "and a trade since"
     with pytest.raises(NotImplementedError, match=stop):
         walk(rows, days=(0, 1, 2, 3), traded={1: 50}, calendar=CALENDAR)
+
+
+#: (valuation price, traded close) of the sessions from Thursday: 1,000 that day, then more.
+PRICES = {-1: (1000.0, 1000.0), 0: (2000.0, 2000.0), 1: (2100.0, 2100.0), 2: (2200.0, 2200.0)}
+NONE = (NAN, NAN)
+
+
+def paid(state: AccountState) -> tuple[int, int]:
+    return int(state.qty[0]), state.cash_minor
+
+
+def test_a_late_events_fraction_is_paid_at_the_close_before_it() -> None:
+    # #969 Decisions, 2: 105 shares, a 1-for-2 effective Friday whose ratio comes Monday
+    # noon, Thursday's close 1,000: half a new share at 1,000 / 0.5, 1,000 won. A halt on
+    # Thursday leaves its valuation price. What was sold since stays sold.
+    rows = [split("A", 0, 1, 2, late=1)]
+    assert paid(walk(rows, 105, past=PRICES)) == (52, 1_000)
+    assert paid(walk(rows, 105, past=PRICES | {-1: (1000.0, NAN)})) == (52, 1_000)
+    assert paid(walk(rows, 105, traded={0: -10}, past=PRICES)) == (42, 1_000)
+    # No close before the event in the data: the first one after it, Monday's 2,100 here,
+    # not divided again: half a share, 1,050.
+    after = {-1: NONE, 0: NONE, 1: (2100.0, 2100.0)}
+    assert paid(walk(rows, 105, past=after)) == (52, 1_050)
+    # No close after it yet, or a session's prices not given, up to the one used: it stops.
+    for past in ({-1: NONE, 0: NONE, 1: NONE}, {0: PRICES[0]}, {-1: NONE, 1: PRICES[1]}):
+        with pytest.raises(NotImplementedError, match="without a previous raw close"):
+            walk(rows, 105, past=past)
+    # A first close after another share event took effect is in that one's terms too: with a
+    # 2-for-1 on Monday, Monday's close is not a price of the 1-for-2's new share.
+    both = [*rows, split("B", 1, 2, 1)]
+    with pytest.raises(NotImplementedError, match="without a previous raw close"):
+        walk(both, 105, past=after)
+    # A halt on Thursday and an earlier split still waiting: its valuation price cannot
+    # hold that split's factor, so it is not read.
+    thursday = {"ts_effective": dt.datetime(2020, 1, 2, tzinfo=dt.UTC),
+                "ts_terms_available": OPEN[4], "ts_announced": ANNOUNCED}  # fmt: skip
+    waits = [event("W", "split", 1, 3, 1, **thursday), *rows]
+    assert paid(walk(waits, 105, past=PRICES)) == (52, 1_000)
+    with pytest.raises(NotImplementedError, match="without a previous raw close"):
+        walk(waits, 105, past=PRICES | {-1: (1000.0, NAN)})
+    # A dividend gone ex since waits for the ratio: 52 shares, 26,000 (#915 Decisions, 13).
+    rows = [split("A", 0, 1, 2, late=2, ts_announced=ANNOUNCED), paying(1)]
+    state = walk(rows, 105, days=(0, 1, 2, 3), calendar=CALENDAR, past=PRICES)
+    assert (*paid(state), state.entitlement_amount_minor.tolist()) == (52, 1_000, [26_000])
+
+
+def test_a_late_consolidation_alone_leaving_a_fraction_composes() -> None:
+    # #969 Decisions, 9: 105 shares, a 1-for-2 effective Friday, late, a 2-for-1 on Monday
+    # already applied: 52 shares and 1,000 won, then 104 through the other one.
+    rows = [split("A", 0, 1, 2, late=1), split("B", 1, 2, 1)]
+    after = walk(rows, 105, past=PRICES)
+    assert (*paid(after), int(after.sellable_qty[0])) == (104, 1_000, 104)
+    # 1 share: nothing is left through either, and its half is paid.
+    after = walk(rows, 1, past=PRICES)
+    assert (*paid(after), int(after.opened_session[0])) == (0, 1_000, -1)
+    # As they took effect, not as applied: B 3-for-1 of Tuesday is applied before C, a
+    # 1-for-3 of Monday, late. 105 by A is 52, by C 17 and a third: C leaves a fraction too.
+    out_of_order = [split("A", 0, 1, 2, late=3), split("C", 1, 1, 3, late=2),
+                    split("B", 2, 3, 1)]  # fmt: skip
+    with pytest.raises(NotImplementedError, match="a fraction or cash"):
+        walk(out_of_order, 105, days=(0, 1, 2, 3, 4), calendar=CALENDAR, past=PRICES)
+    # A fraction of the other one too (on the 52, though not on the account's 105 x 3), a
+    # late split that is no consolidation, locked new shares, and a dividend between stop.
+    bonus = event("B", "bonus_issue", 1, 2, 1, pay_date=CALENDAR[4])
+    for other, opening in (
+        ([rows[0], split("B", 1, 1, 3)], 105),
+        ([split("A", 0, 3, 2, late=1), rows[1]], 105),
+        ([rows[0], bonus], 105),
+        ([split("A", 0, 1, 2, late=2, ts_announced=ANNOUNCED), rows[1], paying(1)], 105),
+    ):
+        with pytest.raises(NotImplementedError, match=r"a fraction or cash|two share events"):
+            walk(other, opening, days=(0, 1, 2, 3), calendar=CALENDAR, past=PRICES)
 
 
 def test_pending_order_rebased_at_the_session_start() -> None:
