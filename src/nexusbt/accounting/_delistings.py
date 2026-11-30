@@ -51,13 +51,15 @@ def leaving(inputs: SessionInputs) -> list[tuple[int, Mapping[str, Any]]]:
 
 
 def stop_left(state: AccountState, inputs: SessionInputs) -> None:
-    """Stops where a name whose terminal session has passed is held, or has an order with
-    quantity to fill: bought or ordered since, or made by a share event applied late."""
+    """Stops where a name whose terminal session has passed is held, or has an order due with
+    quantity to fill, as a share event applied late may make. One a decision made since is
+    `REJECTED(no_instrument)` by the loop when it is due, before this is read."""
     for i, x, _ in _exits(inputs):
-        live = state.order_remaining_qty[state.order_instrument_idx == i].any()
+        due = state.order_eligible_from_session <= inputs.session
+        live = state.order_remaining_qty[(state.order_instrument_idx == i) & due].any()
         if x < inputs.session and (state.qty[i] or live):
             raise NotImplementedError("a holding or a live order of a name after its terminal"
-                                      " session: 5.6.2's no_instrument")  # fmt: skip
+                                      " session")  # fmt: skip
 
 
 def not_built(inputs: SessionInputs, table: str, event: str, instrument_id: str, what: str,

@@ -56,19 +56,19 @@ def test_halted_or_missing_bar_does_not_fill() -> None:
             ("no_trade", 49.0, 102, quiet_bar)]  # fmt: skip
     for reason, close, shares, inputs in bars:
         result = step_session(due(close, config), inputs, config)
-        assert told(result) == [accepted, ("OPEN", "blocked", reason, 0)]
+        assert told(result) == [accepted, ("OPEN", "blocked", reason, shares)]  # #914, 21
         assert (result.state.cash_minor, result.state.qty.tolist()) == (1_000_000, [0])
         assert result.state.order_remaining_qty.tolist() == [shares]
     # Nor at the close, though the `no_trade` bar has a price there: the state comes first.
     at_close = SimConfig(at=ExecutionAtPolicy.CLOSE)
     result = step_session(due(49.0, at_close), quiet_bar, at_close)
-    assert told(result) == [accepted, ("CLOSE_FILL", "blocked", "no_trade", 0)]
+    assert told(result) == [accepted, ("CLOSE_FILL", "blocked", "no_trade", 102)]
     assert result.state.cash_minor == 1_000_000
     # An open of -1.00 or 0.00 is no price (4.4): `blocked(no_open)`, not a fill at the close of
     # 50.00, and the run goes on to the next session, whose open of 51.00 is read.
     for open_ in (-1.0, 0.0, NAN):
         result = step_session(due(50.0, config), bar(2, open_, 50.0, 50.0), config)
-        assert told(result) == [accepted, ("OPEN", "blocked", "no_open", 0)]
+        assert told(result) == [accepted, ("OPEN", "blocked", "no_open", 100)]
         assert result.state.cash_minor == 1_000_000
         later = step_session(result.state, bar(3, 51.0, 51.0, 51.0), config)
         assert [(e.kind, e.price, e.cash_minor) for _, e in later.events] == [
@@ -76,7 +76,7 @@ def test_halted_or_missing_bar_does_not_fill() -> None:
     # A day order that expires in such a session has its `blocked` event before `EXPIRED`.
     day = replace(config, tif="day")
     result = step_session(due(50.0, day), halted_bar, day)
-    assert told(result) == [accepted, ("OPEN", "blocked", "halted", 0),
+    assert told(result) == [accepted, ("OPEN", "blocked", "halted", 100),
                             ("CLOSE_MARK", "EXPIRED", "day_end", 100)]  # fmt: skip
     # Replaced in that session: the decision's event is the session's one reason (5.6.2).
     again = replace(halted_bar, weight=np.array([0.3]))

@@ -76,7 +76,7 @@ def test_phase_order_skeleton() -> None:
     three = step_session(two.state, halted, config)
     assert told(three) == [("SESSION_START", 1, "ACCEPTED", None, 0),
                            ("SESSION_START", 2, "ACCEPTED", None, 0),
-                           ("OPEN", 1, "blocked", "no_open", 0),  # #912: why it waits
+                           ("OPEN", 1, "blocked", "no_open", 5_000),  # #912; #914, 21
                            ("OPEN", 2, "fill", None, 10_400)]  # fmt: skip
     assert (three.state.cash_minor, three.value_minor) == (74_000, 1_040_000)
     assert three.state.order_age_sessions.tolist() == [0, 1, 0]
@@ -100,16 +100,16 @@ def test_phase_order_skeleton() -> None:
         (5_000, 0, 5_000, 0), (3_000, 0, 0, 3_000))  # fmt: skip
     # Expiry at `close_mark`: a day order at the end of its session, a GTC order at its age.
     day = run(start, replace(config, tif="day"), decided, session(2, off, off, [100, 50]))
-    assert told(day)[1:] == [("OPEN", 0, "blocked", "no_open", 0),  # #912: before `EXPIRED`
+    assert told(day)[1:] == [("OPEN", 0, "blocked", "no_open", 5_000),  # before `EXPIRED`
                              ("CLOSE_MARK", 0, "EXPIRED", "day_end", 5_000)]  # fmt: skip
     wait = session(2, off, off, [100, 50]), session(3, off, off, [100, 50])
     old = run(start, replace(config, max_age_sessions=2), decided, *wait)
-    assert told(old) == [("OPEN", 0, "blocked", "no_open", 0),
+    assert told(old) == [("OPEN", 0, "blocked", "no_open", 5_000),
                          ("CLOSE_MARK", 0, "EXPIRED", "max_age", 5_000)]  # fmt: skip
     assert (quantities(old.state, 0), int(old.state.order_age_sessions[0])) == (
         (5_000, 0, 5_000, 0), 2)  # fmt: skip
     ageless = run(start, replace(config, max_age_sessions=None), decided, *wait)
-    assert told(ageless) == [("OPEN", 0, "blocked", "no_open", 0)]  # it waits, and does not end
+    assert told(ageless) == [("OPEN", 0, "blocked", "no_open", 5_000)]  # it waits, not ends
     # `decision_price` is the price the quantity was sized with (#911 Decisions): 10 X held,
     # no bar on the day of the decision, the last close 12,000, X out of the target.
     held = replace(AccountState.start(2, 0), qty=np.array([10, 0]), sellable_qty=np.array([10, 0]))
@@ -147,6 +147,39 @@ def test_one_reason_reads_a_rebase_that_cancelled() -> None:
         events = [(Phase.SESSION_START, rebased), (Phase.OPEN, waits)]
         assert len(one_reason(events)) == kept
         assert one_reason(events)[0] == (Phase.SESSION_START, rebased)
+
+
+def test_one_reason_keeps_every_quantity_event() -> None:
+    # #918 Decisions, 5: a buy of 105 rebased by a 1-for-10 consolidation to 10, 5 to
+    # `split_fraction`; the cash buys 8 at the open and 2 go to `insufficient_cash`. Both
+    # rows stay, adding to the 7 cancelled; the last is the session's reason, the reports'.
+    e = o.OrderEvent
+    rebased = (Phase.SESSION_START, e(0, "order_rebased", "split_fraction", 5, Status.ACCEPTED))
+    bought = (Phase.OPEN, e(0, "fill", None, 8, Status.PARTIALLY_FILLED))
+    short = (Phase.OPEN, e(0, "qty_cancelled", "insufficient_cash", 2, Status.FILLED))
+    kept = one_reason([rebased, bought, short])
+    assert kept == (rebased, bought, short)
+    assert sum(ev.qty for _, ev in kept if ev.reason) == 7
+    # A consolidation that takes an order of 5 to 0: its rebase (5) and its end (0) both stay.
+    to_zero = [
+        (Phase.SESSION_START, e(3, "order_rebased", "split_fraction", 5, Status.ACCEPTED)),
+        (Phase.SESSION_START, e(3, "CANCELLED", "split_fraction", 0, Status.CANCELLED)),
+    ]
+    assert one_reason(to_zero) == tuple(to_zero)
+    # An exit order resized smaller is such an event too (5.6.2): a `blocked` one is dropped.
+    resized = (Phase.SESSION_START, e(4, "exit_resized", "exit_resized", 30, Status.ACCEPTED))
+    blocked = (Phase.OPEN, e(4, "blocked", "halted", 70, Status.ACCEPTED))
+    assert one_reason([resized, blocked]) == (resized,)
+    # #914's note: a rebase with no reason, then 50 of a sell blocked as `not_sellable`: the
+    # rebase moved no quantity out, so the `blocked` event is the reason, and both are kept.
+    plain = (Phase.SESSION_START, e(1, "order_rebased", None, 0, Status.ACCEPTED))
+    sellable = (Phase.OPEN, e(1, "fill", None, 100, Status.PARTIALLY_FILLED))
+    over = (Phase.OPEN, e(1, "blocked", "not_sellable", 50, Status.PARTIALLY_FILLED))
+    assert one_reason([plain, sellable, over]) == (plain, sellable, over)
+    # A halted order of 100 that a new decision replaces: its `CANCELLED` event, no `blocked`.
+    halted = (Phase.OPEN, e(2, "blocked", "halted", 100, Status.ACCEPTED))
+    replaced = (Phase.DECISION, e(2, "CANCELLED", "replaced", 100, Status.CANCELLED))
+    assert one_reason([halted, rebased, replaced]) == (rebased, replaced)
 
 
 def test_new_stock_dividend_shares_sell_at_the_pay_dates_open() -> None:
