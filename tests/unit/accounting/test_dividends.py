@@ -240,8 +240,13 @@ def test_amendment_after_the_amount_is_booked_E18() -> None:  # noqa: N802 - pla
     with pytest.raises(CapabilityError) as raised:
         step(state, 4, [first, later(first, OPEN[4], cash_per_share=600.0)], HELD | {3: 100})
     assert (raised.value.code, raised.value.parts["where"], raised.value.layer) == (
-        "E18", "corporate_actions, on dividend D of X",
+        "E18", "corporate_actions, on dividend D of X, read at the session of 2024-04-03",
         "config — corporate_actions dividend D")  # fmt: skip
+    # Under a withholding, a booked `net` amount that turns `gross` is another amount.
+    net, taxed = dividend(gross_or_net="net"), SimConfig(withholding={"KR": 0.15})
+    state = step(holding(100), MONDAY, [net], config=taxed).state
+    with pytest.raises(CapabilityError, match="already booked"):
+        step(state, 3, [net, later(net, OPEN[3], gross_or_net="gross")], HELD, config=taxed)
     # Not E18, 1: nothing held at the ex-date, bought since or never.
     first = dividend()
     amended = [first, later(first, OPEN[3], cash_per_share=600.0)]
@@ -262,9 +267,14 @@ def test_amendment_after_the_amount_is_booked_E18() -> None:  # noqa: N802 - pla
     same = [first, later(first, OPEN[3], gross_or_net="gross")]
     assert booked(step(state, 3, same, HELD).state) == (0, [50_000])
     moved = [first, later(first, OPEN[3], pay_date=DAYS[3])]
-    for rows, held_at in ((moved, HELD), (amended, None)):
+    unsaid = [first, later(first, OPEN[3], ts_terms_available=OPEN[4])]  # its amount to come
+    for rows, held_at in ((moved, HELD), (amended, None), (unsaid, HELD)):
         with pytest.raises(NotImplementedError, match=CHANGED):
             step(state, 3, rows, held_at)
+    # A chain that turns into another kind stops, held or not.
+    split = [first, later(first, OPEN[3], kind="split", ratio_num=2, ratio_den=1)]
+    with pytest.raises(NotImplementedError, match=CHANGED):
+        step(holding(0), 3, split, {1: 0, MONDAY: 0})
 
 
 def test_dividend_learned_after_the_ex_date_held_E18() -> None:  # noqa: N802 - plan's name

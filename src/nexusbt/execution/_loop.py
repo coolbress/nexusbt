@@ -87,13 +87,15 @@ def _held_through(state: AccountState, session: SessionInputs, held: _state.I64,
     return None if held[i] or (state.order_instrument_idx == i).any() else False
 
 
-def _changed_dividends(state: AccountState, session: SessionInputs, held: _state.I64) -> None:
+def _changed_dividends(state: AccountState, session: SessionInputs, held: _state.I64,
+                       config: SimConfig) -> None:  # fmt: skip
     """A cash dividend changed after its amount had effect stops where it was booked, the name
     held at its ex-date (5.3.3a (7)): E18 for another amount or a cancellation (#901). Any
     other change, or a holding not known, stops without choosing."""
     if session.actions is None or session.before is None:
         return
-    for was, r, corrected in _dividends.changed(session.actions, session.before):
+    changes = _dividends.changed(session.actions, session.before, config.withholding)
+    for was, r, corrected in changes:
         read = [was]
         if r.effective and r.ts_effective and r.ts_effective <= session.actions.ts_open:
             read.append(r)  # a name or an ex-date it may have moved to
@@ -107,7 +109,7 @@ def _changed_dividends(state: AccountState, session: SessionInputs, held: _state
             continue
         if corrected and holdings[0]:
             raise _dividends.not_built(
-                was, "a change to a cash dividend already booked",
+                was, session, "a change to a cash dividend already booked",
                 "5.3.3a (7) corrects what was booked, and going on would keep the old amount",
                 "5.3.3a (7)")  # fmt: skip
         raise NotImplementedError("a version that changes after it took effect: 5.3.3a (7)")
@@ -148,7 +150,7 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
             had = _held_through(state, session, held, i, r.ts_effective)
             if had and r.late_discovered:
                 raise _dividends.not_built(
-                    r, "a cash dividend first known after its ex-date",
+                    r, session, "a cash dividend first known after its ex-date",
                     f"{r.instrument_id} was held at the close before the ex-date, and going on"
                     " would leave its entitlement out", "5.3.3a (10)")  # fmt: skip
             if had is not False:
@@ -216,7 +218,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         for row in np.flatnonzero(live).tolist():
             state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
             events += made
-    _changed_dividends(state, session, held)
+    _changed_dividends(state, session, held, config)
     state = _book_dividends(state, session, held, paying, config)
     state = _dividends.publish(state, session, config.withholding)  # (b)
     state = _actions.pay(state, session.session)  # (c)

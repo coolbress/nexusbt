@@ -466,7 +466,8 @@ class SessionInputs:
     and `before` is then not read either); `instruments` are the block's `instrument_id`s by
     position, and `prev_mark` the previous session's `mark`, the price of a fraction of a
     share (5.6.10). `held_at_starts`: (session, `ts_open`, `qty` before (a)) back to the session
-    before a late event's effective one (5.3.3a (6), (10)); before the run, its first holding."""
+    before a late event's effective one (5.3.3a (6), (10)), or a changed cash dividend's
+    ex-date (7); before the run, its first holding."""
 
     session: int
     open_price: npt.NDArray[np.float64]

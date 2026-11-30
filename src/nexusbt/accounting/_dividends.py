@@ -37,7 +37,16 @@ def taking_effect(now: ActionsAt, before: ActionsAt) -> list[tuple[str, Resoluti
             and not _in_effect(before.actions.chains.get(chain_id), before)]  # fmt: skip
 
 
-def changed(now: ActionsAt, before: ActionsAt) -> list[tuple[Resolution, Resolution, bool]]:
+def _taxed(r: Resolution, withholding: object) -> bool:
+    """5.6.11: a withholding other than 0 is taken from `r`: not from a return of capital,
+    nor where the amount is already `net`."""
+    rates = withholding.values() if isinstance(withholding, Mapping) else (withholding,)
+    taxable = r.kind != "return_of_capital" and r.effects.gross_or_net != "net"
+    return taxable and any(rate not in (None, 0) for rate in rates)
+
+
+def changed(now: ActionsAt, before: ActionsAt,
+            withholding: object = None) -> list[tuple[Resolution, Resolution, bool]]:  # fmt: skip
     """The cash distribution chains whose amount had effect at `before`'s session start and
     that differ now in what was read from them: (as it was, as it is, whether it is 5.3.3a
     (7)'s other amount or cancellation, with the name, kind and ex-date as they were)."""
@@ -49,21 +58,24 @@ def changed(now: ActionsAt, before: ActionsAt) -> list[tuple[Resolution, Resolut
         same = (r.kind, r.instrument_id, r.ts_effective) == (
             was.kind, was.instrument_id, was.ts_effective)  # fmt: skip
         applies = _actions._applies(r, now)
-        if same and applies and _actions._booked(r) == _actions._booked(was):
+        retaxed = applies and _taxed(r, withholding) != _taxed(was, withholding)
+        if same and applies and not retaxed and _actions._booked(r) == _actions._booked(was):
             continue
-        other = applies and r.effects.cash_per_share != was.effects.cash_per_share
+        other = applies and (retaxed or r.effects.cash_per_share != was.effects.cash_per_share)
         out.append((was, r, r.status == "cancelled" or (same and other)))
     return out
 
 
-def not_built(r: Resolution, what: str, why: str, clause: str) -> CapabilityError:
+def not_built(r: Resolution, inputs: SessionInputs, what: str, why: str,
+              clause: str) -> CapabilityError:  # fmt: skip
     """M1b's E18 for what T3.10 builds on a held cash distribution."""
+    day = str(inputs.calendar[inputs.session]) if inputs.calendar else f"{inputs.session}"
     return CapabilityError(
         what=f"{what} is not built yet",
-        where=f"corporate_actions, on dividend {r.chain_id} of {r.instrument_id}",
+        where=f"corporate_actions, on dividend {r.chain_id} of {r.instrument_id},"
+        f" read at the session of {day}",
         why=why,
-        fix=f"end the run before the session that reads this version, or leave"
-        f" {r.instrument_id} out of the strategy's universe",
+        fix=f"end the run before {day}, or leave {r.instrument_id} out of the strategy's universe",
         more=f"spec {clause}, 5.6.11 and 6.6 E18; ticket T3.10",
         layer=f"config — corporate_actions dividend {r.chain_id}",
     )
@@ -73,9 +85,7 @@ def _refused(r: Resolution, held: int, withholding: object) -> None:
     """What stops a dividend on `held` shares, whether its amount is known or not."""
     if held < 0:
         raise NotImplementedError("a cash dividend on a short holding: 5.6.11's obligation")
-    rates = withholding.values() if isinstance(withholding, Mapping) else (withholding,)
-    taxed = r.kind != "return_of_capital" and r.effects.gross_or_net != "net"  # 5.6.11
-    if taxed and any(rate not in (None, 0) for rate in rates):
+    if _taxed(r, withholding):
         raise CapabilityError(
             what="a cash dividend with a withholding other than 0 is not built yet",
             where=f"[dividends] withholding, on dividend {r.chain_id} of {r.instrument_id}",

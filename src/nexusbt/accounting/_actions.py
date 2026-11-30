@@ -88,8 +88,9 @@ def due_events(
         was = before.actions.chains.get(chain_id)
         if was is not None and _applies(was, before):  # applied before: not again
             same = _booked(r) == _booked(was)
-            # amended, cancelled or pending again; a cash distribution's is `_dividends`' to read
-            if was.kind not in CASH_KINDS and not (_applies(r, now) and same):
+            # amended, cancelled or pending again; a cash distribution's that stays one is
+            # `_dividends`' to read
+            if not {was.kind, r.kind} <= CASH_KINDS.keys() and not (_applies(r, now) and same):
                 raise NotImplementedError("a version that changes after it took effect: 5.3.3a (7)")
             continue
         if not _applies(r, now):
