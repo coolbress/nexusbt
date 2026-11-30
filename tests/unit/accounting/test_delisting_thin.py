@@ -105,6 +105,19 @@ def test_delisting_off_its_terminal_session_or_not_held_does_not_stop() -> None:
     assert step(100, delistings=(other,)).state.qty.tolist() == [100]
 
 
+def test_delisting_with_an_order_still_live_stops() -> None:
+    # Nothing held, a buy of 100 due at Monday's open: not filled as X leaves.
+    state = o.add(AccountState.start(1, 2_000_000), instrument_idx=0, side=Side.BUY,
+                  requested_qty=100, decision_price=1e4, eligible_from_session=MONDAY)  # fmt: skip
+    bar = np.array([10_000.0])
+    inputs = SessionInputs(MONDAY, bar, bar, bar, np.ones(1, np.int64), 0, instruments=("X",),
+                           calendar=DAYS, delistings=(exit_row(),))  # fmt: skip
+    with pytest.raises(NotImplementedError, match="of a live order"):
+        step_session(state, None, inputs, SimConfig())
+    ended, _ = o.cancel(state, 0, "replaced")  # an order with nothing left: no stop
+    assert step_session(ended, None, inputs, SimConfig()).state.qty.tolist() == [0]
+
+
 @pytest.mark.parametrize(("qty", "row", "what"), [
     (-100, exit_row(), "short holding"),
     (100, exit_row(handled_by_event_id="M"), "a corporate action handles"),

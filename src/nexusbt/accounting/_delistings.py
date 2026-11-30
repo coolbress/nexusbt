@@ -41,10 +41,13 @@ def not_built(inputs: SessionInputs, table: str, event: str, instrument_id: str,
 def stop_held(state: AccountState, inputs: SessionInputs) -> None:
     """Stops where a name held at the start of its terminal session leaves: E18 where its exit
     value was not observed, `estimated` or `unobserved` under every `[delisting] policy`
-    (#916 Decisions, 1). No holding is removed yet."""
+    (#916 Decisions, 1). No holding is removed and no order cancelled yet, so one of a name
+    not held that still has quantity to fill stops too: it would fill as the name leaves."""
     for i, row in leaving(inputs):
         held = int(state.qty[i])
         if held == 0:
+            if state.order_remaining_qty[state.order_instrument_idx == i].any():
+                raise NotImplementedError("a delisting's CANCELLED(delisted) of a live order")
             continue
         if held < 0:
             raise NotImplementedError("a delisting of a short holding: 5.6.13's obligation")
