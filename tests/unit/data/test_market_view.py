@@ -76,10 +76,13 @@ def test_market_view_stops_where_it_would_choose(tmp_path: Path) -> None:
     # A null lot takes the pack's lot with an assumptions line and a 0 is E13 (G-133): T3.13c
     # builds it, so the view stops rather than read either as 1.
     ids = ("A", "B")
-    for lots in ([10.0, None], [10.0, 0.0], [10.0, 2.5]):
+    for lots in ([10.0, None], [10.0, 0.0], [10.0, 2.5], [10.0, -10.0], [10.0, np.nan],
+                 [10.0, np.inf]):  # fmt: skip
         table = pa.table({"instrument_id": list(ids), "lot_size": lots})
         with pytest.raises(NotImplementedError, match=r"E13, T3\.13c"):
             _view._lots(table, ids)
+    with pytest.raises(NotImplementedError, match=r"E13, T3\.13c"):  # B has no row
+        _view._lots(pa.table({"instrument_id": ["A"], "lot_size": [10.0]}), ids)
     assert _view._lots(pa.table({"instrument_id": ["A"], "lot_size": [10.0]}), ("A",)).tolist() == [
         10]  # fmt: skip
     # A market under the generic pack (`allow_untested`): its minor unit has no source yet.

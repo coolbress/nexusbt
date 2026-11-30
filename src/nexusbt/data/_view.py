@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import functools
+import math
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -69,7 +70,7 @@ def _lots(table: pa.Table | None, ids: tuple[str, ...]) -> np.ndarray:
     if table is not None:
         given = dict(zip(table[ID].to_pylist(), table["lot_size"].to_pylist(), strict=True))
     lots = [given.get(i) for i in ids]
-    if any(lot is None or lot < 1 or lot != int(lot) for lot in lots):
+    if any(lot is None or not math.isfinite(lot) or lot < 1 or lot != int(lot) for lot in lots):
         raise NotImplementedError("a lot_size that is null, or no positive whole number:"
                                   " the pack's lot or E13, T3.13c")  # fmt: skip
     return np.array(lots, np.int64)
