@@ -523,7 +523,7 @@ class MarketView:
     instrument's `lot_size`, `minor_unit` and `currency` the market's. `actions(ts)` is the
     resolver over the market's corporate actions at instant `ts`, `None` the whole package;
     `delistings` its TDS 5.13 rows, a column's value by its name. `close_before` is each
-    instrument's last traded raw close of a session before `first`, and
+    instrument's last valid raw close (above 0) of a session before `first`, and
     `close_before_session` that session's position: NaN and -1 without one."""
 
     market: str

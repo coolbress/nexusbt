@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from nexusbt.accounting import AccountState
+from nexusbt.contracts import MarketView, ResolvedActions
 from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
 from nexusbt.execution import SimConfig, step_session
 from nexusbt.execution._feed import Feed
@@ -26,6 +27,35 @@ EXIT = {"dataset": "delistings", "instrument_id": "KR:T00003",
 def _us(day: dt.date) -> int:
     return (dt.datetime(day.year, day.month, day.day, tzinfo=dt.UTC) - dt.datetime(
         1970, 1, 1, tzinfo=dt.UTC)) // dt.timedelta(microseconds=1)  # fmt: skip
+
+
+def test_a_reference_close_is_the_last_valid_close() -> None:
+    # One name in won: traded at 100 on the 6th, `no_trade` with a reference close of 101 on
+    # the 7th, halted on the 8th. The loop values the 7th at 101 (a close above 0, 5.6.3 (6)),
+    # so the 8th's last close is 101 from the 7th, not 100: the value does not jump back.
+    # `past_prices` keeps the traded close only, NaN on the 7th.
+    days = tuple(dt.date(2020, 1, d) for d in (6, 7, 8))
+    view = MarketView(
+        market="KR", snapshot_id="s", producer="p", currency="KRW", minor_unit=0,
+        calendar=days, ts_open=tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC)
+                                     for d in days),
+        first=0, instruments=("X",), lot=np.ones(1, np.int64),
+        open_price=np.array([[100.0], [np.nan], [np.nan]]),
+        close_price=np.array([[100.0], [101.0], [np.nan]]),
+        obs_status=np.array([[0], [1], [2]], np.int8), halted_full_day=None,
+        actions=lambda ts: ResolvedActions({}),
+    )  # fmt: skip
+    feed, state = Feed(view), AccountState.start(1, 0)
+    for t in (0, 1):
+        feed.seen(step_session(state, feed.inputs(t, state), SimConfig()))
+    eighth = feed.inputs(2, state)
+    assert eighth.last_close is not None
+    assert eighth.last_close_open_us is not None
+    assert (eighth.last_close.tolist(), eighth.last_close_open_us.tolist()) == (
+        [101.0], [_us(days[1])])  # fmt: skip
+    assert [(n, c.tolist()) for n, _, c in eighth.past_prices][1][0] == 1
+    assert np.isnan(eighth.past_prices[1][2][0])
+    assert [n for n, _, _ in eighth.held_at_starts] == [0, 1, 2]  # no session before the 6th
 
 
 def test_feed_gives_each_session_and_its_history(tmp_path: Path) -> None:
@@ -69,7 +99,8 @@ def test_feed_gives_each_session_and_its_history(tmp_path: Path) -> None:
     assert first.last_close.tolist() == view.close_before.tolist()
     assert first.last_close_open_us.tolist() == [
         _us(view.calendar[t]) for t in view.close_before_session.tolist()]  # fmt: skip
-    assert [(n, ts) for n, ts, _ in first.held_at_starts] == [(2, view.ts_open[2])]
+    before_run = [(1, view.ts_open[1]), (2, view.ts_open[2])]  # the session before: holding 0
+    assert [(n, ts) for n, ts, _ in first.held_at_starts] == before_run
     # On the 8th: KR:T00002's last close is the 7th's, with the 7th's start; the previous
     # session's valuation prices; every start so far with its holdings.
     assert halted.last_close is not None
@@ -78,9 +109,9 @@ def test_feed_gives_each_session_and_its_history(tmp_path: Path) -> None:
     assert halted.last_close_open_us[1] == _us(dt.date(2020, 1, 7))
     assert halted.prev_mark is not None
     assert halted.prev_mark.tolist() == marks[1].tolist()
-    assert [n for n, _, _ in halted.held_at_starts] == [2, 3, 4]
+    assert [n for n, _, _ in halted.held_at_starts] == [1, 2, 3, 4]
     assert [q.tolist() for _, _, q in halted.held_at_starts] == [
-        s.qty.tolist() for s in states[:3]]  # fmt: skip
+        s.qty.tolist() for s in states[:1] + states[:3]]  # fmt: skip
     assert states[2].qty.tolist()[1:] != [0, 0]  # bought at the 7th's open
     assert [n for n, _, _ in halted.past_prices] == [2, 3]
     # The halted name is valued at its stale close on the 8th (5.6.3 (6)), and on the 9th

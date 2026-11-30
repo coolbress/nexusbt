@@ -32,10 +32,11 @@ class Feed:
     """`inputs(t, state, weight)` gives session `t`, a calendar position, with the holdings
     `state` has at its start; `seen(result)` takes what the loop made of it. Sessions go one
     after another from `view.first`. The history it gives the loop is the whole run's:
-    `held_at_starts` every session's start, `past_prices` every session's mark and traded
-    raw close, `last_close` each name's last traded raw close of an earlier session in the
-    run (NaN before its first) with that session's start (5.6.3 (6)), and `prev_mark` the
-    previous session's valuation prices (`None` at the run's first session)."""
+    `held_at_starts` every session's start, the session before the run's with its first
+    holding; `past_prices` every session's mark and traded raw close; `last_close` each
+    name's last valid raw close (above 0, as the loop values at) of an earlier session, from
+    before the run on (`MarketView.close_before`), with that session's start (5.6.3 (6));
+    and `prev_mark` the previous session's valuation prices (`None` at the run's first)."""
 
     view: MarketView
     next_session: int = -1
@@ -69,6 +70,8 @@ class Feed:
         v, row = self.view, t - self.view.first
         if not 0 <= row < len(v.open_price):
             raise AssertionError(f"session {t} is outside the view")
+        if not self.starts and t > 0:  # before the run, its first holding (`SessionInputs`)
+            self.starts.append((t - 1, v.ts_open[t - 1], state.qty.copy()))
         self.starts.append((t, v.ts_open[t], state.qty.copy()))
         close = v.close_price[row]
         self.pending = SessionInputs(
@@ -93,8 +96,9 @@ class Feed:
             raise AssertionError("seen() without a session given by inputs()")
         status = inputs.obs_status if inputs.obs_status is not None else 0
         close = inputs.close_price
-        traded = (status == _TRADED) & np.isfinite(close) & (close > 0)
+        valid = np.isfinite(close) & (close > 0)  # what the loop values at (5.6.3 (6))
+        traded = (status == _TRADED) & valid
         self.past.append((inputs.session, result.mark.copy(), np.where(traded, close, np.nan)))
-        self.last_close[traded] = close[traded]
-        self.last_open_us[traded] = _us(self.view.ts_open[inputs.session])
+        self.last_close[valid] = close[valid]
+        self.last_open_us[valid] = _us(self.view.ts_open[inputs.session])
         self.next_session = inputs.session + 1

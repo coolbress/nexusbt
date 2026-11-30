@@ -78,19 +78,21 @@ def _lots(table: pa.Table | None, ids: tuple[str, ...]) -> np.ndarray:
 
 def _closes_before(snapshot: Snapshot, market: str, dates: np.ndarray,
                    ids: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
-    """Each of `ids`' last traded raw close on a session of `dates`, the calendar's sessions
-    before the view, and that session's calendar position: NaN and -1 without one."""
+    """Each of `ids`' last valid raw close on a session of `dates`, the calendar's sessions
+    before the view, and that session's calendar position: NaN and -1 without one. Valid is
+    what the loop values at, a close above 0 (5.6.3 (6), `_marks.valuation_prices`)."""
     close, session = np.full(len(ids), np.nan), np.full(len(ids), -1, np.int64)
     if not len(dates):
         return close, session
     past = snapshot.market_block(market, ("close",), dates)
     rows = np.searchsorted(dates, past.dates)
     values = past.values["close"]
-    traded = (past.obs_status == 0) & np.isfinite(values) & (values > 0)
+    valid = np.isfinite(values) & (values > 0)
+    columns = {name: k for k, name in enumerate(past.instrument_ids)}
     for j, name in enumerate(ids):
-        if name in past.instrument_ids:
-            k = past.instrument_ids.index(name)
-            hit = np.flatnonzero(traded[:, k])
+        if name in columns:
+            k = columns[name]
+            hit = np.flatnonzero(valid[:, k])
             if len(hit):
                 close[j], session[j] = values[hit[-1], k], rows[hit[-1]]
     return close, session
