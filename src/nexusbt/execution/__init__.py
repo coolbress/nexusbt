@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import nexusbt.contracts as c
 from nexusbt.execution._loop import StepResult as StepResult
 from nexusbt.execution._loop import step_session as step_session
-
-if TYPE_CHECKING:
-    from nexusbt.accounting import AccountState
-    from nexusbt.contracts import EventSink, MarketView, TargetFrame
+from nexusbt.execution._simulate import SimResult as SimResult
+from nexusbt.execution._simulate import simulate as simulate
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,17 +93,3 @@ class SimConfig:
     def __post_init__(self) -> None:
         if not 0 <= self.cost_reserve_bps <= 500:  # 3.11's range of the key
             raise ValueError(f"cost_reserve_bps is {self.cost_reserve_bps}: use 0 to 500")
-
-
-@dataclass(frozen=True, slots=True)
-class SimResult: ...
-
-
-def simulate(
-    targets: TargetFrame,
-    market: MarketView,
-    config: SimConfig,
-    initial: AccountState,
-    sink: EventSink,
-) -> SimResult:
-    raise NotImplementedError

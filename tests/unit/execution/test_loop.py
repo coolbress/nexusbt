@@ -3,18 +3,32 @@ instruments X and Y in won; every expected number is written by hand."""
 
 from __future__ import annotations
 
+import dataclasses
+import datetime as dt
+import os
+import subprocess
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
 import pytest
 
 import nexusbt as nx
+import nexusbt.contracts as c
 from nexusbt.accounting import AccountState
 from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
+from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
+from nexusbt.execution._feed import Feed
 from nexusbt.execution._loop import PHASES, one_reason
 from nexusbt.execution._orders import At, Side, Status, Tif
+from nexusbt.execution._simulate import simulate, weights
+from nexusbt.portfolio import build_targets
+from nexusbt.testing.synth import make_snapshot
+from nexusbt_tds.actions import resolve
 
 pytestmark = pytest.mark.unit
 NAN = float("nan")
@@ -200,3 +214,158 @@ def test_new_stock_dividend_shares_sell_at_the_pay_dates_open() -> None:
     early = replace(held, order_eligible_from_session=np.array([5], np.int32))
     kept = step_session(early, session(3, [10_000, 50], [10_000, 50]), SimConfig()).state
     assert (int(kept.sellable_qty[0]), int(kept.locked_until_session[0])) == (100, 4)
+
+
+DAYS = tuple(dt.date(2020, 1, d) for d in (6, 7, 8, 9, 10))  # Monday to Friday
+OPENS = tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in DAYS)
+TOP2 = nx.top(2)
+
+
+def scores(cells: dict[dt.date, dict[str, float]]) -> c.FactorFrame:
+    """KR scores at each decision, made at the session's close."""
+    rows = [{"market": "KR", "session_date": day, "decision_ts": OPENS[DAYS.index(day)]
+             + dt.timedelta(hours=7), "instrument_id": name, "score": score}
+            for day, named in cells.items() for name, score in named.items()]  # fmt: skip
+    return c.FactorFrame(pa.Table.from_pylist(rows))
+
+
+def decide(found: c.FactorFrame, days: tuple[dt.date, ...] = DAYS) -> c.TargetFrame:
+    made = tuple(OPENS[DAYS.index(d)] + dt.timedelta(hours=7) for d in days)
+    grid = c.DecisionGrid("KR", "XKRX", "KR_close", days[0], days[-1], days, made)
+    return build_targets(found, TOP2, grid)[0]
+
+
+def flat(names: tuple[str, ...], rows: list[dict[str, object]]) -> c.MarketView:
+    """`names` in won at 100 every day of `DAYS`, `rows` their corporate actions."""
+    n, table = len(names), pa.Table.from_pylist(rows) if rows else None
+    prices = np.full((len(DAYS), n), 100.0)
+    return c.MarketView(
+        market="KR", snapshot_id="s", producer="p", currency="KRW", minor_unit=0,
+        calendar=DAYS, ts_open=OPENS, first=0, instruments=names, lot=np.ones(n, np.int64),
+        open_price=prices, close_price=prices, obs_status=np.zeros((len(DAYS), n), np.int8),
+        halted_full_day=None,
+        actions=lambda ts: c.ResolvedActions({} if table is None else resolve(table, ts).chains),
+    )  # fmt: skip
+
+
+def test_simulate_equals_stepwise(tmp_path: Path) -> None:
+    # A synthetic package (KR, 3 names, a full-day halt of KR:T00002) through `simulate`, and
+    # the same targets through `Feed` and `step_session` one session at a time: the same
+    # state, events and value after every session.
+    halt = {"dataset": "tradability_daily", "instrument_id": "KR:T00002",
+            "session_date": dt.date(2020, 1, 8), "halted_full_day": True}  # fmt: skip
+    root = make_snapshot(tmp_path, preset="small", markets=("KR",), n_kr=3,
+                         start=dt.date(2020, 1, 1), end=dt.date(2020, 1, 31),
+                         events=[halt])  # fmt: skip
+    snapshot = open_snapshot(DataConfig(path=root),
+                             required=CapabilityRequest(frozenset({"backtest"})))  # fmt: skip
+    view = market_view(snapshot, "KR", DAYS[0], DAYS[-1])
+    turns = {d: {"KR:T00001": 3.0 - k % 3, "KR:T00002": 2.0, "KR:T00003": 1.0 + k % 2}
+             for k, d in enumerate(DAYS)}  # fmt: skip
+    targets, start = decide(scores(turns)), AccountState.start(3, 30_000_000)
+    run = simulate(targets, view, SimConfig(), start, None)
+    feed, state, decided = Feed(view), start, weights(targets, view)
+    assert run.sessions == tuple(range(view.first, view.first + 5))
+    for t, done in zip(run.sessions, run.steps, strict=True):
+        step = step_session(state, feed.inputs(t, state, decided.get(t)), SimConfig())
+        feed.seen(step)
+        state = step.state
+        # `repr` and bytes, so that a NaN price equals a NaN price
+        assert (repr(step.events), step.value_minor, step.mark.tobytes()) == (
+            repr(done.events), done.value_minor, done.mark.tobytes())  # fmt: skip
+        assert same(step.state, done.state)
+    assert same(run.state, state)
+    assert any(e.kind == "fill" for s in run.steps for _, e in s.events)
+
+
+def same(a: AccountState, b: AccountState) -> bool:
+    """Two states cell for cell, a NaN equal to a NaN."""
+
+    def cell(v: object) -> object:
+        if isinstance(v, np.ndarray):
+            return (v.dtype.str, v.tobytes())
+        return v.to_pylist() if isinstance(v, pa.Array) else v
+
+    return all(cell(getattr(a, f.name)) == cell(getattr(b, f.name))
+               for f in dataclasses.fields(a))  # fmt: skip
+
+
+#: Case 6, run in a fresh process: three names tied on score, two taken by the hash key
+#: (3.7), and the run's every state and event hashed.
+DETERMINISM = """
+import dataclasses, datetime as dt, hashlib, sys
+from pathlib import Path
+import numpy as np, pyarrow as pa
+import nexusbt as nx
+from nexusbt.accounting import AccountState
+from nexusbt.contracts import DecisionGrid, FactorFrame
+from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
+from nexusbt.execution import SimConfig, simulate
+from nexusbt.portfolio import build_targets
+snapshot = open_snapshot(DataConfig(path=Path(sys.argv[1])),
+                         required=CapabilityRequest(frozenset({"backtest"})))
+days = tuple(dt.date(2020, 1, d) for d in (6, 7, 8, 9, 10))
+at = tuple(dt.datetime(d.year, d.month, d.day, 7, tzinfo=dt.UTC) for d in days)
+rows = [{"market": "KR", "session_date": d, "decision_ts": a, "instrument_id": f"KR:T0000{k}",
+         "score": 1.0} for d, a in zip(days, at) for k in (3, 1, 2)]
+grid = DecisionGrid("KR", "XKRX", "KR_close", days[0], days[-1], days, at)
+targets = build_targets(FactorFrame(pa.Table.from_pylist(rows)), nx.top(2), grid)[0]
+run = simulate(targets, market_view(snapshot, "KR", days[0], days[-1]), SimConfig(),
+               AccountState.start(3, 30_000_000), None)
+digest = hashlib.sha256()
+for step in run.steps:
+    for f in dataclasses.fields(step.state):
+        v = getattr(step.state, f.name)
+        digest.update(repr(v.tolist() if hasattr(v, "tolist") else v).encode())
+    digest.update(repr(step.events).encode())
+print(digest.hexdigest(), sorted(set(targets.table["instrument_id"].to_pylist())))
+"""
+
+
+def test_simulate_is_the_same_in_two_fresh_processes(tmp_path: Path) -> None:
+    # Case 6, INV-09: two runs in new processes with different PYTHONHASHSEED give the same
+    # bytes; the tie breaks by 3.7's hash key, not by a set's or a dict's order.
+    root = make_snapshot(tmp_path, preset="small", markets=("KR",), n_kr=3,
+                         start=dt.date(2020, 1, 1), end=dt.date(2020, 1, 31))  # fmt: skip
+    out = []
+    for seed in ("0", "1"):
+        script = [sys.executable, "-c", DETERMINISM, str(root)]
+        done = subprocess.run(script, check=True, env=os.environ | {"PYTHONHASHSEED": seed},  # noqa: S603 - this interpreter, a script of this module
+                              capture_output=True, text=True)  # fmt: skip
+        out.append(done.stdout)
+    assert out[0] == out[1]
+    assert out[0].split(" ", 1)[1].strip() == "['KR:T00001', 'KR:T00002']"  # hash order 2, 1, 3
+
+
+def test_simulate_rejects_a_gone_name_and_keeps_its_weight_in_cash() -> None:
+    # Case 7 and #918 Decisions, 7: X cash-merged on Monday, its bars still in the data;
+    # Tuesday's decision picks X and Y at 50% each. Wednesday X's order is
+    # `REJECTED(no_instrument)` and its 50% stays cash; Y is bought at 100. (The universe that
+    # does not offer a name after its `last_session` is `tests/unit/pipeline/test_universe.py
+    # ::test_listed_until_the_last_session`.)
+    merger = {"event_id": "M", "instrument_id": "X", "kind": "cash_merger",
+              "ts_effective": OPENS[0], "ts_announced": OPENS[0] - dt.timedelta(days=30),
+              "ts_terms_available": OPENS[0] - dt.timedelta(days=30), "status": "effective",
+              "revision_of": None, "cash_per_share": 110.0}  # fmt: skip
+    view = flat(("X", "Y"), [merger])
+    targets = decide(scores({DAYS[1]: {"X": 2.0, "Y": 1.0}}), DAYS[1:2])
+    run = simulate(targets, view, SimConfig(), AccountState.start(2, 1_000_000), None)
+    wednesday = [(p.name, e.order_seq, e.kind, e.reason) for p, e in run.steps[2].events]
+    assert ("SESSION_START", 0, "REJECTED", "no_instrument") in wednesday
+    assert (run.state.qty.tolist(), run.state.cash_minor) == ([0, 5_000], 500_000)
+
+
+def test_held_name_turning_nan_is_sold() -> None:
+    # Case 3: A, B and C at 100; Monday picks A and B. From Tuesday A's score is NaN: only
+    # finite scores are selected (3.7), so A's `T_i = 0` (5.6.7) and the whole holding is
+    # sold once, at Wednesday's open; it stays NaN, and no second sell follows.
+    turns = {d: {"A": NAN if k else 3.0, "B": 2.0, "C": 1.0} for k, d in enumerate(DAYS)}
+    names, start = ("A", "B", "C"), AccountState.start(3, 1_000_000)
+    run = simulate(decide(scores(turns)), flat(names, []), SimConfig(), start, None)
+    state = run.state
+    a = state.order_instrument_idx == 0
+    sides = list(zip(state.order_side[a].tolist(), state.order_requested_qty[a].tolist(),
+                     state.order_status[a].tolist(), strict=True))  # fmt: skip
+    assert sides == [(Side.BUY, 5_000, Status.FILLED), (Side.SELL, 5_000, Status.FILLED)]
+    assert [int(s.state.qty[0]) for s in run.steps] == [0, 5_000, 0, 0, 0]
+    assert state.qty.tolist() == [0, 5_000, 5_000]
