@@ -19,7 +19,15 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from nexusbt.accounting import AccountState, _actions, _delistings, _dividends, _ratios, _state
+from nexusbt.accounting import (
+    AccountState,
+    _actions,
+    _delistings,
+    _dividends,
+    _marks,
+    _ratios,
+    _state,
+)
 from nexusbt.contracts import (
     AccountingDataError,
     BonusSharesTradablePolicy,
@@ -46,13 +54,16 @@ _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 @dataclasses.dataclass(frozen=True, slots=True)
 class StepResult:
     """One session: the state after it, the state after each phase (by `Phase`), the order
-    events with the phase that made each, and the sleeve's value at `close_mark` in minor
-    units, which is the decision's V."""
+    events with the phase that made each, the sleeve's value at `close_mark` in minor units,
+    which is the decision's V, and the valuation prices it was computed at, with each one's
+    `_marks.MarkStatus` where the loop computed them (`None` where the session gave them)."""
 
     state: AccountState
     after: tuple[AccountState, ...]
     events: tuple[tuple[Phase, OrderEvent], ...]
     value_minor: int
+    mark: _state.F64
+    mark_status: _state.I8 | None
 
 
 def value_minor(state: AccountState, session: SessionInputs) -> int:
@@ -586,16 +597,45 @@ PHASES: dict[Phase, Callable[[AccountState, SessionInputs, SimConfig], Made]] = 
 }  # fmt: skip
 
 
+def _valued(session: SessionInputs,
+            needed: _state.Flags) -> tuple[SessionInputs, _state.I8 | None]:  # fmt: skip
+    """5.6.3 (6): `session` with the valuation prices computed from its last valid closes, and
+    their status, by the resolver at its start; as it came where it gives none. A name
+    `needed` without a price factor stops the run."""
+    if session.last_close is None:
+        return session, None
+    if session.last_close_open_us is None:
+        raise AssertionError("the last valid closes without their sessions' starts")
+    mark, status = _marks.valuation_prices(
+        session.close_price, session.last_close, session.last_close_open_us, session.actions,
+        session.instruments, needed)  # fmt: skip
+    return dataclasses.replace(session, mark=mark), status
+
+
+def _needed(state: AccountState, session: SessionInputs) -> _state.Flags:
+    """The names whose price is read after `session_start`: held, with an order to fill, or in
+    the decision's target."""
+    needed: _state.Flags = state.qty != 0
+    needed[state.order_instrument_idx[state.order_remaining_qty > 0]] = True
+    if session.weight is not None:
+        needed |= session.weight != 0
+    return needed
+
+
 def step_session(state: AccountState, orders: None, session: SessionInputs,
                  config: SimConfig) -> StepResult:  # fmt: skip
     """One session of one sleeve through the seven phases. `orders` is 2.4's argument and is
     `None`: the order table is in the state (5.6.1)."""
     after, events = [], []
+    priced, status = _valued(session, np.zeros(len(state.qty), np.bool_))
     for phase, run in PHASES.items():
-        state, made = run(state, session, config)
+        state, made = run(state, priced, config)
+        if phase is Phase.SESSION_START:  # its own stops, and who left, come first
+            _valued(session, _needed(state, session))
         after.append(state)
         events += [(phase, event) for event in made]
-    return StepResult(state, tuple(after), one_reason(events), value_minor(state, session))
+    worth = value_minor(state, priced)
+    return StepResult(state, tuple(after), one_reason(events), worth, priced.mark, status)
 
 
 def one_reason(events: list[tuple[Phase, OrderEvent]]) -> tuple[tuple[Phase, OrderEvent], ...]:

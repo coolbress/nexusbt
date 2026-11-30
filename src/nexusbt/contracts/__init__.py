@@ -455,7 +455,10 @@ class SessionInputs:
     of the market block. `session` is its position in the market's calendar. `open_price` and
     `close_price` are the raw prices (NaN: none, as on a halted or missing bar). `mark` is the
     valuation price of `close_mark`: the raw close, or the stale valuation price where there is
-    none. `weight` is the final target of this session's decision, `None` without one.
+    none. With `last_close`, each instrument's last valid raw close of an earlier session (NaN:
+    none), and `last_close_open_us`, that session's `ts_open` in UTC microseconds, the loop
+    computes the valuation prices itself (5.6.3 (6)) and does not read `mark`.
+    `weight` is the final target of this session's decision, `None` without one.
     `obs_status` is each bar's state as the market block codes it (0 `traded`, 1 `no_trade`,
     2 `halted`, 3 `missing`, 4 a bar that states none, -1 no bar); `None` is every bar traded.
     `halted_full_day` is `tradability_daily`'s flag, `None` where the package has no such
@@ -471,7 +474,7 @@ class SessionInputs:
     with another share event applied since reads each, and further back, to the session before
     that event's effective one where it took effect earlier (5.3.3a (6)). `past_prices`:
     (session, `mark`, traded raw close) of earlier sessions, a NaN close where the session
-    traded none and a NaN mark before the name's first close; from the session before a late
+    traded none and a NaN mark where the name had no price; from the session before a late
     event's effective one on, every one, and the previous session's for an on-time event at
     its start (5.6.10). `delistings` are the package's TDS 5.13 rows, a column's value by its
     name; with any, `calendar` and `instruments` are read (5.6.13), and the rows of names
@@ -502,6 +505,8 @@ class SessionInputs:
     # The resolver over the whole package (cutoff None), read for one thing: the amount after
     # the fact of an entitlement of unknown amount, which no decision reads (5.6.9).
     after_the_fact: ResolvedActions | None = None
+    last_close: npt.NDArray[np.float64] | None = None
+    last_close_open_us: npt.NDArray[np.int64] | None = None
 
 
 @dataclass(frozen=True, slots=True)

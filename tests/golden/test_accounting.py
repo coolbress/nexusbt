@@ -36,6 +36,7 @@ from nexusbt.data import DataConfig, open_snapshot
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._orders import Side, Status
+from nexusbt.execution._sizing import target_shares
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.actions import resolve
 from nexusbt_tds.hash import write_hashes
@@ -709,3 +710,85 @@ def test_G121a_removal_at_the_terminal_session() -> None:  # noqa: N802 - plan T
     assert expected[1]["receivable_minor"] is None
     got[1]["receivable_minor"] = None
     assert (got, len(got)) == (expected, 2)
+
+
+def halted_session(state: AccountState, event: dict[str, Any], last: float,
+                   weight: float | None = None) -> StepResult:  # fmt: skip
+    """Session t, 2020-01-06, with no bar of X, its last close `last` on 2020-01-03, and
+    `event` effective at t's start; in won. The loop computes the valuation price."""
+    week = tuple(dt.date(2020, 1, d) for d in (3, 6, 7, 8))
+    opens = [dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in week]
+    known = dt.datetime(2019, 12, 20, tzinfo=dt.UTC)
+    rows = [{"event_id": "G54", "instrument_id": "X", "ts_effective": opens[1],
+             "ts_announced": known, "ts_terms_available": known, "status": "effective",
+             "revision_of": None, "pay_date": week[3], "cash_per_share": None,
+             "ratio_num": None, "ratio_den": None} | event]  # fmt: skip
+    none = np.array([np.nan])
+    target = None if weight is None else np.array([weight])
+    friday_open = np.array([(opens[0] - EPOCH) // dt.timedelta(microseconds=1)])
+    inputs = SessionInputs(1, none, none, none, np.ones(1, np.int64), 0, target,
+                           np.array([2], np.int8), actions=actions_at(rows, opens[1]),
+                           before=actions_at(rows, opens[0]), instruments=("X",),
+                           prev_mark=np.array([last]), calendar=week, currency="KRW",
+                           last_close=np.array([last]),
+                           last_close_open_us=friday_open)  # fmt: skip
+    return step_session(state, None, inputs, SimConfig())
+
+
+def test_G54_stale_mark_after_action() -> None:  # noqa: N802 - plan T3.22a's name
+    """G-54, every row, through the session loop; (i)'s bridge row is from the day before's
+    close to the loop's values. Printed beside the v3 formula: holding x the unadjusted last
+    close, plus the receivable."""
+    case = yaml.safe_load((CASES / "G-54.yaml").read_text(encoding="utf-8"))
+    got, wrong = [], []
+    for part in ("i", "ii"):
+        given = case["input"][part]
+        qty, last = given["qty"], float(given["close_t_minus_1"])
+        result = halted_session(shares(qty), given["event"], last)
+        assert result.mark_status is not None
+        held = int(position_values(result.state.qty, result.mark, 0).sum())
+        row = {"part": part, "qty": int(result.state.qty[0]), "mark": result.mark[0],
+               "mark_status": ("traded", "stale", "stale_adjusted")[result.mark_status[0]],
+               "holding_value": held, "receivable": owed(result.state),
+               "total": result.value_minor, "bridge_sum": None}  # fmt: skip
+        if part == "i":
+            marks = Marks(np.zeros(1, np.int32), np.array([last]),
+                          np.array([close_us("2020-01-03")]), minor_unit=0)  # fmt: skip
+            at = dt.datetime(2020, 1, 3, 6, 30, tzinfo=dt.UTC)
+            before = value(shares(qty), marks, FxView(), asof=at)
+            after = position_values(result.state.qty, result.mark, 0)
+            row["bridge_sum"] = bridge(
+                before, dataclasses.replace(before, position_minor=after), []
+            ).total
+        got.append(row)
+        wrong.append(int(result.state.qty[0] * last) + owed(result.state))
+        print(f"G-54 ({part}) {row['total']:,}; the v3 formula: {wrong[-1]:,}")
+    # (iv): the decision of (i)'s day, on the same price.
+    given, weight = case["input"]["i"], case["input"]["iv"]["target_weight"]
+    start = shares(given["qty"], case["input"]["iv"]["cash"])
+    result = halted_session(start, given["event"], float(given["close_t_minus_1"]), weight)
+    target = target_shares(np.array([weight]), result.value_minor, result.mark,
+                           np.ones(1, np.int64), 0)  # fmt: skip
+    orders = result.state.order_requested_qty
+    got.append({"part": "iv", "decision_value": result.value_minor, "target_qty": int(target[0]),
+                "order_qty": int(orders.sum()), "orders": len(orders)})  # fmt: skip
+    assert (got, wrong) == (case["expected"], [2_000, 1_100])
+
+
+def test_G129_price_not_positive_keeps_the_last_mark() -> None:  # noqa: N802 - plan's name
+    """G-129 (a)'s two rows of this ticket: day 3, `close` 0.00 on a traded bar, values the
+    100 shares at day 2's 10.00. Its blocked sell is T3.5c's and its counts T3.13d's."""
+    case = yaml.safe_load((CASES / "G-129.yaml").read_text(encoding="utf-8"))
+    part = case["input"]["a"]
+    day_2, day_3 = part["bars"][0]["close"], part["bars"][1]["close"]
+    rows = {r["fact"]: r["value"] for r in case["expected"] if r["part"] == "a"}
+    state = shares(part["holding"]["qty"])
+    bar = np.array([day_3])
+    inputs = SessionInputs(3, bar, bar, bar, np.ones(1, np.int64), 2,
+                           last_close=np.array([day_2]),
+                           last_close_open_us=np.array([0]))  # fmt: skip
+    result = step_session(state, None, inputs, SimConfig())
+    assert result.value_minor == rows["day_3_holding_value_minor"]
+    from_bar = int(position_values(state.qty, bar, 2).sum())
+    assert from_bar == rows["day_3_value_from_the_bar_wrong"]
+    print(f"G-129 (a) day 3: {result.value_minor / 100:,.2f}; from the bar: {from_bar / 100:,.2f}")
