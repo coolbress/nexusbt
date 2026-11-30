@@ -13,7 +13,6 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import functools
-import math
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -21,6 +20,7 @@ import numpy as np
 
 from nexusbt.accounting import (
     AccountState,
+    Event,
     _actions,
     _delistings,
     _dividends,
@@ -56,7 +56,8 @@ class StepResult:
     """One session: the state after it, the state after each phase (by `Phase`), the order
     events with the phase that made each, the sleeve's value at `close_mark` in minor units,
     which is the decision's V, and the valuation prices it was computed at, with each one's
-    `_marks.MarkStatus` where the loop computed them (`None` where the session gave them)."""
+    `_marks.MarkStatus` where the loop computed them (`None` where the session gave them).
+    `entries`: what `accounting.bridge` reads of the session (`accounting.Event`)."""
 
     state: AccountState
     after: tuple[AccountState, ...]
@@ -64,6 +65,14 @@ class StepResult:
     value_minor: int
     mark: _state.F64
     mark_status: _state.I8 | None
+    entries: tuple[Event, ...] = ()
+
+
+def _money(state: AccountState) -> int:
+    """What `nav_economic` holds beside the holdings: cash, receivables and the amounts after
+    the fact of the entitlements."""
+    owed = state.receivable_amount_minor.sum() + state.entitlement_amount_minor.sum()
+    return state.cash_minor + int(owed)
 
 
 def value_minor(state: AccountState, session: SessionInputs) -> int:
@@ -362,7 +371,8 @@ def _leave(state: AccountState, session: SessionInputs, config: SimConfig) -> Ma
     return state, events
 
 
-def _session_start(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
+def _session_start(state: AccountState, session: SessionInputs, config: SimConfig,
+                   entries: list[Event] | None = None) -> Made:  # fmt: skip
     """(0) the accrual, which books nothing in M1b (#901); then an order is `ACCEPTED` at the
     start of its `eligible_from_session`. New stock-dividend shares whose pay date's session
     this is become sellable (5.6.10), and (a) the share events that take effect convert the
@@ -371,7 +381,9 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     unknown; (b) the entitlements whose amount is public become receivables; (c) the
     receivables whose pay session this is are paid; (d) the names whose terminal session
     this is leave (`_leave`). A `cash_merger` that takes effect is read at (a)
-    (`_cash_mergers`)."""
+    (`_cash_mergers`). Into `entries` go the money (a) and (b) book, all of the bridge's
+    `distributions`, and a `terminal` where (d) removes a holding."""
+    money = _money(state)
     state = _actions.unlock(state, session.session)
     held = state.qty  # at the previous close: a conversion below makes new arrays
     ex_today = held.copy()  # what a dividend ex today is on
@@ -424,10 +436,10 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
                     then=int(then[i]), ends=ends, new_terms=new_terms)  # fmt: skip
             ex_today[i] = state.qty[i]
         else:
-            marks = session.prev_mark  # 5.6.10's `prev_close_raw`
-            price = math.nan if marks is None else float(marks[i])
             if any(d.late and d.instrument_idx == i for d in found):  # at the same start
                 price = _actions.close_before(session, i)
+            else:
+                price = _actions.previous_close(session, i)
             lock = config.bonus_shares_tradable is BonusSharesTradablePolicy.AT_PAY_DATE
             state = _actions.book_due(state, due, price, session.minor_unit,
                                       session=session.session, ts_open_us=opened_us,
@@ -440,9 +452,14 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     state = _book_dividends(state, session, held, ex_today, paying, config)
     waits = functools.partial(_waited, state, session, held)
     state = _dividends.publish(state, session, config.withholding, waits)  # (b)
+    booked = _money(state) - money
     state = _actions.pay(state, session.session)  # (c)
+    staying = state.qty
     state, cancelled = _leave(state, session, config)  # (d)
     events += cancelled
+    if entries is not None:
+        entries += [Event("distributions", booked)] if booked else []
+        entries += [Event("terminal")] if (state.qty != staying).any() else []
     for row in _rows(state, Status.NEW):
         if state.order_eligible_from_session[row] <= session.session:
             state, event = o.move(state, row, Status.ACCEPTED)
@@ -627,15 +644,21 @@ def step_session(state: AccountState, orders: None, session: SessionInputs,
     """One session of one sleeve through the seven phases. `orders` is 2.4's argument and is
     `None`: the order table is in the state (5.6.1)."""
     after, events = [], []
+    entries: list[Event] = []
     priced, status = _valued(session, np.zeros(len(state.qty), np.bool_))
     for phase, run in PHASES.items():
-        state, made = run(state, priced, config)
-        if phase is Phase.SESSION_START:  # its own stops, and who left, come first
-            _valued(session, _needed(state, session))
+        if phase is Phase.SESSION_START:
+            state, made = _session_start(state, priced, config, entries)
+            _valued(session, _needed(state, session))  # its own stops, and who left, come first
+        else:
+            state, made = run(state, priced, config)
         after.append(state)
         events += [(phase, event) for event in made]
+    if any(event.kind == "fill" for _, event in events):
+        entries.append(Event("fill"))
     worth = value_minor(state, priced)
-    return StepResult(state, tuple(after), one_reason(events), worth, priced.mark, status)
+    return StepResult(state, tuple(after), one_reason(events), worth, priced.mark, status,
+                      tuple(entries))  # fmt: skip
 
 
 def one_reason(events: list[tuple[Phase, OrderEvent]]) -> tuple[tuple[Phase, OrderEvent], ...]:

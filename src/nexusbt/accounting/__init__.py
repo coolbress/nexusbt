@@ -13,7 +13,7 @@ from nexusbt.accounting import _state
 from nexusbt.accounting._state import AccountState as AccountState
 
 if TYPE_CHECKING:
-    from nexusbt.contracts import ResolvedActions, SessionInputs
+    from nexusbt.contracts import ActionsAt, ResolvedActions, SessionInputs
 
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
@@ -23,19 +23,31 @@ class AccountingPolicy: ...
 
 
 @dataclass(frozen=True, slots=True)
-class Event: ...
+class Event:
+    """What a session booked, for its bridge row: `kind` is the row, `distributions`, with its
+    signed amount in minor units, or `fill` or `terminal` (a delisting's), whose rows are not
+    built."""
+
+    kind: str = ""
+    amount_minor: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class Marks:
-    """The raw closes a valuation may read (NaN: no close), one row per bar, oldest first: the
-    instrument's position in the market block, the price, and the instant the bar became
-    available (UTC microseconds). `minor_unit` is the market pack's: 0 for KRW, 2 for USD."""
+    """The raw closes a valuation may read (NaN, or 0 or below: no close), one row per bar,
+    oldest first: the instrument's position in the market block, the price, and the instant the
+    bar became available (UTC microseconds). `minor_unit` is the market pack's: 0 for KRW, 2
+    for USD. For the stale valuation price (5.6.3 (6)): each row's session start, the resolver
+    at the start of the valued session and the block's `instrument_id`s by position; without
+    `actions`, no corporate action is read, and an earlier close is taken as it is."""
 
     instrument_idx: _state.I32
     price: _state.F64
     ts_available: _state.I64
     minor_unit: int
+    session_open: _state.I64 | None = None
+    actions: ActionsAt | None = None
+    instruments: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,19 +110,33 @@ def apply_session_start(
 
 def value(state: AccountState, marks: Marks, fx: FxView, *, asof: dt.datetime) -> Valuation:
     """The sleeve as known at `asof` (INV-01): each holding at its last close available by
-    then, and the receivables whose amount was known by then. `fx` is read only where sleeves
-    are combined in the base currency, which is not here."""
+    then, with `marks.actions` at the stale valuation price where that close is an earlier
+    session's, and the receivables whose amount was known by then. The caller gives the
+    resolver of the session valued: one started after `asof` stops, an older one is not told
+    apart. `fx` is read only where sleeves are combined in the base currency, which is not
+    here."""
+    from nexusbt.accounting import _marks
+
     cutoff = (asof - _EPOCH) // dt.timedelta(microseconds=1)
     # Oldest first whatever order the rows came in; a session without a close, or with one that
-    # is not a number, leaves the last valid one (5.6.3).
+    # is not a number above 0, leaves the last valid one (5.6.3, 4.4).
     rows = np.argsort(marks.ts_available, kind="stable")
-    rows = rows[np.isfinite(marks.price[rows])]
+    rows = rows[np.isfinite(marks.price[rows]) & (marks.price[rows] > 0)]
     row = _state.last_known(
         marks.instrument_idx[rows], marks.ts_available[rows], cutoff, len(state.qty)
     )
     if ((state.qty != 0) & (row < 0)).any():
         raise RuntimeError(f"a held instrument has no close available at {asof.isoformat()}")
     price = np.append(marks.price[rows], np.nan)[row]  # row -1, not held: a cell not read
+    if marks.actions is not None:
+        if marks.session_open is None or _marks.micros(marks.actions.ts_open) > cutoff:
+            raise AssertionError("a stale price needs each close's session start, and the"
+                                 " resolver of a session started by `asof`")  # fmt: skip
+        since = np.append(marks.session_open[rows], 0)[row]
+        today = since >= _marks.micros(marks.actions.ts_open)  # a close of the session valued
+        price, _ = _marks.valuation_prices(
+            np.where(today, price, np.nan), np.where(today, np.nan, price), since,
+            marks.actions, marks.instruments, state.qty != 0)  # fmt: skip
     known = state.receivable_ts_known <= cutoff
     owed = state.receivable_amount_minor
     return Valuation(
@@ -123,9 +149,13 @@ def value(state: AccountState, marks: Marks, fx: FxView, *, asof: dt.datetime) -
 
 def bridge(prev: Valuation, cur: Valuation, events: Sequence[Event]) -> BridgeRows:
     """The day's bridge row of one sleeve (5.6.9, INV-06), from the valuation before to this
-    one. Each row is computed on its own, none as what the others leave, so that `total`
-    against the change of `nav_economic` is a check. Without events the day has one amount,
-    the change in the holdings' values; an event's row comes with the ticket that books it."""
-    if events:
-        raise NotImplementedError("the bridge rows of events")
-    return BridgeRows(price_pnl=int((cur.position_minor - prev.position_minor).sum()))
+    one: `price_pnl`, the change in the holdings' values, and `distributions`, the events'
+    amounts. Neither is what the other leaves of the change of `nav_economic`. The loop's
+    amount is the money its steps up to (b) book, taken together, so `total` against that
+    change catches money moved outside them, not a wrong amount within them (P-BRIDGE holds
+    `distributions` to the events' terms). The row of another event comes with the ticket
+    that writes the daily table (T3.14a)."""
+    if other := sorted({e.kind for e in events if e.kind != "distributions"}):
+        raise NotImplementedError(f"the bridge rows of events: {', '.join(other)}")
+    return BridgeRows(price_pnl=int((cur.position_minor - prev.position_minor).sum()),
+                      distributions=sum(e.amount_minor for e in events))  # fmt: skip
