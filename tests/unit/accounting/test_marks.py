@@ -12,8 +12,18 @@ import pyarrow as pa
 import pytest
 
 from nexusbt.accounting import AccountState
+from nexusbt.accounting._delistings import held_path, settle
 from nexusbt.accounting._marks import MarkStatus, micros, valuation_prices
-from nexusbt.contracts import ActionsAt, CapabilityError, ResolvedActions, SessionInputs
+from nexusbt.contracts import (
+    ActionsAt,
+    CapabilityError,
+    DecimalRatioPolicy,
+    DelistingPolicy,
+    ResolvedActions,
+    SessionInputs,
+    TerminalRule,
+    UnknownInclusionPolicy,
+)
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._orders import Side
@@ -160,3 +170,153 @@ def test_decision_value_uses_adjusted_mark() -> None:
     assert result.state.order_decision_price.tolist() == [50.0]
     assert result.mark_status is not None
     assert result.mark_status.tolist() == [MarkStatus.STALE_ADJUSTED]
+
+
+def test_a_split_waiting_for_its_ratio_keeps_only_the_factors_known() -> None:
+    # #917 Decisions, 1: 100 shares at 10,000; a 2-for-1 ex Monday, its ratio out Wednesday;
+    # 500 a new share ex Tuesday, factor 0.9. Halted all three days.
+    paid = event("D", "cash_dividend", 2, 0.9, cash_per_share=500.0, pay_date=DAYS[5])
+    rows = [split(ts_terms_available=OPEN[3]), paid]
+    state, starts = holding(100), [(0, OPEN[0], np.array([100]))]
+    past = ((0, np.array([10_000.0]), np.array([10_000.0])),)
+    seen = []
+    for day in (1, 2, 3):
+        starts.append((day, OPEN[day], state.qty))
+        none = np.array([NAN])
+        inputs = SessionInputs(day, none, none, none, np.ones(1, np.int64), 0, None,
+                               np.array([2], np.int8), actions=at(day, rows),
+                               before=at(day - 1, rows), instruments=("X",),
+                               prev_mark=np.array([10_000.0]), held_at_starts=tuple(starts),
+                               past_prices=past, calendar=DAYS, currency="KRW",
+                               after_the_fact=at(6, rows).actions,
+                               last_close=np.array([10_000.0]),
+                               last_close_open_us=np.array([micros(OPEN[0])]))  # fmt: skip
+        result = step_session(state, None, inputs, SimConfig())
+        state = result.state
+        owed = int(state.receivable_amount_minor.sum())
+        seen.append((int(state.qty[0]), result.mark.tolist()[0], owed, result.value_minor))
+    assert seen == [(100, 10_000.0, 0, 1_000_000), (100, 9_000.0, 0, 900_000),
+                    (200, 4_500.0, 100_000, 1_000_000)]  # fmt: skip
+
+
+def liquidating(**more: Any) -> dict[str, Any]:
+    """G-55's distribution: 15.10 a share of X last at 15.13, ex at session 2, paid at 6."""
+    given = {"cash_per_share": 15.10, "pay_date": DAYS[6]} | more
+    return event("D", "cash_dividend", 2, 1 - 15.10 / 15.13, **given)
+
+
+def before_exit(rows: list[dict[str, Any]],
+                **exit_value: Any) -> tuple[AccountState, SessionInputs, StepResult]:  # fmt: skip
+    """10 shares of X in cents, last traded at 15.13 at session 1, no bar at session 2, out at
+    session 3: the state at its start, its inputs, and session 2's result."""
+    exit_row = {"delisting_id": "L", "instrument_id": "X", "last_trading_date": DAYS[1],
+                "exit_date": DAYS[3], "ref_date": DAYS[1], "ref_price": 15.13,
+                "pay_date": DAYS[6], "exit_value_status": "observed", "ret_observed": 0.0,
+                "ret_observed_includes_distributions": True} | exit_value  # fmt: skip
+    state, results = holding(10), []
+    starts = [(0, OPEN[0], state.qty)]
+    for day in (1, 2, 3):
+        starts.append((day, OPEN[day], state.qty))
+        bar = np.array([15.13 if day == 1 else NAN])
+        last_open = np.array([micros(OPEN[min(day - 1, 1)])])
+        inputs = SessionInputs(day, bar, bar, bar, np.ones(1, np.int64), 2,
+                               actions=at(day, rows), before=at(day - 1, rows),
+                               instruments=("X",), prev_mark=np.array([15.13]), calendar=DAYS,
+                               currency="USD", held_at_starts=tuple(starts),
+                               delistings=(exit_row,), after_the_fact=at(6, rows).actions,
+                               last_close=np.array([15.13]),
+                               last_close_open_us=last_open)  # fmt: skip
+        if day < 3:
+            results.append(step_session(state, None, inputs, SimConfig()))
+            state = results[-1].state
+    return state, inputs, results[-1]
+
+
+def owed_by_kind(state: AccountState) -> dict[int, int]:
+    kinds = state.receivable_kind.tolist()
+    return dict(zip(kinds, state.receivable_amount_minor.tolist(), strict=True))
+
+
+def left(rows: list[dict[str, Any]], **exit_value: Any) -> dict[int, int]:
+    """What is owed after x, by the receivables' kind: 2 the distribution, 5 the terminal."""
+    state, inputs, _ = before_exit(rows, **exit_value)
+    return owed_by_kind(step_session(state, None, inputs, SimConfig()).state)
+
+
+def test_exclusive_observed_has_no_distribution_factor() -> None:
+    # Basis (b): 151.00 booked, and the terminal value 10 x 15.13 x (1 + 0) = 151.30; times
+    # the distribution's factor it would be 0.30, the distribution taken off twice.
+    exclusive = {"ret_observed_includes_distributions": False}
+    assert left([liquidating()], **exclusive) == {2: 15_100, 5: 15_130}
+    _, inputs, friday = before_exit([liquidating()], **exclusive)
+    (row,) = inputs.delistings
+    path, distributed = held_path(inputs, 0, row, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)
+    assert (distributed, path.booked, path.unit_factor) == (True, 151.00, 1.0)
+    # `ref*`, which a policy value (c) is on, is the stale price of the session before x.
+    assert 15.13 * path.unit_factor * path.cash_factor == friday.mark[0]
+    assert friday.mark[0] == pytest.approx(0.03)
+    _, inputs, _ = before_exit([liquidating(affects="none")], **exclusive)  # in neither (5.3.3)
+    assert held_path(inputs, 0, row, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)[0].cash_factor == 1.0
+
+
+def test_an_inclusive_amount_below_what_was_booked_is_not_cut() -> None:
+    # #917 Decisions, 4: 10 x 15.13 x (1 - 0.5) = 75.65, less the 151.00 booked: -75.35, from
+    # cash at x, below 0. The account is 75.65, all cash once the 151.00 is paid at session 6.
+    rows = [liquidating()]
+    state, inputs, _ = before_exit(rows, ret_observed=-0.5, pay_date=None)
+    seen = []
+    for day in (3, 4, 5, 6):
+        today = dataclasses.replace(inputs, session=day, actions=at(day, rows),
+                                    before=at(day - 1, rows))  # fmt: skip
+        result = step_session(state, None, today, SimConfig())
+        state = result.state
+        seen.append((state.cash_minor, owed_by_kind(state), result.value_minor))
+    assert seen == [(-7_535, {2: 15_100}, 7_565)] * 3 + [(7_565, {}, 7_565)]
+    with pytest.raises(NotImplementedError, match="a long holding's terminal amount"):
+        left([liquidating()], ret_observed=-1.5)
+
+
+def test_a_distribution_not_published_by_the_exit_stops() -> None:
+    # #917 Decisions, 3, under (a) and (b) alike: nothing to subtract, and nothing chosen.
+    unpublished = liquidating(cash_per_share=None, ts_terms_available=None)
+    for included in (True, False):
+        with pytest.raises(NotImplementedError, match="amount is not published by its terminal"):
+            left([unpublished], ret_observed_includes_distributions=included)
+    # Published at x's own start, it is booked there, (b), before the holding leaves, (d).
+    assert left([liquidating(ts_terms_available=OPEN[3])]) == {2: 15_100, 5: 30}
+
+
+def test_a_distribution_between_ref_date_and_the_last_trading_date_stops() -> None:
+    # #917 Decisions, 5: `ref_price` from session 0, no close on the last trading date,
+    # session 1, and 15.10 ex that day: computed, 151.00 + 151.30 = 302.30.
+    early = event("D", "cash_dividend", 1, 0.002, cash_per_share=15.10, pay_date=DAYS[6])
+    with pytest.raises(NotImplementedError, match="and by its last trading date"):
+        left([early], ref_date=DAYS[0])
+
+
+@pytest.mark.parametrize(("rows", "exit_value", "what"), [
+    # (d) is T3.22's: neither reading is chosen.
+    ([liquidating()], {"ret_observed_includes_distributions": None}, r"no inclusion flag: T3\.22"),
+    # The ratio comes after the ex-date: what was booked may be on other shares.
+    ([liquidating(), split(2, ts_terms_available=OPEN[3])], {}, "share event applied late"),
+    # So too a split `ref_price` has already, at session 1, its ratio late as well.
+    ([liquidating(), split(1, ts_terms_available=OPEN[3])], {}, "share event applied late"),
+])  # fmt: skip
+def test_a_distribution_before_the_exit_not_built_stops(rows: list[dict[str, Any]],
+                                                        exit_value: dict[str, Any],
+                                                        what: str) -> None:  # fmt: skip
+    state, inputs, _ = before_exit([liquidating()])
+    inputs = dataclasses.replace(inputs, actions=at(3, rows), before=at(2, rows),
+                                 delistings=({**inputs.delistings[0], **exit_value},))  # fmt: skip
+    (row,) = inputs.delistings
+    rule = TerminalRule(DelistingPolicy.OBSERVED_THEN_POLICY, UnknownInclusionPolicy.CONSERVATIVE)
+    with pytest.raises(NotImplementedError, match=what):
+        settle(state, inputs, 0, row, rule, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)
+
+
+def test_a_distribution_without_the_holding_at_its_ex_date_stops() -> None:
+    _, inputs, _ = before_exit([liquidating()])
+    short = dataclasses.replace(inputs, held_at_starts=inputs.held_at_starts[:2])
+    (row,) = inputs.delistings
+    with pytest.raises(NotImplementedError, match="distribution's ex-date session"):
+        held_path(short, 0, row, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)

@@ -14,14 +14,16 @@ from typing import Any
 
 import numpy as np
 
-from nexusbt.accounting import _actions, _ratios, _state
+from nexusbt.accounting import _actions, _dividends, _ratios, _state
 from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import (
     ID_COLUMN,
     CapabilityError,
     DecimalRatioPolicy,
     HeldPath,
+    Resolution,
     SessionInputs,
+    TerminalBasis,
     TerminalRule,
     terminal_value,
 )
@@ -72,13 +74,33 @@ def not_built(inputs: SessionInputs, table: str, event: str, instrument_id: str,
     )
 
 
-def _unit_factor(inputs: SessionInputs, i: int, row: Mapping[str, Any],
-                 policy: DecimalRatioPolicy) -> float:  # fmt: skip
-    """`ref_units / ref_price` (5.6.13): 1 over the exact ratios of the share events that took
-    effect after the session of `ref_date` and before x, this one. For a name with a share
-    event or a cash distribution, reading which those are takes that session's start. It
-    stops on what the units or this ticket do not cover, and on a share event still waiting
-    for its terms, however long ago it took effect."""
+def _booked(inputs: SessionInputs, i: int, r: Resolution, effective: dt.datetime) -> int:
+    """What 5.6.11 booked for distribution `r`, in minor units: its amount on the holding at
+    the start of its ex-date's session, by the booking's own rounding. A version that changed
+    since has already stopped the run where the name was held (5.3.3a (7))."""
+    held_at = sorted((n, ts, qty) for n, ts, qty in inputs.held_at_starts)
+    ex = next((k for k, (_, ts, _) in enumerate(held_at) if ts >= effective), 0)
+    if ex == 0 or held_at[ex - 1][0] != held_at[ex][0] - 1:
+        raise NotImplementedError("a held delisting without the holding at the start of a"
+                                  " distribution's ex-date session")  # fmt: skip
+    cash = r.effects.cash_per_share
+    if cash is None:
+        raise AssertionError(f"{r.chain_id}: a distribution with its terms out has no amount")
+    return _dividends._amount(int(held_at[ex][2][i]), cash, inputs.minor_unit)
+
+
+def held_path(inputs: SessionInputs, i: int, row: Mapping[str, Any],
+              policy: DecimalRatioPolicy) -> tuple[HeldPath, bool]:  # fmt: skip
+    """What `terminal_value` reads of instrument `i`'s path at the start of x, this session
+    (5.6.13), and whether a cash distribution went ex after `last_trading_date` and before x.
+    From after the session of `ref_date` until before x: `unit_factor`, 1 over the share
+    events' exact ratios, and `cash_factor`, the distributions' price factors, the stale
+    price's (5.6.3 (6)), NaN where one has none. `booked`: the distributions after
+    `last_trading_date`; one whose amount is not public by now stops (#917 Decisions, 3), as
+    do one ex by that date (5) and one ex at x (6). For
+    a name with a share event or a distribution, reading which those are takes the sessions'
+    starts. It stops on what these or this ticket do not cover, and on a share event still
+    waiting for its terms, however long ago it took effect."""
     now, before = inputs.actions, inputs.before
     if now is None or before is None:
         raise AssertionError("a held delisting without the resolver at the session's start")
@@ -89,33 +111,60 @@ def _unit_factor(inputs: SessionInputs, i: int, row: Mapping[str, Any],
     if any(r.kind in _ratios.SPLIT_TYPE and r.terms_pending for r, _ in mine):
         raise NotImplementedError("a held delisting with a share event waiting for its terms")
     if not mine:
-        return 1.0
-    ref_date = row["ref_date"]
+        return HeldPath(now.ts_open), False
+    ref_date, last_date = row["ref_date"], row["last_trading_date"]
     paid = any(r.kind in _actions.CASH_KINDS for r, _ in mine)
-    if paid and ref_date > row["last_trading_date"]:  # 5.6.13 (a) subtracts those after it
+    if paid and ref_date > last_date:  # 5.6.13 (a) subtracts those after it
         raise NotImplementedError("a cash distribution of a delisting whose ref_date is after"
                                   " its last_trading_date")  # fmt: skip
     starts = {n: ts for n, ts, _ in inputs.held_at_starts}
     starts |= {inputs.session - 1: before.ts_open, inputs.session: now.ts_open}
-    since = starts.get(bisect.bisect_right(inputs.calendar, ref_date) - 1)
-    if since is None:
-        raise NotImplementedError("a held delisting without the start of its reference"
-                                  " session: which events took effect since")  # fmt: skip
-    ratio = Fraction(1)
+
+    def start_of(date: dt.date, what: str) -> dt.datetime:
+        found = starts.get(bisect.bisect_right(inputs.calendar, date) - 1)
+        if found is None:
+            raise NotImplementedError(f"a held delisting without the start of its {what}"
+                                      " session: which events took effect since")  # fmt: skip
+        return found
+
+    since = start_of(ref_date, "reference")
+    ended = start_of(last_date, "last trading") if paid else since
+    ratio, factors, booked = Fraction(1), [], 0
+    distributed: list[dt.datetime] = []
+    late: list[dt.datetime] = []  # when a share event applied late got its terms
     for r, effective in mine:
+        if r.kind in _ratios.SPLIT_TYPE and r.ts_terms is not None and r.ts_terms > effective:
+            late.append(r.ts_terms)
         if effective <= since:  # `ref_price` is in its terms already
             continue
-        if r.kind in _actions.CASH_KINDS:
-            raise NotImplementedError("a cash distribution after a delisting's reference date:"
-                                      " T3.22a")  # fmt: skip
         if effective > before.ts_open:  # "until before x"
-            raise NotImplementedError("a share event that takes effect in a terminal session")
+            event = "distribution" if r.kind in _actions.CASH_KINDS else "share event"
+            raise NotImplementedError(f"a {event} that takes effect in a terminal session")
+        if r.kind in _actions.CASH_KINDS:
+            if effective <= ended:  # no basis says `ret_observed` holds it (#917 Decisions, 5)
+                raise NotImplementedError("a cash distribution after a delisting's reference date"
+                                          " and by its last trading date")  # fmt: skip
+            if r.terms_pending:
+                raise NotImplementedError("a distribution after a delisting's last trading date"
+                                          " whose amount is not published by its terminal"
+                                          " session")  # fmt: skip
+            factor = r.effects.price_factor
+            if r.affects != "none":  # in no cumulative factor, as the stale price reads it (5.3.3)
+                factors.append(math.nan if factor is None else factor)
+            distributed.append(effective)
+            booked += _booked(inputs, i, r, effective)
+            continue
         exact = _actions.exact_ratio(r, policy)
         if exact is None or r.effects.cash_per_share is not None:
             raise NotImplementedError(f"a {r.kind} with cash or without an exact ratio after a"
                                       " delisting's reference date")  # fmt: skip
         ratio *= exact
-    return float(1 / ratio)
+    if distributed and any(terms > ended for terms in late):  # the shares booked on: not read
+        raise NotImplementedError("a delisting with a distribution after its last trading date"
+                                  " and a share event applied late since")  # fmt: skip
+    path = HeldPath(now.ts_open, float(1 / ratio), math.prod(sorted(factors), start=1.0),
+                    booked / 10**inputs.minor_unit)  # fmt: skip
+    return path, bool(distributed)
 
 
 def _removed(state: AccountState, i: int) -> AccountState:
@@ -135,8 +184,11 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
     observed exit value: the holding is removed, and 5.6.13's `terminal_value` of it is a
     receivable, its pay session the later of this one and the pay date's; where that is this
     one, it is paid here, in (d), and is cash (5.6.3 (1); #916 Decisions, 5). Its amount has
-    to be public by this start. A held exit that was not observed is E18, `estimated` or
-    `unobserved` under every `[delisting] policy` (#916 Decisions, 1, 4)."""
+    to be public by this start. The distributions after `last_trading_date` stay as booked at
+    their ex-dates, and an inclusive amount, those subtracted, is not cut even below 0
+    (basis (a)); with them and no inclusion flag it stops, (d) being T3.22's. A held exit
+    that was not observed is E18, `estimated` or `unobserved` under every `[delisting]
+    policy` (#916 Decisions, 1, 4)."""
     held = int(state.qty[i])
     if held == 0:
         return state
@@ -153,15 +205,17 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
             " last price", "5.6.13")  # fmt: skip
     if not (math.isfinite(row["ref_price"]) and row["ref_price"] > 0):
         raise NotImplementedError(f"a delisting whose ref_price is {row['ref_price']}")
-    factor = _unit_factor(inputs, i, row, decimal_ratio)
-    if inputs.actions is None:
-        raise AssertionError("a held delisting without the session's start")
-    opened = inputs.actions.ts_open
-    amount, known, _ = terminal_value(held, HeldPath(opened, factor), row, rule, opened)
+    path, distributed = held_path(inputs, i, row, decimal_ratio)
+    if distributed and row.get("ret_observed_includes_distributions") is None:
+        raise NotImplementedError("a delisting with a distribution after its last trading date"
+                                  " and no inclusion flag: T3.22")  # fmt: skip
+    amount, known, basis = terminal_value(held, path, row, rule, path.ends)
     if amount is None:
         raise NotImplementedError("a terminal amount published after the start of the terminal"
                                   " session: T3.11")  # fmt: skip
-    if not (math.isfinite(amount) and amount >= 0):
+    # the observed total, before basis (a) subtracts what was booked, is not below 0
+    total = amount + (path.booked if basis is TerminalBasis.OBSERVED_INCLUSIVE else 0.0)
+    if not (math.isfinite(amount) and total >= 0):
         raise NotImplementedError(f"a long holding's terminal amount of {amount}")
     pay_date = row.get("pay_date")
     paid = 0 if pay_date is None else bisect.bisect_left(inputs.calendar, pay_date)
