@@ -469,7 +469,11 @@ class SessionInputs:
     before a late event's effective one (5.3.3a (6), (10)), or a changed cash dividend's
     ex-date (7); before the run, its first holding. Every session from there on: a late event
     with another share event applied since reads each, and further back, to the session before
-    that event's effective one where it took effect earlier (5.3.3a (6))."""
+    that event's effective one where it took effect earlier (5.3.3a (6)). `past_prices`:
+    (session, `mark`, traded raw close) of earlier sessions, a NaN close where the session
+    traded none and a NaN mark before the name's first close; from the session before a late
+    event's effective one on, every one, and the previous session's for an on-time event at
+    its start (5.6.10). A runner is #918's to build."""
 
     session: int
     open_price: npt.NDArray[np.float64]
@@ -487,6 +491,7 @@ class SessionInputs:
     instruments: tuple[str, ...] = ()
     prev_mark: npt.NDArray[np.float64] | None = None
     held_at_starts: tuple[tuple[int, dt.datetime, npt.NDArray[np.int64]], ...] = ()
+    past_prices: tuple[tuple[int, npt.NDArray[np.float64], npt.NDArray[np.float64]], ...] = ()
     calendar: tuple[dt.date, ...] = ()  # the market's session dates by position, for pay dates
     currency: str | None = None  # the market's, which a corporate action's cash is checked by
     # The resolver over the whole package (cutoff None), read for one thing: the amount after

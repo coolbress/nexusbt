@@ -234,6 +234,15 @@ def _on_split_shares(state: AccountState, session: SessionInputs, due: _actions.
     return state
 
 
+def _dividend_since(session: SessionInputs, i: int, effective: dt.datetime) -> bool:
+    """A cash distribution of instrument `i` with its ex-date after `effective`, by now."""
+    now = session.actions
+    chains = () if now is None else now.actions.chains.values()
+    return any(r.kind in _dividends.CASH_KINDS and r.instrument_id == session.instruments[i]
+               and r.effective and r.ts_effective is not None and now is not None
+               and effective < r.ts_effective <= now.ts_open for r in chains)  # fmt: skip
+
+
 def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I64,
                     ex_today: _state.I64, paying: list[tuple[str, Resolution]],
                     config: SimConfig) -> AccountState:  # fmt: skip
@@ -309,10 +318,6 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             raise NotImplementedError(f"a {others[0][1]} on a held name: T3.10a to T3.11")
     for due in found:
         i = due.instrument_idx
-        marks = session.prev_mark  # 5.6.10's `prev_close_raw`, unknown after late terms
-        # nor known for one on time where a late one is applied at the same start
-        behind = any(d.late and d.instrument_idx == i for d in found)
-        price = math.nan if behind or marks is None else float(marks[i])
         live = np.isin(state.order_status, (Status.NEW, *_WAITING))
         live &= state.order_instrument_idx == i
         if due.late:  # #914 Decisions, 19: the holding at the effective session's start
@@ -326,15 +331,29 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
                 raise NotImplementedError(f"a {due.kind} applied after its effective session")
             if int(then[i]):
                 state = _on_split_shares(state, session, due, int(then[i]))
-            kept = _actions.kept_since(session, i, int(state.qty[i]), first, int(then[i]),
-                                       (due.ts_effective, due.ratio),
-                                       config.decimal_ratio)  # fmt: skip
-            low = _actions.lowest_trade(session, i, first, int(then[i]))
-            state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,
-                                           session=session.session, then=kept,
-                                           low=low)  # fmt: skip
+            kept, ends = _actions.kept_since(session, i, int(state.qty[i]), first, int(then[i]),
+                                             (due.ts_effective, due.ratio),
+                                             config.decimal_ratio)  # fmt: skip
+            price, new_terms = _actions.late_price(session, i, first, due.ts_effective)
+            if ends is None:
+                low = _actions.lowest_trade(session, i, first, int(then[i]))
+                state = _actions.convert_since(
+                    state, i, due.ratio, price, session.minor_unit, session=session.session,
+                    then=kept, low=low, new_terms=new_terms)  # fmt: skip
+            elif _dividend_since(session, i, due.ts_effective):  # its shares: not decided
+                raise NotImplementedError("a late share event and another share event since,"
+                                          " with a fraction or cash: what was booked would"
+                                          " change")  # fmt: skip
+            else:
+                state = _actions.convert_composed(
+                    state, i, due.ratio, price, session.minor_unit, session=session.session,
+                    then=int(then[i]), ends=ends, new_terms=new_terms)  # fmt: skip
             ex_today[i] = state.qty[i]
         else:
+            marks = session.prev_mark  # 5.6.10's `prev_close_raw`
+            price = math.nan if marks is None else float(marks[i])
+            if any(d.late and d.instrument_idx == i for d in found):  # at the same start
+                price = _actions.close_before(session, i)
             lock = config.bonus_shares_tradable is BonusSharesTradablePolicy.AT_PAY_DATE
             state = _actions.book_due(state, due, price, session.minor_unit,
                                       session=session.session, ts_open_us=opened_us,
