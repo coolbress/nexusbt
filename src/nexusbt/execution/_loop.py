@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from nexusbt.accounting import AccountState, _actions, _dividends, _ratios, _state
+from nexusbt.accounting import AccountState, _actions, _delistings, _dividends, _ratios, _state
 from nexusbt.contracts import (
     AccountingDataError,
     BonusSharesTradablePolicy,
@@ -118,6 +118,35 @@ def _changed_dividends(state: AccountState, session: SessionInputs, held: _state
                 "5.3.3a (7) corrects what was booked, and going on would keep the old amount",
                 "5.3.3a (7)")  # fmt: skip
         raise NotImplementedError("a version that changes after it took effect: 5.3.3a (7)")
+
+
+def _stop_cash_mergers(state: AccountState, session: SessionInputs, held: _state.I64) -> None:
+    """E18 where a `cash_merger` takes effect on a name held, its cash published or not
+    (5.6.12); none on a name not held (#916 Decisions, 2). One first read after its effective
+    session is E18 too where the name was held at that session's start."""
+    now, before = session.actions, session.before
+    if now is None or before is None:
+        return
+    for chain_id, r in _dividends.taking_effect(now, before, ("cash_merger",)):
+        if r.instrument_id not in session.instruments or r.ts_effective is None:
+            raise AssertionError(f"{chain_id}: {r.instrument_id} is not in the market block")
+        i = session.instruments.index(r.instrument_id)
+        if held[i] < 0:
+            raise NotImplementedError("a cash merger of a short holding: 5.6.12's")
+        if not held[i]:
+            if r.ts_effective > before.ts_open:
+                continue
+            had = _held_through(state, session, held, i, r.ts_effective)
+            if had is None:
+                raise NotImplementedError("a cash merger read after its effective session, without"
+                                          " the holding then: T3.11")  # fmt: skip
+            if not had:
+                continue
+        raise _delistings.not_built(
+            session, "corporate_actions", f"cash_merger {chain_id}", r.instrument_id,
+            "a held cash merger",
+            "5.6.12 turns the holding into a receivable of q x cash_per_share, and going on"
+            " would keep it at its last price", "5.6.12")  # fmt: skip
 
 
 def _waited(state: AccountState, session: SessionInputs, held: _state.I64, i: int,
@@ -298,7 +327,9 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     holdings and rebase their orders, a capital reduction's cash a receivable, as is a cash
     dividend on the holding at the previous close, or an entitlement while its amount is
     unknown; (b) the entitlements whose amount is public become receivables; (c) the
-    receivables whose pay session this is are paid."""
+    receivables whose pay session this is are paid; (d) a held name whose terminal session
+    this is stops the run, no holding being removed yet. A `cash_merger` that takes effect
+    on a name held stops it at (a)."""
     state = _actions.unlock(state, session.session)
     held = state.qty  # at the previous close: a conversion below makes new arrays
     ex_today = held.copy()  # what a dividend ex today is on
@@ -313,6 +344,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         read = (session.actions, session.before, session.instruments, state.qty)
         found, others = _actions.due_events(*read, config.decimal_ratio)
         paying = _dividends.taking_effect(session.actions, session.before)
+        _stop_cash_mergers(state, session, held)
         others = [other for other in others if other[1] not in _dividends.CASH_KINDS]
         if others:  # T3.10's and T3.11's
             raise NotImplementedError(f"a {others[0][1]} on a held name: T3.10a to T3.11")
@@ -367,6 +399,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     waits = functools.partial(_waited, state, session, held)
     state = _dividends.publish(state, session, config.withholding, waits)  # (b)
     state = _actions.pay(state, session.session)  # (c)
+    _delistings.stop_held(state, session)  # (d)
     for row in _rows(state, Status.NEW):
         if state.order_eligible_from_session[row] <= session.session:
             state, event = o.move(state, row, Status.ACCEPTED)
