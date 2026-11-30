@@ -138,7 +138,8 @@ def _check_amounts(manifest: Manifest, live: Sequence[dict[str, Any]]) -> None:
         where=f"snapshot {snapshot} corporate_actions",
         why="ts_terms_available says the amount was published, and it is never read as zero",
         fix="ask the producer for the amount",
-        more="spec 4.4 step 4 and 6.6 E13; tds check <package> --level full",
+        more="spec 4.4 step 4 and 6.6 E13; tds check <package> --level full does not report"
+        " this rule, the engine's own",
         layer=f"data — snapshot {snapshot} / corporate_actions / column cash_per_share"
         f" / producer {name}",
     )
