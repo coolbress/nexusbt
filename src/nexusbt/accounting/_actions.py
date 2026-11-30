@@ -222,9 +222,12 @@ def convert_holding(
 def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: float,
                   minor_unit: int, *, session: int, then: int) -> AccountState:  # fmt: skip
     """An event applied late (#914 Decisions, 19): `then`, held at the effective session's
-    start, is converted; what was traded since stays. A short or a cost to split stops."""
+    start, is converted; what was traded since stays. A short, a cost to split, or more
+    sold since than the conversion leaves (#969 Decisions, 10) stops."""
     since = int(state.qty[i]) - then
-    if since and (then < 0 or then + since < 0 or np.isfinite(state.avg_cost[i])
+    # more sold since than the conversion leaves: a holding below 0
+    below = then >= 0 and _ratios.convert(then, ratio)[0] + since < 0
+    if since and (then < 0 or then + since < 0 or below or np.isfinite(state.avg_cost[i])
                   or np.isfinite(state.high_water_close[i])):  # fmt: skip
         raise NotImplementedError("a late share event on a holding traded since: T3.5c")
     if then == 0:  # nothing was held at the effective session: nothing to convert
@@ -240,27 +243,41 @@ def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: floa
     return dataclasses.replace(state, qty=qty, sellable_qty=sellable, opened_session=first)
 
 
-def _booked_before(inputs: SessionInputs, i: int) -> list[tuple[dt.datetime, Resolution]]:
+def _applied_shares(inputs: SessionInputs, i: int,
+                    today: bool = False) -> list[tuple[dt.datetime, Resolution]]:  # fmt: skip
     """The share events of instrument `i` that applied at the previous session's start or
-    before, each with the time from which it could be applied: effective, its terms out."""
-    before, found = inputs.before, []
-    for r in () if before is None else before.actions.chains.values():
-        mine = r.kind in _ratios.SPLIT_TYPE and r.instrument_id == inputs.instruments[i]
-        if mine and _applies(r, before) and r.ts_effective:
-            found.append((max(r.ts_effective, r.ts_terms or r.ts_effective), r))
-    return found
+    before, each with the time from which it could be applied: effective, its terms out.
+    With `today`, those applied late at this session's start too."""
+    now, before = inputs.actions, inputs.before
+    if now is None or before is None:
+        return []
+    read = [r for r in before.actions.chains.values() if _applies(r, before)]
+    for chain_id, r in now.actions.chains.items() if today else ():
+        was = before.actions.chains.get(chain_id)
+        late = r.ts_effective is not None and r.ts_effective <= before.ts_open
+        if late and _applies(r, now) and not _applies(was, before):
+            read.append(r)
+    return [(max(r.ts_effective, r.ts_terms or r.ts_effective), r) for r in read
+            if r.kind in _ratios.SPLIT_TYPE and r.instrument_id == inputs.instruments[i]
+            and r.ts_effective]  # fmt: skip
 
 
-def applied_between(inputs: SessionInputs, i: int, first: int, last: int) -> set[str]:
-    """The share events of instrument `i`, by chain id, applied at a start from session
-    `first`'s to the one before `last`'s: the holding before (a) of `last` counts their
-    shares and that of `first` does not. None where `held_at_starts` has not the sessions
-    before both: a late event with another one since has already stopped there."""
-    starts = {n: ts for n, ts, _ in inputs.held_at_starts}
-    since, until = starts.get(first - 1), starts.get(last - 1)
-    if since is None or until is None:
+def counted_between(inputs: SessionInputs, i: int, first: int, ex: int) -> set[str]:
+    """The share events of instrument `i`, by chain id, whose shares a dividend ex at
+    session `ex` counts and the holding at `first`'s start does not: applied from that start
+    to the one before `ex`'s, or late at `ex`'s own (#969 Decisions, 3). `ex` may be this
+    session. None where `held_at_starts` has not the sessions read: a late event with
+    another one since has already stopped there."""
+    if inputs.actions is None:
         return set()
-    return {r.chain_id for ready, r in _booked_before(inputs, i) if since < ready <= until}
+    starts = {n: ts for n, ts, _ in inputs.held_at_starts}
+    starts[inputs.session] = inputs.actions.ts_open
+    since, until, at_ex = (starts.get(n) for n in (first - 1, ex - 1, ex))
+    if since is None or until is None or at_ex is None:
+        return set()
+    return {r.chain_id for ready, r in _applied_shares(inputs, i, today=True)
+            if since < ready <= at_ex and r.ts_effective and (
+                ready <= until or r.ts_effective <= until)}  # fmt: skip
 
 
 #: Share events as (when each took effect, its ratio).
@@ -302,7 +319,8 @@ def kept_since(inputs: SessionInputs, i: int, qty: int, first: int, then: int,
         raise AssertionError("a late share event without the resolver")
     starts = {n: (ts, int(held[i])) for n, ts, held in inputs.held_at_starts}
     starts[inputs.session] = (inputs.actions.ts_open, qty)
-    booked = _booked_before(inputs, i)
+    # with no `late`, `qty` is before (a), and what is applied late today is another one
+    booked = _applied_shares(inputs, i, today=late is None)
     since = starts[first - 1][0]  # what was applied at `first` or later came after this
     others = [r for ready, r in booked if ready > since]
     if not others:

@@ -152,14 +152,15 @@ def _only_split(session: SessionInputs, chain_id: str, i: int, effective: dt.dat
 
 def _counted(session: SessionInputs, i: int, qty: int, first: int, then: int,
              config: SimConfig) -> set[str]:  # fmt: skip
-    """The share events whose shares `qty`, held at the ex-date, counts since a waiting split
-    took effect at `first`, where nothing was traded since; none where that is not so. No
-    ratio of the waiting split is read: whether the run stops does not hang on it."""
+    """The share events whose shares a dividend ex today counts since a waiting split took
+    effect at `first`, where nothing was traded since, `qty` held before (a); none where that
+    is not so. No ratio of the waiting split is read: whether the run stops does not hang on
+    it."""
     try:
         _actions.kept_since(session, i, qty, first, then, None, config.decimal_ratio)
     except NotImplementedError:
         return set()
-    return _actions.applied_between(session, i, first, session.session)
+    return _actions.counted_between(session, i, first, session.session)
 
 
 def _turns_out(session: SessionInputs, split: Resolution, qty: int, then: int,
@@ -177,10 +178,10 @@ def _turns_out(session: SessionInputs, split: Resolution, qty: int, then: int,
         ratio = _actions.exact_ratio(last, config.decimal_ratio)
         if ratio is None:
             return qty
-        if not counted or session.before is None or split.ts_effective is None:
+        if not counted or session.actions is None or split.ts_effective is None:
             return _dividends.shares_after(qty, then, ratio)
         events = [(split.ts_effective, ratio)]
-        for s in (session.before.actions.chains[chain_id] for chain_id in sorted(counted)):
+        for s in (session.actions.actions.chains[chain_id] for chain_id in sorted(counted)):
             exact = _actions.exact_ratio(s, config.decimal_ratio)
             if s.ts_effective is None or exact is None:
                 return qty
@@ -217,7 +218,7 @@ def _on_split_shares(state: AccountState, session: SessionInputs, due: _actions.
             raise NotImplementedError("a late share event with a cash dividend's ex-date"
                                       " since: the shares its amount is per")  # fmt: skip
         # `kept_since` then stops the run on a trade since, or a fraction (#969 Decisions, 5)
-        counted = _actions.applied_between(session, i, first, ex)
+        counted = _actions.counted_between(session, i, first, ex)
         _only_split(session, due.chain_id, i, due.ts_effective, r.ts_effective, counted)
         resized = _dividends.resize(state, chain_id, None if counted else then, due.ratio, session)
         if resized is None:
@@ -264,8 +265,8 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
             qty = int(ex_today[i])  # 0 too: shares sold before the ratio is out may be owed more
             effective = splits[0].ts_effective or r.ts_effective
             first, then = _held_at(session, effective)
-            counted = set() if then is None else _counted(session, i, qty, first, int(then[i]),
-                                                          config)  # fmt: skip
+            counted = set() if then is None else _counted(session, i, int(held[i]), first,
+                                                          int(then[i]), config)  # fmt: skip
             _only_split(session, splits[0].chain_id, i, effective, r.ts_effective, counted)
             if then is None:
                 raise NotImplementedError("a cash dividend after a waiting split, without the"
@@ -328,11 +329,6 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             kept = _actions.kept_since(session, i, int(state.qty[i]), first, int(then[i]),
                                        (due.ts_effective, due.ratio),
                                        config.decimal_ratio)  # fmt: skip
-            on_time_too = any(not d.late and d.instrument_idx == i for d in found)
-            if on_time_too and kept != state.qty[i]:  # a trade since (#969 Decisions, 1)
-                raise NotImplementedError("a late share event and another share event since,"
-                                          " and a trade since: no fill's session is"
-                                          " recorded")  # fmt: skip
             state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,
                                            session=session.session, then=kept)  # fmt: skip
             ex_today[i] = state.qty[i]
