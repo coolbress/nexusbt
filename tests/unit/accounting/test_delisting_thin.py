@@ -12,14 +12,17 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from nexusbt.accounting import AccountState
+from nexusbt.accounting import AccountState, _delistings
 from nexusbt.contracts import (
     AccountingDataError,
     ActionsAt,
     CapabilityError,
+    DecimalRatioPolicy,
     DelistingPolicy,
     ResolvedActions,
     SessionInputs,
+    TerminalRule,
+    UnknownInclusionPolicy,
 )
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
@@ -144,10 +147,11 @@ def test_observed_exit_takes_the_account_from_5000_to_3000() -> None:
     monday = run(friday.state, MONDAY, observed(), weight=0.0)
     assert (friday.value_minor, monday.value_minor) == (5_000, 3_000)
     assert (monday.state.qty.tolist(), monday.state.sellable_qty.tolist()) == ([0], [0])
-    assert monday.state.receivable_amount_minor.tolist() == [3_000]
-    # The next session: the amount is cash, and nothing of X is left to stop on.
-    after = run(monday.state, 3, observed()).state
-    assert (after.cash_minor, after.receivable_amount_minor.tolist()) == (3_000, [])
+    # No pay date: cash at x itself (#916 Decisions, 5), and so too with one before x.
+    for state in (monday.state, run(holding(100), MONDAY, observed(pay_date=DAYS[0])).state):
+        assert (state.cash_minor, state.receivable_amount_minor.tolist()) == (3_000, [])
+    # The next session books nothing again, and nothing of X is left to stop on.
+    assert run(monday.state, 3, observed()).state.cash_minor == 3_000
     # `ret_observed` 0 moves no NAV, and the holding leaves all the same.
     flat = run(holding(100), MONDAY, observed(0.0))
     assert (flat.value_minor, flat.state.qty.tolist()) == (5_000, [0])
@@ -161,7 +165,7 @@ def test_observed_exit_takes_the_account_from_5000_to_3000() -> None:
 def test_orders_due_at_the_terminal_open_are_cancelled(side: Side) -> None:
     result = run(holding(100, 5_000, side), MONDAY, observed())
     assert [(e.kind, e.reason, e.qty) for _, e in result.events] == [("CANCELLED", "delisted", 100)]
-    assert (result.state.qty.tolist(), result.state.cash_minor) == ([0], 5_000)
+    assert (result.state.qty.tolist(), result.state.cash_minor) == ([0], 8_000)
     # Nothing held: the order is cancelled too, and nothing is booked.
     bare = run(holding(0, 5_000, Side.BUY), MONDAY, exit_row()).state
     assert bare.order_cancelled_qty.tolist() == [100]
@@ -179,9 +183,8 @@ def test_exit_date_equal_to_the_last_trading_date() -> None:
     # the sell due at that open does not fill, traded bar or not. 100 x 50 x 0.6 = 3,000.
     row = observed(last_trading_date=DAYS[MONDAY], ref_date=DAYS[MONDAY])
     state = run(holding(100, order=Side.SELL), MONDAY, row).state
-    assert (state.qty.tolist(), state.cash_minor) == ([0], 0)
+    assert (state.qty.tolist(), state.cash_minor) == ([0], 3_000)
     assert state.order_filled_qty.tolist() == [0]
-    assert state.receivable_amount_minor.tolist() == [3_000]
 
 
 def test_observed_row_without_its_return_E13() -> None:  # noqa: N802 - the error's code
@@ -191,49 +194,91 @@ def test_observed_row_without_its_return_E13() -> None:  # noqa: N802 - the erro
     assert raised.value.parts["what"] == "delisting L: ret_observed is null on an observed row"
 
 
-#: A split and a cash dividend of X that took effect on Friday, the dividend's pay date later.
-SPLIT = merger(event_id="S", kind="split", ts_effective=OPEN[1], cash_per_share=None,
-               ratio_num=2, ratio_den=1)  # fmt: skip
-PAID = merger(event_id="D", kind="cash_dividend", ts_effective=OPEN[1], cash_per_share=1.0,
-              pay_date=DAYS[4])  # fmt: skip
+def split(day: int = 1, **more: Any) -> dict[str, Any]:
+    """A 2-for-1 of X effective at the open of session `day`, Friday's unless given."""
+    return merger(event_id="S", kind="split", ts_effective=OPEN[day], cash_per_share=None,
+                  ratio_num=2, ratio_den=1) | more  # fmt: skip
+
+
+def dividend(day: int = 1) -> dict[str, Any]:
+    return merger(event_id="D", kind="cash_dividend", ts_effective=OPEN[day],
+                  cash_per_share=1.0, pay_date=DAYS[4])  # fmt: skip
+
+
+def test_split_between_the_reference_date_and_the_exit() -> None:
+    # 10 shares, ref_price 15.13 at Thursday's close, a 2-for-1 on Friday, out on Monday:
+    # 20 x 7.565 x 0.6 = 90.78, in cents 9,078; on the old price it would be 181.56.
+    row = observed(ref_date=DAYS[0], ref_price=15.13, last_trading_date=DAYS[0])
+    bar, rows = np.array([7.565]), [split()]
+    state, starts = holding(10), [(0, OPEN[0], np.array([10]))]
+    for day in (1, MONDAY):
+        starts.append((day, OPEN[day], state.qty))
+        inputs = SessionInputs(day, bar, bar, bar, np.ones(1, np.int64), 2,
+                               actions=at(day, rows), before=at(day - 1, rows),
+                               instruments=("X",), prev_mark=bar, calendar=DAYS,
+                               held_at_starts=tuple(starts), delistings=(row,))  # fmt: skip
+        state = step_session(state, None, inputs, SimConfig()).state
+        assert state.qty.tolist() == ([20] if day == 1 else [0])
+    assert state.cash_minor == 9_078
+
+
+def test_an_event_ref_price_already_has_is_not_applied_again() -> None:
+    # A split and a dividend on `ref_date`, Friday, or before it: 20 x 50 x 0.6 = 600.
+    for rows, starts in (([split()], ()), ([dividend()], ()), ([split(0), dividend(0)], (0,))):
+        state = run(holding(20), MONDAY, observed(), rows, starts=starts).state
+        assert (state.qty.tolist(), state.cash_minor) == ([0], 600)
+    # `ref_date` is x itself, its split in `ref_price`, which is x's close.
+    row = observed(ref_date=DAYS[MONDAY], last_trading_date=DAYS[MONDAY])
+    assert run(holding(20), MONDAY, row, [split(1)]).state.cash_minor == 600
+
+
 LATE = KNOWN.replace(month=4, day=3)
+CASH_BACK = {"kind": "capital_reduction", "cash_per_share": 1.0}
 
 
-@pytest.mark.parametrize(("row", "rows", "what"), [
-    (observed(ts_value_available=LATE), [], "published after the start"),
-    (observed(), [SPLIT], "with a share event or a cash distribution"),
-    (observed(), [SPLIT | {"ts_terms_available": LATE}], "with a share event or a cash"),
-    (observed(), [PAID], "with a share event or a cash distribution"),
-    (observed(ref_price=0.0), [], "ref_price is 0.0"),
-    (observed(-1.5), [], "terminal amount of -2500.0"),
+@pytest.mark.parametrize(("row", "rows", "starts", "what"), [
+    (observed(ts_value_available=LATE), [], (), "published after the start"),
+    (observed(ref_date=DAYS[0]), [split(MONDAY)], (0,), "takes effect in a terminal session"),
+    (observed(), [split(ts_terms_available=LATE)], (), "waiting for its terms"),
+    (observed(ref_date=DAYS[0]), [split()], (), "without the start of its reference session"),
+    (observed(ref_date=DAYS[0]), [dividend()], (0,), "distribution after a delisting"),
+    (observed(ref_date=DAYS[0]), [split() | CASH_BACK], (0,), "with cash or without an exact"),
+    (observed(ref_price=0.0), [], (), "ref_price is 0.0"),
+    (observed(-1.5), [], (), "terminal amount of -2500.0"),
 ])  # fmt: skip
 def test_observed_exit_not_built_stops(row: dict[str, Any], rows: list[dict[str, Any]],
-                                       what: str) -> None:  # fmt: skip
+                                       starts: tuple[int, ...], what: str) -> None:  # fmt: skip
+    # Settled alone: the loop's own stops for a share event on a held name come first.
+    state, bar = holding(100), np.array([50.0])
+    held = tuple((n, OPEN[n], state.qty) for n in starts)
+    inputs = SessionInputs(MONDAY, bar, bar, bar, np.ones(1, np.int64), 0,
+                           actions=at(MONDAY, rows), before=at(1, rows), instruments=("X",),
+                           calendar=DAYS, delistings=(row,), held_at_starts=held)  # fmt: skip
+    rule = TerminalRule(DelistingPolicy.OBSERVED_THEN_POLICY, UnknownInclusionPolicy.CONSERVATIVE)
     with pytest.raises(NotImplementedError, match=what):
-        run(holding(100), MONDAY, row, rows)
+        _delistings.settle(state, inputs, 0, row, rule, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)
 
 
-def test_a_buy_that_cash_cuts_stops_while_the_terminal_amount_is_due() -> None:
-    # Y's buy of 4,000 at x's open, X leaving for 3,000. With 4,000 in cash it fills whatever
-    # the 3,000 is by then; with 1,000, whether the 3,000 pays for it is not decided.
-    def both(cash: int, row: dict[str, Any]) -> StepResult:
+def test_a_terminal_amount_due_at_x_pays_for_a_buy_at_its_open() -> None:
+    # #916 Decisions, 5: no cash, X leaving for 3,000, a buy of Y for 2,000 at x's open.
+    def both(row: dict[str, Any]) -> StepResult:
         bar = np.array([50.0, 50.0])
         shares = np.array([100, 0])
-        state = dataclasses.replace(AccountState.start(2, cash), qty=shares, sellable_qty=shares)
-        state = o.add(state, instrument_idx=1, side=Side.BUY, requested_qty=80,
+        state = dataclasses.replace(AccountState.start(2, 0), qty=shares, sellable_qty=shares)
+        state = o.add(state, instrument_idx=1, side=Side.BUY, requested_qty=40,
                       decision_price=50.0, eligible_from_session=MONDAY)  # fmt: skip
         inputs = SessionInputs(MONDAY, bar, bar, bar, np.ones(2, np.int64), 0,
                                actions=at(MONDAY, []), before=at(1, []), instruments=("X", "Y"),
                                calendar=DAYS, delistings=(row,))  # fmt: skip
         return step_session(state, None, inputs, SimConfig())
 
-    assert both(4_000, observed()).state.qty.tolist() == [0, 80]
-    with pytest.raises(NotImplementedError, match="a buy cut by cash with a terminal amount"):
-        both(1_000, observed())
-    # A total loss: 0 is due, and the buy is cut the same either way.
-    assert both(1_000, observed(-1.0)).state.qty.tolist() == [0, 20]
-    # Due later than x: the buy is cut to the cash, as any is.
-    assert both(1_000, observed(pay_date=DAYS[3])).state.qty.tolist() == [0, 20]
+    paid = both(observed()).state
+    assert (paid.cash_minor, paid.qty.tolist()) == (1_000, [0, 40])
+    assert paid.receivable_amount_minor.tolist() == []
+    # Due after x: a receivable, and the buy is cancelled for lack of cash.
+    later = both(observed(pay_date=DAYS[3])).state
+    assert (later.cash_minor, later.qty.tolist()) == (0, [0, 0])
+    assert later.receivable_amount_minor.tolist() == [3_000]
 
 
 def test_a_name_left_before_the_session_stops_if_held_or_ordered() -> None:
@@ -280,6 +325,23 @@ def test_cash_merger_not_held_does_not_stop() -> None:
         assert step(0, actions=[row]).state.qty.tolist() == [0]
     for held_at in ({1: 0, MONDAY: 0}, None):  # no order ever: not held, the starts or none
         assert step(0, 3, actions=[late_merger()], held_at=held_at).state.qty.tolist() == [0]
+
+
+def test_cash_merger_not_held_cancels_its_orders() -> None:
+    # #916 Decisions, 6: nothing held, a buy of 100 due at the effective open, a traded bar:
+    # cancelled, no fill. So too with its cash not yet published, and read late.
+    pending = merger(ts_terms_available=OPEN[4], cash_per_share=None)
+    for day, rows in ((MONDAY, [merger()]), (MONDAY, [pending]), (3, [late_merger()])):
+        bar = np.array([10_000.0])
+        inputs = SessionInputs(day, bar, bar, bar, np.ones(1, np.int64), 0,
+                               actions=at(day, rows), before=at(day - 1, rows),
+                               instruments=("X",), calendar=DAYS,
+                               held_at_starts=((1, OPEN[1], np.array([0])),
+                                               (MONDAY, OPEN[MONDAY], np.array([0]))))  # fmt: skip
+        result = step_session(holding(0, 2_000_000, Side.BUY, day), None, inputs, SimConfig())
+        gone = [(e.kind, e.reason, e.qty) for _, e in result.events]
+        assert gone == [("CANCELLED", "merged", 100)]
+        assert (result.state.qty.tolist(), result.state.cash_minor) == ([0], 2_000_000)
 
 
 def test_cash_merger_not_built_stops() -> None:

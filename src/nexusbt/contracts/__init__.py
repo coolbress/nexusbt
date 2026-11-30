@@ -475,7 +475,9 @@ class SessionInputs:
     event's effective one on, every one, and the previous session's for an on-time event at
     its start (5.6.10). `delistings` are the package's TDS 5.13 rows, a column's value by its
     name; with any, `calendar` and `instruments` are read (5.6.13), and the rows of names
-    gone before this session too. A runner is #918's to build."""
+    gone before this session too. For a held observed exit of a name with a share event or a
+    cash distribution, `held_at_starts` has the start of the session of its `ref_date`, where
+    that is not this session or the one before. A runner is #918's to build."""
 
     session: int
     open_price: npt.NDArray[np.float64]
