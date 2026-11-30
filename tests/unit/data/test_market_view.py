@@ -1,0 +1,93 @@
+"""`data.market_view` (#918): one market of a synthetic package (spec 4.8) as the session
+loop's runner reads it; each value is checked against the package's own rows."""
+
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pytest
+
+from nexusbt.data import CapabilityRequest, DataConfig, _view, market_view, open_snapshot
+from nexusbt.testing.synth import make_snapshot, read
+
+pytestmark = pytest.mark.unit
+BACKTEST = CapabilityRequest(frozenset({"backtest"}))
+HALT = {"dataset": "tradability_daily", "instrument_id": "KR:T00002",
+        "session_date": dt.date(2020, 1, 8), "halted_full_day": True}  # fmt: skip
+EXIT = {"dataset": "delistings", "instrument_id": "KR:T00003",
+        "exit_date": dt.date(2020, 2, 3), "exit_value_status": "observed"}  # fmt: skip
+SPLIT = {"dataset": "corporate_actions", "instrument_id": "KR:T00001", "kind": "split",
+         "ex_date": dt.date(2020, 1, 20), "ratio_num": 2, "ratio_den": 1}  # fmt: skip
+
+
+def test_market_view_reads_the_package(tmp_path: Path) -> None:
+    root = make_snapshot(tmp_path, preset="small", markets=("KR",), n_kr=3,
+                         start=dt.date(2020, 1, 1), end=dt.date(2020, 2, 28),
+                         events=[HALT, EXIT, SPLIT])  # fmt: skip
+    snapshot = open_snapshot(DataConfig(path=root), required=BACKTEST)
+    # 2020-01-06 to 2020-01-31: the third session to the 20th of the calendar's 40 (no
+    # session on 24 and 27 January, Seollal).
+    view = market_view(snapshot, "KR", dt.date(2020, 1, 6), dt.date(2020, 1, 31))
+    assert (view.market, view.snapshot_id, view.currency, view.minor_unit) == (
+        "KR", "synth-0001", "KRW", 0)  # fmt: skip
+    assert (len(view.calendar), view.first, view.open_price.shape) == (40, 2, (18, 3))
+    assert view.calendar[19] == dt.date(2020, 1, 31)
+    assert view.calendar[view.first] == dt.date(2020, 1, 6)
+    assert view.ts_open[view.first] == dt.datetime(2020, 1, 6, tzinfo=dt.UTC)  # 09:00 Seoul
+    assert view.instruments == ("KR:T00001", "KR:T00002", "KR:T00003")
+    assert view.lot.tolist() == [1, 1, 1]
+    # The raw bars, row for row, as the package holds them.
+    bars = read(root, "bars_1d").to_pylist()
+    on = {(r["instrument_id"], r["session_date"]): r for r in bars}
+    for k, day in enumerate(view.calendar[2:20]):
+        for j, name in enumerate(view.instruments):
+            row = on.get((name, day))
+            assert row is not None
+            close = np.nan if row["close"] is None else row["close"]  # null: the halt's
+            assert view.close_price[k, j] == pytest.approx(close, nan_ok=True)
+            assert view.open_price[k, j] == pytest.approx(row["open"] or np.nan, nan_ok=True)
+    # The package's full-day halts on the view's cells, the injected one of KR:T00002 on
+    # 2020-01-08 (the view's row 2) among them.
+    assert view.halted_full_day is not None
+    halts = {(r["instrument_id"], r["session_date"]) for r in
+             read(root, "tradability_daily").to_pylist() if r["halted_full_day"]}  # fmt: skip
+    seen = {(view.instruments[j], view.calendar[2 + k])
+            for k, j in np.argwhere(view.halted_full_day).tolist()}  # fmt: skip
+    assert seen == {(i, d) for i, d in halts if dt.date(2020, 1, 6) <= d <= dt.date(2020, 1, 31)}
+    assert view.halted_full_day[2, 1]
+    assert view.obs_status[2, 1] == 2  # halted
+    # The delisting row as the package gives it, and the resolver over the whole package
+    # and before the split was known.
+    assert [(r["instrument_id"], r["exit_date"]) for r in view.delistings] == [
+        ("KR:T00003", dt.date(2020, 2, 3))]  # fmt: skip
+    chains = view.actions(None).chains.values()
+    rows = read(root, "corporate_actions").to_pylist()
+    assert {r.event_id for r in chains} <= {r["event_id"] for r in rows}
+    assert {r.instrument_id for r in chains} == {r["instrument_id"] for r in rows}
+    assert ("split", "KR:T00001") in {(r.kind, r.instrument_id) for r in chains}
+    early = view.actions(dt.datetime(2019, 1, 1, tzinfo=dt.UTC)).chains
+    assert all(r.event_id is None for r in early.values())
+
+
+def test_market_view_stops_where_it_would_choose(tmp_path: Path) -> None:
+    # A null lot takes the pack's lot with an assumptions line and a 0 is E13 (G-133): T3.13c
+    # builds it, so the view stops rather than read either as 1.
+    ids = ("A", "B")
+    for lots in ([10.0, None], [10.0, 0.0], [10.0, 2.5], [10.0, -10.0], [10.0, np.nan],
+                 [10.0, np.inf]):  # fmt: skip
+        table = pa.table({"instrument_id": list(ids), "lot_size": lots})
+        with pytest.raises(NotImplementedError, match=r"E13, T3\.13c"):
+            _view._lots(table, ids)
+    with pytest.raises(NotImplementedError, match=r"E13, T3\.13c"):  # B has no row
+        _view._lots(pa.table({"instrument_id": ["A"], "lot_size": [10.0]}), ids)
+    assert _view._lots(pa.table({"instrument_id": ["A"], "lot_size": [10.0]}), ("A",)).tolist() == [
+        10]  # fmt: skip
+    # A market under the generic pack (`allow_untested`): its minor unit has no source yet.
+    root = make_snapshot(tmp_path, preset="tiny", markets=("ZZ",))
+    snapshot = open_snapshot(DataConfig(path=root, allow_untested=True), required=BACKTEST)
+    day = snapshot.calendar("ZZ").dates[0].item()
+    with pytest.raises(NotImplementedError, match="generic pack: its minor unit"):
+        market_view(snapshot, "ZZ", day, day)
