@@ -50,6 +50,9 @@ class Feed:
 
     def __post_init__(self) -> None:
         v, n = self.view, len(self.view.instruments)
+        if (v.close_before is None) != (v.close_before_session is None):
+            raise AssertionError("a view's closes before the run without their sessions, or"
+                                 " the sessions without the closes")  # fmt: skip
         self.next_session = v.first
         self.last_close = np.full(n, np.nan) if v.close_before is None else v.close_before.copy()
         self.last_open_us = np.zeros(n, np.int64)
