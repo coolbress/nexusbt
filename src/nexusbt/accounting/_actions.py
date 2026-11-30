@@ -124,14 +124,17 @@ def due_events(
         at = r.ts_effective or now.ts_open  # never None here: `_applies` read it
         found.append(Due(chain_id, i, exact, at <= before.ts_open, at, kind, cash,
                          effects.pay_date, effects.pay_date_status, effects.currency))  # fmt: skip
-    return [_one(found, i) for i in sorted({d.instrument_idx for d in found})], others
+    # an instrument's late ones first, then those on time (#969 Decisions, 6)
+    groups = sorted({(d.instrument_idx, not d.late) for d in found})
+    return [_one([d for d in found if (d.instrument_idx, not d.late) == g])
+            for g in groups], others  # fmt: skip
 
 
-def _one(found: list[Due], i: int) -> Due:
-    """The events of one instrument at one session as one, by the product of their ratios
-    (#914 Decisions, 9); the sellable shares take the ratios other than a dividend's (17).
-    More than one with new shares or cash, or late and on time together, stops."""
-    group = [d for d in found if d.instrument_idx == i]
+def _one(group: list[Due]) -> Due:
+    """The events of one instrument at one session, all late or all on time, as one, by the
+    product of their ratios (#914 Decisions, 9); the sellable shares take the ratios other
+    than a dividend's (17). More than one with new shares or cash, or on different dates,
+    stops."""
     if len(group) == 1:
         return group[0]
     payers = [d for d in group if d.books]
@@ -260,27 +263,41 @@ def applied_between(inputs: SessionInputs, i: int, first: int, last: int) -> set
     return {r.chain_id for ready, r in _booked_before(inputs, i) if since < ready <= until}
 
 
-def in_effective_order(qty: int, events: list[tuple[dt.datetime, Fraction]]) -> int:
+#: Share events as (when each took effect, its ratio).
+Dated = list[tuple[dt.datetime, Fraction]]
+
+
+def in_effective_order(qty: int, events: Dated) -> tuple[int, bool]:
     """`qty` converted by `events`, (when it took effect, ratio), as they took effect, in
     whole shares after each date, those of one date by their product (5.6.10, #969
-    Decisions, 8)."""
+    Decisions, 8), and whether any date left a fraction."""
+    fraction = False
     for date in sorted({at for at, _ in events}):
         ratio = math.prod((q for at, q in events if at == date), start=Fraction(1))
-        qty = _ratios.convert(qty, ratio)[0]
-    return qty
+        qty, left = _ratios.convert(qty, ratio)
+        fraction = fraction or bool(left)
+    return qty, fraction
+
+
+def _dated(events: list[Resolution], policy: DecimalRatioPolicy) -> Dated:
+    """`in_effective_order`'s events of applied share events."""
+    read = ((r.ts_effective, exact_ratio(r, policy)) for r in events)
+    return [(at, ratio) for at, ratio in read if at is not None and ratio is not None]
 
 
 def kept_since(inputs: SessionInputs, i: int, qty: int, first: int, then: int,
-               ratio: Fraction | None, policy: DecimalRatioPolicy) -> int:  # fmt: skip
-    """The `then` that `convert_since` takes for a late event of instrument `i` by `ratio`,
-    `qty` held now. `then`, held at the start of the effective session `first`, unless
-    another share event of the name was applied from that start on. The shares that one made
-    are no trade, and the event composes with it (#969 Decisions, 1): `qty`, the whole
-    holding, is converted. That needs every start from the earliest effective session among
-    them, no change of the holding since but by share events (no fill's session is
-    recorded), and neither a fraction nor cash from `first` on, on the account or with the
-    late event first; else it stops. With no `ratio`, not out yet, no fraction stops it:
-    only a trade, cash or a missing start."""
+               late: tuple[dt.datetime, Fraction] | None,
+               policy: DecimalRatioPolicy) -> int:  # fmt: skip
+    """The `then` that `convert_since` takes for a late event of instrument `i`, `late` its
+    effective time and ratio, `qty` held now. `then`, held at the start of the effective
+    session `first`, unless another share event of the name was applied from that start on.
+    The shares that one made are no trade, and the event composes with it (#969 Decisions,
+    1): `qty`, the whole holding, is converted. That needs every start from the earliest
+    effective session among them, no change of the holding since but by share events (no
+    fill's session is recorded), no cash from `first` on, and no fraction on any effective
+    date, read one date at a time: on the account, with the late event first, nor as they
+    all took effect; else it stops. With no `late`, its ratio not out yet, no fraction
+    stops it: only a trade, cash or a missing start."""
     if inputs.actions is None:
         raise AssertionError("a late share event without the resolver")
     starts = {n: (ts, int(held[i])) for n, ts, held in inputs.held_at_starts}
@@ -297,23 +314,23 @@ def kept_since(inputs: SessionInputs, i: int, qty: int, first: int, then: int,
     if not set(range(lo - 1, inputs.session)) <= starts.keys():
         raise NotImplementedError(f"{what}, without every session's holding since")
     # the holding with the late event first
-    shares, left = _ratios.convert(then, Fraction(1) if ratio is None else ratio)
-    exact = not left
+    shares, left = _ratios.convert(then, Fraction(1) if late is None else late[1])
+    paid, fraction = False, bool(left)
     for n in range(lo, inputs.session):
         previous, ts = starts[n - 1][0], starts[n][0]
         applied = [r for ready, r in booked if previous < ready <= ts]
-        ratios = [exact_ratio(r, policy) for r in applied]
-        others_ratio = math.prod((q for q in ratios if q is not None), start=Fraction(1))
-        on_account = _ratios.convert(starts[n][1], others_ratio)
-        with_late = _ratios.convert(shares, others_ratio)
-        paid = any(r.effects.cash_per_share is not None for r in applied) and starts[n][1] != 0
-        if on_account[0] != starts[n + 1][1]:
+        dated = _dated(applied, policy)
+        after, on_account = in_effective_order(starts[n][1], dated)
+        if after != starts[n + 1][1]:
             raise NotImplementedError(f"{what}, and a trade since: no fill's session is recorded")
         if n >= first:
-            left_over = ratio is not None and (on_account[1] or with_late[1])
-            exact = exact and not (left_over or paid)
-            shares = with_late[0]
-    if not exact:
+            cash = any(r.effects.cash_per_share is not None for r in applied)
+            paid = paid or (cash and starts[n][1] != 0)
+            shares, with_late = in_effective_order(shares, dated)
+            fraction = fraction or on_account or with_late
+    if late is not None:  # and as the events took effect, the late one at its own date
+        fraction = fraction or in_effective_order(then, [late, *_dated(others, policy)])[1]
+    if paid or (late is not None and fraction):
         raise NotImplementedError(f"{what}, with a fraction or cash: what was booked would change")
     return qty
 
