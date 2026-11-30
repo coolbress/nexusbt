@@ -403,6 +403,10 @@ def test_a_dividend_ex_after_the_ratio_is_out_is_on_the_new_shares() -> None:
     monday = step(holding(100), MONDAY, rows, FRIDAY).state
     after = step(monday, 3, rows, FRIDAY | {MONDAY: 100}).state
     assert (int(after.qty[0]), *booked(after)) == (200, 0, [100_000])
+    # The 100,000 was public with the ratio, not with the dividend's terms in March (INV-01).
+    epoch = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+    noon = (OPEN[MONDAY] + HOURS - epoch) // dt.timedelta(microseconds=1)
+    assert after.receivable_ts_known.tolist() == [noon]
     # All 100 sold on Monday, at the split's prices: 100 x 2 - 100 are held and earn.
     after = step(holding(0), 3, rows, FRIDAY | {MONDAY: 100}).state
     assert (int(after.qty[0]), *booked(after)) == (100, 0, [50_000])

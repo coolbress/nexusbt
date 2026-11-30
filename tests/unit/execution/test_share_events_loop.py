@@ -307,6 +307,12 @@ def test_a_late_and_an_on_time_event_at_one_start_compose() -> None:
     # A fraction the on-time one leaves is not priced: Friday's close may be in either terms.
     with pytest.raises(NotImplementedError, match="without a previous raw close"):
         walk([rows[0], split("B", 1, 1, 3)], days=(0, 1))
+    # Two dates at one start are read one by one. A 1-for-2, applied Monday with B 2-for-1,
+    # and C 1-for-4, also of Friday, its ratio out Monday noon: Friday's 100 by 1/8 leave a
+    # fraction, which the product of A and B would hide.
+    three = [split("C", 0, 1, 4, late=1), split("A", 0, 1, 2, late=0), split("B", 1, 2, 1)]
+    with pytest.raises(NotImplementedError, match="a fraction or cash"):
+        walk(three)
 
 
 def test_pending_order_rebased_at_the_session_start() -> None:

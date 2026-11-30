@@ -185,7 +185,7 @@ def _turns_out(session: SessionInputs, split: Resolution, qty: int, then: int,
             if s.ts_effective is None or exact is None:
                 return qty
             events.append((s.ts_effective, exact))
-        return _actions.in_effective_order(then, events)
+        return _actions.in_effective_order(then, events)[0]
     except (NotImplementedError, AccountingDataError):
         return qty
 
@@ -272,9 +272,12 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
                                           " holding at the split's effective session")  # fmt: skip
             turns_out = _turns_out(session, splits[0], qty, int(then[i]), counted, config)
             state = _dividends.entitle(state, r, i, qty, session, config.withholding, turns_out)
-        elif ex_today[i]:
-            make = _dividends.entitle if r.terms_pending else _dividends.book
-            state = make(state, r, i, int(ex_today[i]), session, config.withholding)
+        elif ex_today[i] and r.terms_pending:
+            state = _dividends.entitle(state, r, i, int(ex_today[i]), session, config.withholding)
+        elif ex_today[i]:  # public with the later of its terms and a split's (#915, 10)
+            known = None if session.actions is None else _dividends._public_at(r, session.actions)
+            state = _dividends.book(state, r, i, int(ex_today[i]), session, config.withholding,
+                                    known)  # fmt: skip
     return state
 
 
@@ -323,7 +326,8 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             if int(then[i]):
                 state = _on_split_shares(state, session, due, int(then[i]))
             kept = _actions.kept_since(session, i, int(state.qty[i]), first, int(then[i]),
-                                       due.ratio, config.decimal_ratio)  # fmt: skip
+                                       (due.ts_effective, due.ratio),
+                                       config.decimal_ratio)  # fmt: skip
             on_time_too = any(not d.late and d.instrument_idx == i for d in found)
             if on_time_too and kept != state.qty[i]:  # a trade since (#969 Decisions, 1)
                 raise NotImplementedError("a late share event and another share event since,"
