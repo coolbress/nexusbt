@@ -11,7 +11,7 @@ import bisect
 import dataclasses
 import datetime as dt
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from fractions import Fraction
 from typing import Any
 
@@ -292,8 +292,8 @@ def late_price(inputs: SessionInputs, i: int, first: int, due: Due) -> tuple[flo
     one's time on, which is in that one's terms too.
     With `last_close`, the loop's own prices, a halt's price is `_factored`'s, from the last
     valid raw close in `past_prices` before `first`, a `no_trade` bar's reference close
-    included as the valuation reads it (#918 Decisions, 6); NaN where that or its start is
-    not given."""
+    included as the valuation reads it (#918 Decisions, 6), or before the run where the run
+    has none (`_before_run`); NaN where that or its start is not given."""
     effective, own = due.ts_effective, set(due.chain_id.split("+"))
     starts = {n: ts for n, ts, _ in inputs.held_at_starts}
     past = {n: (float(mark[i]), float(close[i])) for n, mark, close in inputs.past_prices}
@@ -307,6 +307,8 @@ def late_price(inputs: SessionInputs, i: int, first: int, due: Due) -> tuple[flo
         if unheld or close > 0 or inputs.last_close is None:
             return (math.nan if unheld else mark), False
         last = max((n for n, found in past.items() if n < first and found[1] > 0), default=-1)
+        if last < 0:  # none in the run before `first`: the last one before the run, if any
+            return _before_run(inputs, i, first, past.keys(), since), False
         if since is None or not set(range(last, first)) <= past.keys() or last not in starts:
             return math.nan, False
         return _factored(inputs, i, past[last][1], _marks.micros(starts[last]), since), False
@@ -319,6 +321,21 @@ def late_price(inputs: SessionInputs, i: int, first: int, due: Due) -> tuple[flo
         inputs, i, lambda r, at: r.chain_id not in own and effective <= at <= until
     )
     return (math.nan if other else past[n][1]), True
+
+
+def _before_run(inputs: SessionInputs, i: int, first: int, given: Collection[int],
+                since: dt.datetime | None) -> float:  # fmt: skip
+    """`late_price`'s halt before `first` where no session of the run before it has a valid
+    close: the last one before the run, `last_close` with its session's start, as
+    `previous_close` reads it (#984's note). It is that only where it started before the
+    session before `first`, `since`, and the run's sessions up to `first` are all given;
+    NaN, which stops the fraction, otherwise."""
+    last, opened = inputs.last_close, inputs.last_close_open_us
+    if last is None or opened is None or since is None or not last[i] > 0 or not given:
+        return math.nan
+    if not set(range(min(given), first)) <= set(given) or not opened[i] < _marks.micros(since):
+        return math.nan
+    return _factored(inputs, i, float(last[i]), int(opened[i]), since)
 
 
 def _factored(inputs: SessionInputs, i: int, close: float, since_us: int,

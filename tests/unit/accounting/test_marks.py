@@ -352,9 +352,11 @@ def test_a_fraction_after_a_halt_takes_the_factors_known_at_this_start(ratio_out
         consolidated(published=4, ratio_out=ratio_out)
 
 
-def test_a_late_fraction_without_the_last_traded_close_stops() -> None:
-    with pytest.raises(NotImplementedError, match="without a previous raw close"):
-        consolidated(published=2, ratio_out=3, given_from=1)
+def test_a_late_fraction_takes_the_last_close_from_before_the_run() -> None:
+    # #984's note: `past_prices` from session 1 on, as in a run that starts there; the last
+    # close, session 0's 1,000.00, is `last_close` alone, and the fraction is paid from it as
+    # where the run holds it, not stopped.
+    assert consolidated(published=2, ratio_out=3, given_from=1) == (90_000, 10_000, 100_000)
 
 
 def test_value_takes_the_same_adjusted_price() -> None:

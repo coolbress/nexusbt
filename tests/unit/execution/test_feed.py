@@ -17,6 +17,7 @@ from nexusbt.contracts import MarketView, ResolvedActions
 from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
 from nexusbt.execution import SimConfig, step_session
 from nexusbt.execution._feed import Feed
+from nexusbt.execution._loop import StepResult
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.actions import resolve
 
@@ -83,6 +84,54 @@ def test_a_reference_close_is_the_last_valid_close() -> None:
     friday = results[4][1]
     assert (friday.state.qty.tolist(), friday.state.cash_minor) == ([33], 101)
     assert friday.mark.tolist() == [303.0]  # Thursday's 101 in the new shares' terms
+
+
+def _from_tuesday(closes: list[float], status: list[int], rows: list[dict[str, object]],
+                  held: int) -> list[StepResult]:  # fmt: skip
+    """A run from Tuesday to Friday of X, `held` shares at its start, the view's closes before
+    it Monday's 100 (`close_before`), the bars from Tuesday on as given."""
+    whole = _one_name([100.0, *closes], [0, *status], rows).view
+    view = dataclasses.replace(whole, first=1, open_price=whole.open_price[1:],
+                               close_price=whole.close_price[1:], obs_status=whole.obs_status[1:],
+                               close_before=np.array([100.0]),
+                               close_before_session=np.array([0]))  # fmt: skip
+    feed = Feed(view)
+    state = dataclasses.replace(AccountState.start(1, 0), qty=np.array([held]),
+                                sellable_qty=np.array([held]))  # fmt: skip
+    results = []
+    for t in range(1, 5):
+        result = step_session(state, feed.inputs(t, state), SimConfig())
+        feed.seen(result)
+        results.append(result)
+        state = result.state
+    return results
+
+
+def test_a_late_event_in_a_run_that_starts_later() -> None:
+    # #984's notes, a run that starts on Tuesday, the calendar's second session.
+    # (1) X halted Tuesday to Friday, its last valid close Monday's 100, before the run; the
+    # 1-for-3 consolidation effective Thursday, applied late at Friday's start: its fraction
+    # (1 old share of 100) is paid at Monday's 100, as the stale price is, not stopped.
+    nan = np.nan
+    halted = _from_tuesday([nan] * 4, [2] * 4, [LATE], 100)
+    assert [r.mark.tolist() for r in halted[:3]] == [[100.0]] * 3
+    assert (halted[3].state.qty.tolist(), halted[3].state.cash_minor) == ([33], 100)
+    # (3) A 2-for-1 split effective Tuesday, the run's first session, first known Tuesday
+    # afternoon, applied late at Wednesday's start: it reads the holding at the start of the
+    # session before the run, Monday's, and the resolver at Tuesday's start, before it.
+    split = LATE | {"kind": "split", "ex_date": DAYS[1], "ts_effective": OPENS[1],
+                    "ts_announced": OPENS[1] + dt.timedelta(hours=7), "ratio_num": 2,
+                    "ratio_den": 1, "ratio_new_per_old": 2.0, "price_factor": 0.5,
+                    "share_factor": 2.0}  # fmt: skip
+    traded = _from_tuesday([100.0, 50.0, 50.0, 50.0], [0] * 4, [split], 100)
+    assert [r.state.qty.tolist() for r in traded] == [[100], [200], [200], [200]]
+    assert traded[0].value_minor == traded[1].value_minor == 10_000
+    # (2) A view with the closes before the run but not their sessions, or the other way.
+    view = _one_name([100.0] * 5, [0] * 5, []).view
+    for one in (dataclasses.replace(view, close_before=np.array([100.0])),
+                dataclasses.replace(view, close_before_session=np.array([0]))):  # fmt: skip
+        with pytest.raises(AssertionError, match="closes before the run"):
+            Feed(one)
 
 
 def test_feed_gives_each_session_and_its_history(tmp_path: Path) -> None:
