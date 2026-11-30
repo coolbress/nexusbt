@@ -182,13 +182,36 @@ def test_what_an_unknown_amount_leaves_or_stops() -> None:
     for change in ({"status": "cancelled"}, {"ts_effective": OPEN[1]}):
         with pytest.raises(NotImplementedError, match="cancelled or changed before its amount"):
             step(state, 3, [first, later | change])
-    # The two other cash distributions are not booked yet: held, they stop, amount or none.
-    for kind in ("special_dividend", "return_of_capital"):
-        with pytest.raises(NotImplementedError, match=f"a {kind} on a held name"):
-            step(holding(100), MONDAY, [never[0] | {"kind": kind}])
     # The E18 of a withholding reaches an entitlement as it is made.
     with pytest.raises(CapabilityError, match="withholding other than 0"):
         step(holding(100), MONDAY, never, config=SimConfig(withholding=0.15))
+
+
+@pytest.mark.parametrize("kind", ["special_dividend", "return_of_capital"])
+def test_the_other_cash_distributions_take_the_same_path(kind: str) -> None:
+    # #915 Decision 4: 100 shares at 500 won are 50,000 won, the kind kept on the receivable;
+    # an amount published later waits as an entitlement first.
+    rows = [dividend() | {"kind": kind}]
+    state = step(holding(100), MONDAY, rows).state
+    assert (booked(state), state.receivable_kind.tolist()) == (
+        (0, [50_000]), [{"special_dividend": 3, "return_of_capital": 4}[kind]])  # fmt: skip
+    later = [rows[0] | {"ts_terms_available": OPEN[3]}]
+    state = step(holding(100), MONDAY, later).state
+    assert waiting(state) == ([100], [])
+    assert waiting(step(state, 3, later).state) == ([], [50_000])
+    # A later version that says another kind, while it waits, stops.
+    other = later[0] | {"event_id": "D2", "revision_of": "D", "kind": "cash_dividend",
+                        "ts_announced": OPEN[3], "ts_terms_available": OPEN[4]}  # fmt: skip
+    with pytest.raises(NotImplementedError, match="cancelled or changed before its amount"):
+        step(state, 3, [*later, other])
+    # 15% withheld: a special dividend stops with E18; a return of capital has no
+    # withholding (5.6.11) and is booked whole.
+    taxed = SimConfig(withholding={"KR": 0.15})
+    if kind == "special_dividend":
+        with pytest.raises(CapabilityError, match="withholding other than 0"):
+            step(holding(100), MONDAY, rows, config=taxed)
+    else:
+        assert booked(step(holding(100), MONDAY, rows, config=taxed).state) == (0, [50_000])
 
 
 def test_a_dividend_learned_late_is_not_passed_over() -> None:

@@ -18,10 +18,9 @@ from nexusbt.accounting import _actions, _state
 from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import ActionsAt, CapabilityError, Resolution, SessionInputs
 
-#: The receivables table's `kind` of a cash dividend (4.6).
-CASH_DIVIDEND = 2
-#: 4.6 sends these to 5.6.11; only `cash_dividend` is booked yet.
-CASH_KINDS = ("cash_dividend", "special_dividend", "return_of_capital")
+#: The kinds 4.6 sends to 5.6.11, each with its code in the receivables table's `kind`, so
+#: that the kind is kept as it is.
+CASH_KINDS = {"cash_dividend": 2, "special_dividend": 3, "return_of_capital": 4}
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
@@ -45,7 +44,8 @@ def _refused(r: Resolution, held: int, withholding: object) -> None:
     if held < 0:
         raise NotImplementedError("a cash dividend on a short holding: 5.6.11's obligation")
     rates = withholding.values() if isinstance(withholding, Mapping) else (withholding,)
-    if r.effects.gross_or_net != "net" and any(rate not in (None, 0) for rate in rates):
+    taxed = r.kind != "return_of_capital" and r.effects.gross_or_net != "net"  # 5.6.11
+    if taxed and any(rate not in (None, 0) for rate in rates):
         raise CapabilityError(
             what="a cash dividend with a withholding other than 0 is not built yet",
             where=f"[dividends] withholding, on dividend {r.chain_id} of {r.instrument_id}",
@@ -82,7 +82,7 @@ def book(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionI
     # no session on or after it: the position after the last one, never reached
     paid = max(bisect.bisect_left(inputs.calendar, effects.pay_date), inputs.session)
     known = (r.ts_terms - _EPOCH) // dt.timedelta(microseconds=1)
-    return _actions.add_row(state, "receivable", kind=CASH_DIVIDEND, instrument_idx=i,
+    return _actions.add_row(state, "receivable", kind=CASH_KINDS[r.kind or ""], instrument_idx=i,
                             amount_minor=_amount(held, cash, inputs.minor_unit),
                             pay_session=paid, estimated=effects.pay_date_status == "estimated",
                             ts_known=known)  # fmt: skip
@@ -120,10 +120,10 @@ def publish(state: AccountState, inputs: SessionInputs, withholding: object = No
     for k, chain_id in enumerate(ids):
         i = int(state.entitlement_instrument_idx[k])
         r, was = now.actions.chains.get(chain_id), before.actions.chains.get(chain_id)
-        same = r is not None and _in_effect(r, now) and (r.kind, r.instrument_id) == (
-            "cash_dividend", inputs.instruments[i])  # fmt: skip
-        moved = was and r and _in_effect(was, before) and was.ts_effective != r.ts_effective
-        if r is None or not same or moved:
+        same = r is not None and _in_effect(r, now) and r.kind in CASH_KINDS
+        if same and r and was and _in_effect(was, before):  # as the session before read it
+            same = (was.ts_effective, was.kind) == (r.ts_effective, r.kind)
+        if r is None or not same or r.instrument_id != inputs.instruments[i]:
             raise NotImplementedError("a dividend cancelled or changed before its amount: T3.10")
         if not r.terms_pending:
             waiting[k] = False

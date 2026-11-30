@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import json
+import shutil
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import yaml
 
@@ -28,10 +31,13 @@ from nexusbt.contracts import (
     ResolvedActions,
     SessionInputs,
 )
+from nexusbt.data import DataConfig, open_snapshot
 from nexusbt.execution import SimConfig, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._orders import Side, Status
+from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.actions import resolve
+from nexusbt_tds.hash import write_hashes
 
 pytestmark = pytest.mark.golden
 
@@ -539,6 +545,65 @@ def test_G130_amount_given_later() -> None:  # noqa: N802 - plan T3.10a's name
                     "in_decision_value": worth != int(state.qty[0]) * 1000})  # fmt: skip
     assert got == [r for r in case["expected"] if r["part"] == "b"]
     assert seen["2020-01-06"][0].entitlement_amount_minor.tolist() == [5_000]  # after the fact
+
+
+def test_G130_amount_missing_with_terms_time_E13(tmp_path: Path) -> None:  # noqa: N802
+    """G-130 (c), at the open: a null amount on a row whose `ts_terms_available` is given is
+    E13 naming the event; with that time null too the package opens, and so it does where the
+    row is cancelled. The package is the synthetic generator's with two dividends."""
+    case = yaml.safe_load((CASES / "G-130.yaml").read_text(encoding="utf-8"))
+    (row,) = [r for r in case["expected"] if r["part"] == "c"]
+    dividends = [{"dataset": "corporate_actions", "instrument_id": i, "kind": "cash_dividend",
+                  "ex_date": "2020-01-07", "cash_per_share": 1.0}
+                 for i in ("KR:T00001", "US:T00001")]  # fmt: skip
+    source = make_snapshot(tmp_path / "paid", preset="tiny", events=dividends)
+
+    def given(name: str, **columns: object) -> Path:
+        """`source` with `columns` set on KR:T00001's dividend, rehashed."""
+        at = Path(shutil.copytree(source, tmp_path / name))
+        data = json.loads((at / "tds.json").read_text(encoding="utf-8"))
+        (files,) = [d["files"] for d in data["datasets"] if d["name"] == "corporate_actions"]
+        for f in files:
+            table = pq.read_table(part := at / f["path"])
+            rows = [r | columns if r["instrument_id"] == "KR:T00001" else r
+                    for r in table.to_pylist()]  # fmt: skip
+            pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), part)
+            f.update(bytes=part.stat().st_size, rows=len(rows))
+        (at / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+        write_hashes(at)
+        return at
+
+    terms = dt.datetime(2020, 1, 3, tzinfo=dt.UTC)
+    with pytest.raises(AccountingDataError) as raised:
+        open_snapshot(DataConfig(path=given("c", cash_per_share=None, ts_terms_available=terms)))
+    assert raised.value.parts["what"] == (
+        "dividend KR:E000001 has ts_terms_available but no cash_per_share")  # fmt: skip
+    assert raised.value.parts["fix"] == "ask the producer for the amount"
+    assert (row["moment"], raised.value.code) == ("before_the_run", row["error"])
+    unpublished = given("b", cash_per_share=None, ts_terms_available=None)
+    cancelled = given("x", cash_per_share=None, ts_terms_available=terms, status="cancelled")
+    for opened in (source, unpublished, cancelled):
+        assert open_snapshot(DataConfig(path=opened)).id == "synth-0001"
+
+
+def test_G46_dividend_on_the_evening_holding() -> None:  # noqa: N802 - G-46's rows
+    """G-46, every row, through the session loop: the dividend of 1.00 is the 100 shares' of
+    the evening before, 100.00, not 200.00 on the 200 the split makes (#914 Decisions, 8)."""
+    case = yaml.safe_load((CASES / "G-46.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    split, dividend = given["events"]
+    row = paying("G46-1", dividend["cash_per_share"], dividend["ex_date"], dividend["pay_date"])
+    halved = row | {"event_id": "G46-0", "kind": "split", "cash_per_share": None,
+                    "pay_date": None, "ratio_num": split["ratio_num"],
+                    "ratio_den": split["ratio_den"]}  # fmt: skip
+    closes = {c["session"]: c["close"] for c in given["closes"]}
+    seen = run_sessions(shares(given["holding"]["qty"]), [halved, row], closes, minor_unit=2)
+    got = [{"session": day, "qty": int(s.qty[0]), "receivable_minor": owed(s),
+            "cash_minor": s.cash_minor, "nav_minor": worth}
+           for day, (s, worth) in seen.items()]  # fmt: skip
+    assert got == [r for r in case["expected"] if "session" in r]
+    (wrong,) = [r for r in case["expected"] if "metric" in r]
+    assert owed(seen[split["ex_date"]][0]) != wrong["value_minor"]
 
 
 def test_G120_pay_date_on_a_weekend() -> None:  # noqa: N802 - plan T3.10a's name
