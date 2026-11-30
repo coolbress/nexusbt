@@ -46,6 +46,7 @@ from nexusbt.data._schedule import monthly as monthly
 from nexusbt.data._schedule import quarterly as quarterly
 from nexusbt.data._schedule import weekly as weekly
 from nexusbt.data._stamp import check_files
+from nexusbt.data._view import market_view as market_view
 from nexusbt_tds.hash import (
     declared_semantic_hash,
     declared_value_hash,

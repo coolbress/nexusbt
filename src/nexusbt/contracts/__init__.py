@@ -512,8 +512,34 @@ class SessionInputs:
     last_close_open_us: npt.NDArray[np.int64] | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class MarketView: ...
+@dataclass(frozen=True, slots=True, eq=False)
+class MarketView:
+    """One market of a snapshot as the session loop's runner reads it (2.4; #918), built by
+    `data.market_view`. Sessions are by their position in the market's calendar: `calendar`
+    and `ts_open` (UTC) hold every session; the arrays' rows run from position `first`, one
+    per session, and their columns are `instruments`. `open_price` and `close_price` are the
+    raw bars (NaN without a price), `obs_status` the block's codes (`SessionInputs`), and
+    `halted_full_day` `tradability_daily`'s flag, `None` without that table. `lot` is each
+    instrument's `lot_size`, `minor_unit` and `currency` the market's. `actions(ts)` is the
+    resolver over the market's corporate actions at instant `ts`, `None` the whole package;
+    `delistings` its TDS 5.13 rows, a column's value by its name."""
+
+    market: str
+    snapshot_id: str
+    producer: str
+    currency: str
+    minor_unit: int
+    calendar: tuple[dt.date, ...]
+    ts_open: tuple[dt.datetime, ...]
+    first: int
+    instruments: tuple[str, ...]
+    lot: npt.NDArray[np.int64]
+    open_price: npt.NDArray[np.float64]
+    close_price: npt.NDArray[np.float64]
+    obs_status: npt.NDArray[np.int8]
+    halted_full_day: npt.NDArray[np.bool_] | None
+    actions: Callable[[dt.datetime | None], ResolvedActions]
+    delistings: tuple[Mapping[str, Any], ...] = ()
 
 
 class EventSink(Protocol): ...
