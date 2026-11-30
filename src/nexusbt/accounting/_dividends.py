@@ -184,10 +184,11 @@ def resize(state: AccountState, chain_id: str, then: int, ratio: Fraction,
 
 def _public_at(r: Resolution, now: ActionsAt) -> dt.datetime | None:
     """When the amount on a holding became public: its terms time, or a later one of a share
-    event of the name that took effect before its ex-date (#915 Decisions, 10)."""
+    event of the name that took effect before its ex-date (#915 Decisions, 10), or of the
+    version that cancelled it."""
     times = [s.ts_terms for s in now.actions.chains.values()
              if s.kind in _ratios.SPLIT_TYPE and s.instrument_id == r.instrument_id
-             and s.effective and not s.terms_pending and s.ts_effective and r.ts_effective
+             and not s.terms_pending and s.ts_effective and r.ts_effective
              and s.ts_effective < r.ts_effective]  # fmt: skip
     return max((t for t in [r.ts_terms, *times] if t is not None), default=None)
 

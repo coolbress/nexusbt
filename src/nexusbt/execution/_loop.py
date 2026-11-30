@@ -21,6 +21,7 @@ import numpy as np
 
 from nexusbt.accounting import AccountState, _actions, _dividends, _ratios, _state
 from nexusbt.contracts import (
+    AccountingDataError,
     BonusSharesTradablePolicy,
     OrderTypePolicy,
     Phase,
@@ -131,10 +132,27 @@ def _waited(state: AccountState, session: SessionInputs, held: _state.I64, i: in
             and _held_through(state, session, held, i, r.ts_effective) is not False]  # fmt: skip
 
 
+def _only_split(session: SessionInputs, chain_id: str, i: int, effective: dt.datetime,
+                ex: dt.datetime) -> None:  # fmt: skip
+    """Stops where another share event of instrument `i` before `ex` took effect since
+    `chain_id`'s did, or was not yet in the account then: the holding it found is not in the
+    shares the dividend's quantity is computed from."""
+    now = session.actions
+    for s in () if now is None else now.actions.chains.values():
+        other = s.kind in _ratios.SPLIT_TYPE and s.instrument_id == session.instruments[i]
+        if not (other and s.chain_id != chain_id and s.effective and s.ts_effective):
+            continue
+        later = s.terms_pending or (s.ts_terms is not None and s.ts_terms > effective)
+        if s.ts_effective < ex and (s.ts_effective >= effective or later):
+            raise NotImplementedError("a cash dividend after two share events, one of them"
+                                      " waiting for its terms or applied late")  # fmt: skip
+
+
 def _turns_out(session: SessionInputs, split: Resolution, i: int, qty: int,
                config: SimConfig) -> int:  # fmt: skip
     """The shares a dividend on `qty` is on once the waiting `split` is applied, by its ratio
-    after the fact, which only the report reads; `qty` where that gives none."""
+    after the fact, which only the report reads; `qty` where that gives none. Nothing after
+    the fact stops the run: it stops, if it does, when the ratio is published."""
     effective = split.ts_effective
     then = None if effective is None else _held_at(session, effective)[1]
     if then is None:
@@ -142,10 +160,13 @@ def _turns_out(session: SessionInputs, split: Resolution, i: int, qty: int,
                                   " at the split's effective session")  # fmt: skip
     after = session.after_the_fact
     last = None if after is None else after.chains.get(split.chain_id)
-    ratio = None
-    if last is not None and last.effective:
+    if last is None or not last.effective or last.kind not in _ratios.SPLIT_TYPE:
+        return qty
+    try:
         ratio = _actions.exact_ratio(last, config.decimal_ratio)
-    return qty if ratio is None else _dividends.shares_after(qty, int(then[i]), ratio)
+        return qty if ratio is None else _dividends.shares_after(qty, int(then[i]), ratio)
+    except (NotImplementedError, AccountingDataError):
+        return qty
 
 
 def _on_split_shares(state: AccountState, session: SessionInputs, due: _actions.Due,
@@ -167,8 +188,14 @@ def _on_split_shares(state: AccountState, session: SessionInputs, due: _actions.
                 raise NotImplementedError("a late share event with a cash dividend's ex-date"
                                           " since: the shares its amount is per")  # fmt: skip
             continue  # first read late on a held name: `_book_dividends` stops on it
+        _only_split(session, due.chain_id, i, due.ts_effective, r.ts_effective)
         resized = _dividends.resize(state, chain_id, then, due.ratio, session)
         if resized is None:
+            at_ex = _held_at(session, r.ts_effective)[1]
+            out = _actions._applies(before.actions.chains.get(chain_id), before)
+            if at_ex is None or not (at_ex[i] and out):  # nothing was booked: not decided
+                raise NotImplementedError("a late share event with a cash dividend's ex-date"
+                                          " since, on shares not booked")  # fmt: skip
             raise _dividends.not_built(
                 r, session, "a correction of a booked cash dividend for a split applied after"
                 " its ex-date", "what was booked counts the shares before the split, and going"
@@ -205,6 +232,8 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
                 raise NotImplementedError("a cash dividend after two splits waiting for their"
                                           " terms")  # fmt: skip
             qty = int(held[i])  # 0 too: shares sold before the ratio is out may be owed more
+            _only_split(session, splits[0].chain_id, i,
+                        splits[0].ts_effective or r.ts_effective, r.ts_effective)  # fmt: skip
             turns_out = _turns_out(session, splits[0], i, qty, config)
             state = _dividends.entitle(state, r, i, qty, session, config.withholding, turns_out)
         elif held[i]:
