@@ -204,8 +204,10 @@ def _on_split_shares(state: AccountState, session: SessionInputs, due: _actions.
         if not (mine and r.effective and since and r.ts_effective):
             continue
         if not _dividends._in_effect(before.actions.chains.get(chain_id), before):
+            if r.ts_effective > before.ts_open:  # ex today: booked on the shares after
+                continue  # the split, by `_book_dividends` (#969 Decisions, 3)
             at_ex = _held_at(session, r.ts_effective)[1]
-            if r.ts_effective > before.ts_open or at_ex is None or not at_ex[i]:
+            if at_ex is None or not at_ex[i]:
                 raise NotImplementedError("a late share event with a cash dividend's ex-date"
                                           " since: the shares its amount is per")  # fmt: skip
             continue  # first read late on a held name: `_book_dividends` stops on it
@@ -232,9 +234,10 @@ def _on_split_shares(state: AccountState, session: SessionInputs, due: _actions.
 
 
 def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I64,
-                    paying: list[tuple[str, Resolution]], config: SimConfig,
-) -> AccountState:  # fmt: skip
-    """The cash dividends that take effect (5.6.11), on `held`, the holdings before (a). One
+                    ex_today: _state.I64, paying: list[tuple[str, Resolution]],
+                    config: SimConfig) -> AccountState:  # fmt: skip
+    """The cash dividends that take effect (5.6.11); one ex today on `ex_today`, `held`, the
+    holdings before (a), with the share events applied late today (#969 Decisions, 3). One
     first read after its effective session stops if the name was held at that session's start,
     or may have been: not where nothing is held and no order of the name was ever placed. With
     E18 where it was held and its first version was known after it (5.3.3a (10), #901)."""
@@ -258,7 +261,7 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
             if len(splits) > 1:
                 raise NotImplementedError("a cash dividend after two splits waiting for their"
                                           " terms")  # fmt: skip
-            qty = int(held[i])  # 0 too: shares sold before the ratio is out may be owed more
+            qty = int(ex_today[i])  # 0 too: shares sold before the ratio is out may be owed more
             effective = splits[0].ts_effective or r.ts_effective
             first, then = _held_at(session, effective)
             counted = set() if then is None else _counted(session, i, qty, first, int(then[i]),
@@ -269,9 +272,9 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
                                           " holding at the split's effective session")  # fmt: skip
             turns_out = _turns_out(session, splits[0], qty, int(then[i]), counted, config)
             state = _dividends.entitle(state, r, i, qty, session, config.withholding, turns_out)
-        elif held[i]:
+        elif ex_today[i]:
             make = _dividends.entitle if r.terms_pending else _dividends.book
-            state = make(state, r, i, int(held[i]), session, config.withholding)
+            state = make(state, r, i, int(ex_today[i]), session, config.withholding)
     return state
 
 
@@ -285,6 +288,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     receivables whose pay session this is are paid."""
     state = _actions.unlock(state, session.session)
     held = state.qty  # at the previous close: a conversion below makes new arrays
+    ex_today = held.copy()  # what a dividend ex today is on
     events: list[OrderEvent] = []
     found: list[_actions.Due] = []
     paying: list[tuple[str, Resolution]] = []
@@ -302,7 +306,9 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     for due in found:
         i = due.instrument_idx
         marks = session.prev_mark  # 5.6.10's `prev_close_raw`, unknown after late terms
-        price = math.nan if due.late or marks is None else float(marks[i])
+        # nor known for one on time where a late one is applied at the same start
+        behind = any(d.late and d.instrument_idx == i for d in found)
+        price = math.nan if behind or marks is None else float(marks[i])
         live = np.isin(state.order_status, (Status.NEW, *_WAITING))
         live &= state.order_instrument_idx == i
         if due.late:  # #914 Decisions, 19: the holding at the effective session's start
@@ -318,8 +324,14 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
                 state = _on_split_shares(state, session, due, int(then[i]))
             kept = _actions.kept_since(session, i, int(state.qty[i]), first, int(then[i]),
                                        due.ratio, config.decimal_ratio)  # fmt: skip
+            on_time_too = any(not d.late and d.instrument_idx == i for d in found)
+            if on_time_too and kept != state.qty[i]:  # a trade since (#969 Decisions, 1)
+                raise NotImplementedError("a late share event and another share event since,"
+                                          " and a trade since: no fill's session is"
+                                          " recorded")  # fmt: skip
             state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,
                                            session=session.session, then=kept)  # fmt: skip
+            ex_today[i] = state.qty[i]
         else:
             lock = config.bonus_shares_tradable is BonusSharesTradablePolicy.AT_PAY_DATE
             state = _actions.book_due(state, due, price, session.minor_unit,
@@ -330,7 +342,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
             events += made
     _changed_dividends(state, session, held, config)
-    state = _book_dividends(state, session, held, paying, config)
+    state = _book_dividends(state, session, held, ex_today, paying, config)
     waits = functools.partial(_waited, state, session, held)
     state = _dividends.publish(state, session, config.withholding, waits)  # (b)
     state = _actions.pay(state, session.session)  # (c)

@@ -124,14 +124,17 @@ def due_events(
         at = r.ts_effective or now.ts_open  # never None here: `_applies` read it
         found.append(Due(chain_id, i, exact, at <= before.ts_open, at, kind, cash,
                          effects.pay_date, effects.pay_date_status, effects.currency))  # fmt: skip
-    return [_one(found, i) for i in sorted({d.instrument_idx for d in found})], others
+    # an instrument's late ones first, then those on time (#969 Decisions, 6)
+    groups = sorted({(d.instrument_idx, not d.late) for d in found})
+    return [_one([d for d in found if (d.instrument_idx, not d.late) == g])
+            for g in groups], others  # fmt: skip
 
 
-def _one(found: list[Due], i: int) -> Due:
-    """The events of one instrument at one session as one, by the product of their ratios
-    (#914 Decisions, 9); the sellable shares take the ratios other than a dividend's (17).
-    More than one with new shares or cash, or late and on time together, stops."""
-    group = [d for d in found if d.instrument_idx == i]
+def _one(group: list[Due]) -> Due:
+    """The events of one instrument at one session, all late or all on time, as one, by the
+    product of their ratios (#914 Decisions, 9); the sellable shares take the ratios other
+    than a dividend's (17). More than one with new shares or cash, or on different dates,
+    stops."""
     if len(group) == 1:
         return group[0]
     payers = [d for d in group if d.books]

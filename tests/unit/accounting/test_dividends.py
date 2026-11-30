@@ -395,12 +395,38 @@ def test_a_split_first_known_after_the_booking_stops_with_e18() -> None:
     assert booked(step(state, 4, rows).state) == (100_000, [])  # out on the pay date
 
 
+def test_a_dividend_ex_after_the_ratio_is_out_is_on_the_new_shares() -> None:
+    # #969 Decisions, 3: 100 shares, 2-for-1 from Friday, its ratio out Monday noon, 500 won
+    # ex Tuesday: both at Tuesday's start, the split first: 200 shares, 100,000 receivable.
+    split = waiting_split(ts_terms_available=OPEN[MONDAY] + HOURS)
+    rows = [split, dividend(ts_effective=OPEN[3])]
+    monday = step(holding(100), MONDAY, rows, FRIDAY).state
+    after = step(monday, 3, rows, FRIDAY | {MONDAY: 100}).state
+    assert (int(after.qty[0]), *booked(after)) == (200, 0, [100_000])
+    # All 100 sold on Monday, at the split's prices: 100 x 2 - 100 are held and earn.
+    after = step(holding(0), 3, rows, FRIDAY | {MONDAY: 100}).state
+    assert (int(after.qty[0]), *booked(after)) == (100, 0, [50_000])
+    # The ratio out at the ex-date's own start; and an amount not out yet is on 200 too.
+    on_the_day = waiting_split(ts_terms_available=OPEN[MONDAY])
+    after = step(holding(100), MONDAY, [on_the_day, dividend()], FRIDAY).state
+    assert (int(after.qty[0]), *booked(after)) == (200, 0, [100_000])
+    later_out = dividend(ts_terms_available=OPEN[4])
+    after = step(holding(100), MONDAY, [on_the_day, later_out], FRIDAY).state
+    assert (waiting(after), after.entitlement_amount_minor.tolist()) == (([200], []), [100_000])
+
+
+@pytest.mark.parametrize("amount_out", [KNOWN, OPEN[4]])
+def test_sold_out_on_the_old_quantity_stops(amount_out: dt.datetime) -> None:
+    # #969 Decisions, 4: a 2-for-1 from Friday not announced by Monday's ex-date. The engine
+    # sold its 100 and holds 0; a holder in the market sold 100 of 200 and keeps 100.
+    rows = [waiting_split(ts_announced=None), dividend(ts_terms_available=amount_out)]
+    monday = step(holding(0), MONDAY, rows, FRIDAY).state
+    assert (booked(monday), waiting(monday)) == ((0, []), ([], []))
+    with pytest.raises(NotImplementedError, match="on shares not booked"):
+        step(monday, 3, rows, FRIDAY | {MONDAY: 0})
+
+
 def test_what_a_split_around_an_ex_date_leaves_open_stops() -> None:
-    # The ratio out by the ex-date's own start, the split applied there: not among the
-    # decided cases.
-    on_the_day = [waiting_split(ts_terms_available=OPEN[MONDAY]), dividend()]
-    with pytest.raises(NotImplementedError, match="cash dividend's ex-date since"):
-        step(holding(100), MONDAY, on_the_day, FRIDAY)
     # Two splits waiting, or no holding given for the split's day.
     two = [waiting_split(), waiting_split() | {"event_id": "T"}, dividend()]
     for rows, held_at, words in ((two, FRIDAY, "two splits waiting"),

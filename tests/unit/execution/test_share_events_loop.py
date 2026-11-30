@@ -140,8 +140,9 @@ def walk(
                                )  # fmt: skip
         starts.append((day, now.ts_open, state.qty))
         state = step_session(state, None, inputs, SimConfig()).state
-        shares = state.qty + (traded or {}).get(day, 0)
-        state = dataclasses.replace(state, qty=shares, sellable_qty=shares)
+        bought = (traded or {}).get(day, 0)
+        state = dataclasses.replace(state, qty=state.qty + bought,
+                                    sellable_qty=state.sellable_qty + bought)  # fmt: skip
     return state
 
 
@@ -284,6 +285,28 @@ def test_a_dividend_counting_another_events_shares_stops() -> None:
     # Friday, the dividend ex Monday, B on Tuesday: 200 entitled, 400 held.
     rows = [split("A", 0, 2, 1, late=2), split("B", 2, 2, 1), paying(1)]
     assert entitled(walk(rows, days=(0, 1, 2, 3), calendar=CALENDAR))[:2] == (400, [200])
+
+
+def test_a_late_and_an_on_time_event_at_one_start_compose() -> None:
+    # #969 Decisions, 6: 100 shares, A 2-for-1 effective Friday, its ratio out Friday noon,
+    # and B 2-for-1 effective Monday, on time: both applied at Monday's start, 400.
+    rows = [split("A", 0, 2, 1, late=0), split("B", 1, 2, 1)]
+    after = walk(rows, days=(0, 1))
+    assert (int(after.qty[0]), int(after.sellable_qty[0])) == (400, 400)
+    # Decisions, 1 as written: a trade since, and another event since, stops.
+    with pytest.raises(NotImplementedError, match="and a trade since"):
+        walk(rows, days=(0, 1), traded={0: 50})
+    # The late one first: a bonus issue of Monday locks its new shares on the 200.
+    pay = CALENDAR[4]
+    bonus = [rows[0], event("B", "bonus_issue", 1, 3, 2, pay_date=pay)]
+    after = walk(bonus, days=(0, 1), calendar=CALENDAR)
+    assert (int(after.qty[0]), int(after.sellable_qty[0])) == (300, 200)
+    # A dividend ex Monday is per share before Monday's own events (5.6.11): on the 200.
+    after = walk([*rows, paying(1)], days=(0, 1), calendar=CALENDAR)
+    assert (int(after.qty[0]), after.entitlement_qty.tolist()) == (400, [200])
+    # A fraction the on-time one leaves is not priced: Friday's close may be in either terms.
+    with pytest.raises(NotImplementedError, match="without a previous raw close"):
+        walk([rows[0], split("B", 1, 1, 3)], days=(0, 1))
 
 
 def test_pending_order_rebased_at_the_session_start() -> None:
