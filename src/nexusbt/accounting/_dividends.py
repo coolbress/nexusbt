@@ -168,16 +168,17 @@ def entitle(state: AccountState, r: Resolution, i: int, held: int, inputs: Sessi
     return dataclasses.replace(state, entitlement_event_chain_id=ids)
 
 
-def resize(state: AccountState, chain_id: str, then: int, ratio: Fraction,
+def resize(state: AccountState, chain_id: str, then: int | None, ratio: Fraction,
            inputs: SessionInputs) -> AccountState | None:  # fmt: skip
-    """The waiting entitlement of `chain_id` in the shares after a split now applied; None
-    where it has no entitlement, its amount booked already."""
+    """The waiting entitlement of `chain_id` in the shares after a split now applied, `then`
+    held at its effective start; with no `then`, all its shares are converted, as they count
+    another share event's. None where it has no entitlement, its amount booked already."""
     ids = state.entitlement_event_chain_id.to_pylist()
     if chain_id not in ids:
         return None
     k = ids.index(chain_id)
     qty, amount = state.entitlement_qty.copy(), state.entitlement_amount_minor.copy()
-    qty[k] = shares_after(int(qty[k]), then, ratio)
+    qty[k] = shares_after(int(qty[k]), int(qty[k]) if then is None else then, ratio)
     amount[k] = _after_the_fact(inputs, chain_id, int(qty[k]))
     return dataclasses.replace(state, entitlement_qty=qty, entitlement_amount_minor=amount)
 
