@@ -457,7 +457,9 @@ class SessionInputs:
     valuation price of `close_mark`: the raw close, or the stale valuation price where there is
     none. With `last_close`, each instrument's last valid raw close of an earlier session (NaN:
     none), and `last_close_open_us`, that session's `ts_open` in UTC microseconds, the loop
-    computes the valuation prices itself (5.6.3 (6)) and does not read `mark`.
+    computes the valuation prices itself (5.6.3 (6)) and does not read `mark`; a fraction
+    after a halt is then priced anew too (5.6.10), and for a late event's, `past_prices` and
+    `held_at_starts` reach back to the last traded close before its effective session.
     `weight` is the final target of this session's decision, `None` without one.
     `obs_status` is each bar's state as the market block codes it (0 `traded`, 1 `no_trade`,
     2 `halted`, 3 `missing`, 4 a bar that states none, -1 no bar); `None` is every bar traded.

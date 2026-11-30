@@ -2,7 +2,8 @@
 from the day after its last close, and share events and cash distributions take effect at
 random. Each day's bridge rows add to the change of `nav_economic`, valued by
 `accounting.value`, which reads the loop's own stale price function; `distributions` is what
-the events' terms give, a split's fraction paid at the loop's price of the session before."""
+the events' terms give, a split's fraction paid at the last close times the factors of the
+events before it (5.6.10), and a run stops where one of those still waits for its amount."""
 
 from __future__ import annotations
 
@@ -31,10 +32,11 @@ CLOSE = dt.timedelta(hours=6)
 HALTED = range(1, 6)  # the sessions without a bar
 
 SPLITS = st.tuples(st.just("split"), st.sampled_from([(2, 1), (3, 1), (5, 4), (1, 2), (1, 3)]))
-#: A distribution: its amount as a percent of the stale price, whether it is published a
-#: session after its ex-date, and the sessions from the ex-date to the pay date.
+#: A distribution: its amount as a percent of the stale price, the sessions from its ex-date
+#: to its publication, and from the ex-date to the pay date.
 PAID = st.tuples(st.sampled_from(["cash_dividend", "special_dividend", "return_of_capital"]),
-                 st.tuples(st.integers(1, 15), st.booleans(), st.integers(0, 2)))  # fmt: skip
+                 st.tuples(st.integers(1, 15), st.sampled_from([0, 1, 3]),
+                           st.integers(0, 2)))  # fmt: skip
 DAY = st.one_of(st.none(), SPLITS, PAID)
 
 
@@ -62,7 +64,7 @@ def events(drawn: list[Any], last: float) -> list[dict[str, Any]]:
             amount = price * percent / 100
             row |= {"cash_per_share": amount, "price_factor": 1 - amount / price,
                     "pay_date": DAYS[n + wait],
-                    "ts_terms_available": OPEN[n + 1] if late else OPEN[0]}  # fmt: skip
+                    "ts_terms_available": OPEN[min(n + late, 7)] if late else OPEN[0]}  # fmt: skip
         price *= row["price_factor"]
         rows.append(row)
     return rows
@@ -76,8 +78,11 @@ def at(n: int, rows: list[dict[str, Any]]) -> ActionsAt:
 @given(st.integers(1, 1_000), st.integers(100, 100_000),
        st.lists(DAY, min_size=len(HALTED), max_size=len(HALTED)))  # fmt: skip
 # a fraction's cash, an amount published late, and one paid at its ex-date
-@example(7, 100_000, [("split", (1, 3)), ("cash_dividend", (10, True, 0)), None,
-                      ("return_of_capital", (5, False, 0)), ("split", (2, 1))])  # fmt: skip
+@example(7, 100_000, [("split", (1, 3)), ("cash_dividend", (10, 1, 0)), None,
+                      ("return_of_capital", (5, 0, 0)), ("split", (2, 1))])  # fmt: skip
+# #917 Decisions 7 and 8: a fraction at the start the amount is out, and one before it is
+@example(1, 100_000, [("cash_dividend", (10, 1, 4)), ("split", (1, 3)), None, None, None])
+@example(1, 100_000, [("cash_dividend", (10, 3, 2)), ("split", (1, 3)), None, None, None])
 @settings(max_examples=60)
 def test_P_BRIDGE_events_on_no_trade_days(qty: int, last_cents: int,  # noqa: N802 - plan's name
                                           drawn: list[Any]) -> None:  # fmt: skip
@@ -96,11 +101,14 @@ def test_P_BRIDGE_events_on_no_trade_days(qty: int, last_cents: int,  # noqa: N8
     none, by_day = np.array([np.nan]), {r["ts_effective"]: r for r in rows}
     for n in HALTED:
         row, shares = by_day.get(OPEN[n]), int(state.qty[0])
-        expected = 0
+        expected, waits = 0, False
         if row is not None and row["kind"] == "split":
             ratio = Fraction(row["ratio_num"], row["ratio_den"])
             fraction = shares * ratio % 1
-            expected = cents(float(fraction / ratio) * float(mark[0]))
+            earlier = [r for r in rows if r["ts_effective"] < OPEN[n]]
+            price = last * math.prod(sorted(r["price_factor"] for r in earlier))
+            waits = bool(fraction) and any(r["ts_terms_available"] > OPEN[n] for r in earlier)
+            expected = cents(float(fraction / ratio) * price)
         elif row is not None:
             expected = cents(shares * row["cash_per_share"])
         inputs = SessionInputs(n, none, none, none, np.ones(1, np.int64), 2, None,
@@ -110,6 +118,10 @@ def test_P_BRIDGE_events_on_no_trade_days(qty: int, last_cents: int,  # noqa: N8
                                after_the_fact=at(len(DAYS) - 1, rows).actions,
                                last_close=np.array([last]),
                                last_close_open_us=np.array([micros(OPEN[0])]))  # fmt: skip
+        if waits:  # Decisions, 8: the run ends here
+            with pytest.raises(NotImplementedError, match="without a previous raw close"):
+                step_session(state, None, inputs, SimConfig())
+            return
         result = step_session(state, None, inputs, SimConfig())
         state, mark = result.state, result.mark
         after = valued(n, state)

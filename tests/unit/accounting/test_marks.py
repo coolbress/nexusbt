@@ -314,6 +314,49 @@ def test_a_distribution_before_the_exit_not_built_stops(rows: list[dict[str, Any
         settle(state, inputs, 0, row, rule, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)
 
 
+def consolidated(published: int, ratio_out: int, given_from: int = 0) -> tuple[int, int, int]:
+    """1 share of X in cents, last at 1,000.00 at session 0, then halted: 100.00 ex at session
+    1, published at session `published`; a 1-for-3 effective at session 2, its ratio out at
+    session `ratio_out`, 2 on time. Cash, the receivable and the value after that session;
+    `past_prices` from session `given_from` on."""
+    paid = event("D", "cash_dividend", 1, 0.9, cash_per_share=100.0, pay_date=DAYS[6],
+                 ts_terms_available=OPEN[published])  # fmt: skip
+    rows = [paid, event("S", "reverse_split", 2, 3.0, ratio_num=1, ratio_den=3,
+                        ts_terms_available=OPEN[ratio_out])]  # fmt: skip
+    last, first_open = np.array([1_000.0]), np.array([micros(OPEN[0])])
+    state, mark = holding(1), last
+    starts, past = [(0, OPEN[0], state.qty)], [(0, last, last)]
+    for day in range(1, ratio_out + 1):
+        starts.append((day, OPEN[day], state.qty))
+        none = np.array([NAN])
+        inputs = SessionInputs(day, none, none, none, np.ones(1, np.int64), 2, None,
+                               np.array([2], np.int8), actions=at(day, rows),
+                               before=at(day - 1, rows), instruments=("X",), prev_mark=mark,
+                               held_at_starts=tuple(starts), past_prices=tuple(past[given_from:]),
+                               calendar=DAYS, currency="USD", after_the_fact=at(6, rows).actions,
+                               last_close=last, last_close_open_us=first_open)  # fmt: skip
+        result = step_session(state, None, inputs, SimConfig())
+        state, mark = result.state, result.mark
+        past.append((day, mark, none))
+    owed = int(state.receivable_amount_minor.sum())
+    return state.cash_minor, owed, result.value_minor
+
+
+@pytest.mark.parametrize("ratio_out", [2, 3])  # on time, and applied late
+def test_a_fraction_after_a_halt_takes_the_factors_known_at_this_start(ratio_out: int) -> None:
+    # #917 Decisions, 7: a third of a new share at 1,000 x 0.9 / (1/3) is 900.00, and 100.00
+    # owed; the session before priced X at 1,000.00, the amount not yet out.
+    assert consolidated(published=2, ratio_out=ratio_out) == (90_000, 10_000, 100_000)
+    # Decisions, 8: the amount still out when the fraction is paid: nothing is chosen.
+    with pytest.raises(NotImplementedError, match="without a previous raw close"):
+        consolidated(published=4, ratio_out=ratio_out)
+
+
+def test_a_late_fraction_without_the_last_traded_close_stops() -> None:
+    with pytest.raises(NotImplementedError, match="without a previous raw close"):
+        consolidated(published=2, ratio_out=3, given_from=1)
+
+
 def test_value_takes_the_same_adjusted_price() -> None:
     # The as-of valuation: 20 shares at 50 after a 2-for-1 in a halt. A close of 0 is no
     # price; a close of the session valued is taken as it is; without the resolver, 100.

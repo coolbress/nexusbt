@@ -13,7 +13,6 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import functools
-import math
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -437,10 +436,10 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
                     then=int(then[i]), ends=ends, new_terms=new_terms)  # fmt: skip
             ex_today[i] = state.qty[i]
         else:
-            marks = session.prev_mark  # 5.6.10's `prev_close_raw`
-            price = math.nan if marks is None else float(marks[i])
             if any(d.late and d.instrument_idx == i for d in found):  # at the same start
                 price = _actions.close_before(session, i)
+            else:
+                price = _actions.previous_close(session, i)
             lock = config.bonus_shares_tradable is BonusSharesTradablePolicy.AT_PAY_DATE
             state = _actions.book_due(state, due, price, session.minor_unit,
                                       session=session.session, ts_open_us=opened_us,

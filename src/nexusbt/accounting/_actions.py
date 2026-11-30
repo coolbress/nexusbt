@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from nexusbt.accounting import _ratios, _state
+from nexusbt.accounting import _marks, _ratios, _state
 from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import ActionsAt, DecimalRatioPolicy, Resolution, SessionInputs
 
@@ -289,7 +289,9 @@ def late_price(inputs: SessionInputs, i: int, first: int, due: Due) -> tuple[flo
     stops a fraction: a session not given up to the one read, none traded yet, a halt
     before `first` with an earlier split not published by then, whose factor the valuation
     price cannot hold, or a first close after another share event took effect from the late
-    one's time on, which is in that one's terms too."""
+    one's time on, which is in that one's terms too.
+    With `last_close`, the loop's own prices, a halt's price is `_factored`'s, from the last
+    traded close in `past_prices` before `first`, NaN where that or its start is not given."""
     effective, own = due.ts_effective, set(due.chain_id.split("+"))
     starts = {n: ts for n, ts, _ in inputs.held_at_starts}
     past = {n: (float(mark[i]), float(close[i])) for n, mark, close in inputs.past_prices}
@@ -300,7 +302,12 @@ def late_price(inputs: SessionInputs, i: int, first: int, due: Due) -> tuple[flo
         since = starts.get(first - 1)
         unheld = not close > 0 and _split_took_effect(inputs, i, lambda r, at: at < effective
             and (since is None or r.terms_pending or (r.ts_terms or since) > since))  # fmt: skip
-        return (math.nan if unheld else mark), False
+        if unheld or close > 0 or inputs.last_close is None:
+            return (math.nan if unheld else mark), False
+        last = max((n for n, found in past.items() if n < first and found[1] > 0), default=-1)
+        if since is None or not set(range(last, first)) <= past.keys() or last not in starts:
+            return math.nan, False
+        return _factored(inputs, i, past[last][1], _marks.micros(starts[last]), since), False
     later = range(first, inputs.session)  # a session not given ends the search
     n = next((n for n in later if n not in past or past[n][1] > 0), -1)
     until = starts.get(n)
@@ -310,6 +317,40 @@ def late_price(inputs: SessionInputs, i: int, first: int, due: Due) -> tuple[flo
         inputs, i, lambda r, at: r.chain_id not in own and effective <= at <= until
     )
     return (math.nan if other else past[n][1]), True
+
+
+def _factored(inputs: SessionInputs, i: int, close: float, since_us: int,
+              until: dt.datetime) -> float:  # fmt: skip
+    """5.6.10's `prev_close_raw` after a halt (#917 Decisions, 7): `close`, instrument `i`'s
+    last traded one, of the session that started at `since_us`, times the price factors of
+    the events that took effect after it by `until`, as the resolver knows them at this
+    session's start. NaN, which stops a fraction, where one has no usable factor, or is a
+    distribution still waiting for its amount (8)."""
+    if inputs.actions is None:
+        return close
+    for r in inputs.actions.actions.chains.values():
+        mine = r.kind in CASH_KINDS and r.instrument_id == inputs.instruments[i]
+        waits = mine and r.effective and r.terms_pending and r.affects != "none" and r.ts_effective
+        if waits and since_us < _marks.micros(waits) <= _marks.micros(until):
+            return math.nan
+    n = len(inputs.instruments)
+    last = np.full(n, np.nan)
+    last[i] = close
+    prices, _ = _marks.valuation_prices(
+        np.full(n, np.nan), last, np.full(n, since_us), ActionsAt(until, inputs.actions.actions),
+        inputs.instruments, np.zeros(n, np.bool_))  # fmt: skip
+    return float(prices[i])
+
+
+def previous_close(inputs: SessionInputs, i: int) -> float:
+    """5.6.10's `prev_close_raw` of an event on time: `prev_mark`, the previous session's
+    price, but where the loop has the last closes and that session had none, `_factored`."""
+    last, opened = inputs.last_close, inputs.last_close_open_us
+    if last is not None and opened is not None and inputs.before is not None and last[i] > 0:
+        until = inputs.before.ts_open
+        if opened[i] < _marks.micros(until):
+            return _factored(inputs, i, float(last[i]), int(opened[i]), until)
+    return math.nan if inputs.prev_mark is None else float(inputs.prev_mark[i])
 
 
 def close_before(inputs: SessionInputs, i: int) -> float:
