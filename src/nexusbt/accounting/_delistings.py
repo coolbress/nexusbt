@@ -9,6 +9,7 @@ import dataclasses
 import datetime as dt
 import math
 from collections.abc import Mapping
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -18,6 +19,7 @@ from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import (
     ID_COLUMN,
     CapabilityError,
+    DecimalRatioPolicy,
     HeldPath,
     SessionInputs,
     TerminalRule,
@@ -70,17 +72,50 @@ def not_built(inputs: SessionInputs, table: str, event: str, instrument_id: str,
     )
 
 
-def _eventful(inputs: SessionInputs, i: int) -> bool:
-    """A share event or a cash distribution of instrument `i` has effect by this start, its
-    terms published or not, however long ago: one after `ref_date` moves the units or the
-    basis of `ref_price`, and which came after it is not read yet (#916's next change)."""
-    now = inputs.actions
-    if now is None:
+def _unit_factor(inputs: SessionInputs, i: int, row: Mapping[str, Any],
+                 policy: DecimalRatioPolicy) -> float:  # fmt: skip
+    """`ref_units / ref_price` (5.6.13): 1 over the exact ratios of the share events that took
+    effect after the session of `ref_date` and before x, this one. For a name with a share
+    event or a cash distribution, reading which those are takes that session's start. It
+    stops on what the units or this ticket do not cover, and on a share event still waiting
+    for its terms, however long ago it took effect."""
+    now, before = inputs.actions, inputs.before
+    if now is None or before is None:
         raise AssertionError("a held delisting without the resolver at the session's start")
-    return any(r.instrument_id == inputs.instruments[i] and r.effective
-               and r.ts_effective is not None and r.ts_effective <= now.ts_open
-               and (r.kind in _ratios.SPLIT_TYPE or r.kind in _actions.CASH_KINDS)
-               for r in now.actions.chains.values())  # fmt: skip
+    mine = [(r, r.ts_effective) for r in now.actions.chains.values()
+            if r.instrument_id == inputs.instruments[i] and r.effective
+            and r.ts_effective is not None and r.ts_effective <= now.ts_open
+            and (r.kind in _ratios.SPLIT_TYPE or r.kind in _actions.CASH_KINDS)]  # fmt: skip
+    if any(r.kind in _ratios.SPLIT_TYPE and r.terms_pending for r, _ in mine):
+        raise NotImplementedError("a held delisting with a share event waiting for its terms")
+    if not mine:
+        return 1.0
+    ref_date = row["ref_date"]
+    paid = any(r.kind in _actions.CASH_KINDS for r, _ in mine)
+    if paid and ref_date > row["last_trading_date"]:  # 5.6.13 (a) subtracts those after it
+        raise NotImplementedError("a cash distribution of a delisting whose ref_date is after"
+                                  " its last_trading_date")  # fmt: skip
+    starts = {n: ts for n, ts, _ in inputs.held_at_starts}
+    starts |= {inputs.session - 1: before.ts_open, inputs.session: now.ts_open}
+    since = starts.get(bisect.bisect_right(inputs.calendar, ref_date) - 1)
+    if since is None:
+        raise NotImplementedError("a held delisting without the start of its reference"
+                                  " session: which events took effect since")  # fmt: skip
+    ratio = Fraction(1)
+    for r, effective in mine:
+        if effective <= since:  # `ref_price` is in its terms already
+            continue
+        if r.kind in _actions.CASH_KINDS:
+            raise NotImplementedError("a cash distribution after a delisting's reference date:"
+                                      " T3.22a")  # fmt: skip
+        if effective > before.ts_open:  # "until before x"
+            raise NotImplementedError("a share event that takes effect in a terminal session")
+        exact = _actions.exact_ratio(r, policy)
+        if exact is None or r.effects.cash_per_share is not None:
+            raise NotImplementedError(f"a {r.kind} with cash or without an exact ratio after a"
+                                      " delisting's reference date")  # fmt: skip
+        ratio *= exact
+    return float(1 / ratio)
 
 
 def _removed(state: AccountState, i: int) -> AccountState:
@@ -95,11 +130,12 @@ def _removed(state: AccountState, i: int) -> AccountState:
 
 
 def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str, Any],
-           rule: TerminalRule) -> AccountState:  # fmt: skip
+           rule: TerminalRule, decimal_ratio: DecimalRatioPolicy) -> AccountState:  # fmt: skip
     """Instrument `i` at the start of its terminal session, its orders cancelled. Held with an
     observed exit value: the holding is removed, and 5.6.13's `terminal_value` of it is a
-    receivable, its pay session the later of this one and the pay date's. Its amount has to
-    be public by this start. A held exit that was not observed is E18, `estimated` or
+    receivable, its pay session the later of this one and the pay date's; where that is this
+    one, it is paid here, in (d), and is cash (5.6.3 (1); #916 Decisions, 5). Its amount has
+    to be public by this start. A held exit that was not observed is E18, `estimated` or
     `unobserved` under every `[delisting] policy` (#916 Decisions, 1, 4)."""
     held = int(state.qty[i])
     if held == 0:
@@ -117,11 +153,11 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
             " last price", "5.6.13")  # fmt: skip
     if not (math.isfinite(row["ref_price"]) and row["ref_price"] > 0):
         raise NotImplementedError(f"a delisting whose ref_price is {row['ref_price']}")
-    if _eventful(inputs, i) or inputs.actions is None:  # `ref_price` may not be in `held`'s
-        raise NotImplementedError("an observed exit of a name with a share event or a cash"
-                                  " distribution: what ref_date has is not read")  # fmt: skip
+    factor = _unit_factor(inputs, i, row, decimal_ratio)
+    if inputs.actions is None:
+        raise AssertionError("a held delisting without the session's start")
     opened = inputs.actions.ts_open
-    amount, known, _ = terminal_value(held, HeldPath(opened), row, rule, opened)
+    amount, known, _ = terminal_value(held, HeldPath(opened, factor), row, rule, opened)
     if amount is None:
         raise NotImplementedError("a terminal amount published after the start of the terminal"
                                   " session: T3.11")  # fmt: skip
@@ -130,7 +166,8 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
     pay_date = row.get("pay_date")
     paid = 0 if pay_date is None else bisect.bisect_left(inputs.calendar, pay_date)
     minor = _state.round_minor(np.array([amount * 10.0**inputs.minor_unit]))
-    return _actions.add_row(_removed(state, i), "receivable", kind=TERMINAL_CASH,
-                            instrument_idx=i, amount_minor=minor[0],
-                            pay_session=max(paid, inputs.session), estimated=False,
-                            ts_known=(known - _EPOCH) // dt.timedelta(microseconds=1))  # fmt: skip
+    state = _actions.add_row(_removed(state, i), "receivable", kind=TERMINAL_CASH,
+                             instrument_idx=i, amount_minor=minor[0],
+                             pay_session=max(paid, inputs.session), estimated=False,
+                             ts_known=(known - _EPOCH) // dt.timedelta(microseconds=1))  # fmt: skip
+    return _actions.pay(state, inputs.session)  # (c) has passed: nothing else is due

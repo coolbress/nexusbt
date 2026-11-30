@@ -679,7 +679,8 @@ def test_G22_observed() -> None:  # noqa: N802 - plan T3.11a's name
         config = SimConfig(delisting_policy=DelistingPolicy(expected["policy"]))
         result = leaving_session(shares(given["qty"]), 1, days, given["ref_price"], row, config)
         got = {"row": "observed", "policy": expected["policy"], "r": row["ret_observed"]}
-        assert expected == got | {"terminal_minor": owed(result.state)}
+        # no pay date: cash at x (#916 Decisions, 5)
+        assert expected == got | {"terminal_minor": result.state.cash_minor}
         assert result.state.qty.tolist() == [0]
     assert len(read) == 4
 
