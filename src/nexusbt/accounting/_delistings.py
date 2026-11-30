@@ -72,7 +72,7 @@ def not_built(inputs: SessionInputs, table: str, event: str, instrument_id: str,
     )
 
 
-def _unit_factor(inputs: SessionInputs, i: int, ref_date: dt.date,
+def _unit_factor(inputs: SessionInputs, i: int, row: Mapping[str, Any],
                  policy: DecimalRatioPolicy) -> float:  # fmt: skip
     """`ref_units / ref_price` (5.6.13): 1 over the exact ratios of the share events that took
     effect after the session of `ref_date` and before x, this one. For a name with a share
@@ -90,6 +90,11 @@ def _unit_factor(inputs: SessionInputs, i: int, ref_date: dt.date,
         raise NotImplementedError("a held delisting with a share event waiting for its terms")
     if not mine:
         return 1.0
+    ref_date = row["ref_date"]
+    paid = any(r.kind in _actions.CASH_KINDS for r, _ in mine)
+    if paid and ref_date > row["last_trading_date"]:  # 5.6.13 (a) subtracts those after it
+        raise NotImplementedError("a cash distribution of a delisting whose ref_date is after"
+                                  " its last_trading_date")  # fmt: skip
     starts = {n: ts for n, ts, _ in inputs.held_at_starts}
     starts |= {inputs.session - 1: before.ts_open, inputs.session: now.ts_open}
     since = starts.get(bisect.bisect_right(inputs.calendar, ref_date) - 1)
@@ -148,7 +153,7 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
             " last price", "5.6.13")  # fmt: skip
     if not (math.isfinite(row["ref_price"]) and row["ref_price"] > 0):
         raise NotImplementedError(f"a delisting whose ref_price is {row['ref_price']}")
-    factor = _unit_factor(inputs, i, row["ref_date"], decimal_ratio)
+    factor = _unit_factor(inputs, i, row, decimal_ratio)
     if inputs.actions is None:
         raise AssertionError("a held delisting without the session's start")
     opened = inputs.actions.ts_open
