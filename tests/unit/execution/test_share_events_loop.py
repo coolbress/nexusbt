@@ -232,6 +232,36 @@ def test_a_dividend_counting_another_events_shares_is_computed(other: dict[str, 
         assert walk(rows, days=(0, 1, 2, 3, 4), calendar=CALENDAR).cash_minor == 200_000
 
 
+@pytest.mark.parametrize(
+    ("rows", "shares", "won"),
+    [
+        # A 1-for-2 effective Friday, late; B 2-for-1 on Monday: 101, 50, 100.
+        ([split("A", 0, 1, 2, late=2), split("B", 1, 2, 1)], 202, 50_000),
+        # P 2-for-1 Friday before A, 1-for-2 effective Monday, late: 101, 202, 101.
+        ([split("P", 0, 2, 1, late=0), split("A", 1, 1, 2, late=2)], 202, 50_500),
+        # The other one's fraction on the account: A 2-for-1 Friday, late, B 1-for-2 on
+        # Monday: 50 held, and 101, 202, 101.
+        ([split("A", 0, 2, 1, late=2), split("B", 1, 1, 2)], 50, 50_500),
+    ],
+)
+def test_the_report_amount_with_a_fraction_is_in_effective_order(
+    rows: list[dict[str, Any]], shares: int, won: int
+) -> None:
+    # #969 Decisions, 8: while A's ratio is awaited, the amount after the fact counts whole
+    # shares event by event as they took effect; 101 shares, 500 won ex Tuesday.
+    announced = [r | {"ts_announced": ANNOUNCED} if r["event_id"] == "A" else r for r in rows]
+    state = walk([*announced, paying()], 101, calendar=CALENDAR)
+    assert entitled(state) == (shares, [shares], [won])
+
+
+def test_the_report_amount_after_a_trade_is_as_before() -> None:
+    # #969 Decisions, 8: 50 bought Monday, after P and A took effect: 101 by A alone is 50,
+    # and the other 151 of the 252 stay, 201 x 500.
+    rows = [split("P", 0, 2, 1, late=0), split("A", 1, 1, 2, late=2, ts_announced=ANNOUNCED)]
+    state = walk([*rows, paying()], 101, traded={1: 50}, calendar=CALENDAR)
+    assert entitled(state) == (252, [252], [100_500])
+
+
 def test_a_dividend_counting_another_events_shares_stops() -> None:
     # A trade since still stops (#969 Decisions, 5): once A is applied after P; at the
     # ex-date where B took effect after A, as before.
@@ -241,10 +271,9 @@ def test_a_dividend_counting_another_events_shares_stops() -> None:
     waits = split("A", 0, 2, 1, late=2) | {"ts_announced": ANNOUNCED}
     with pytest.raises(NotImplementedError, match="after two share events"):
         walk([waits, split("B", 1, 2, 1), paying()], traded={1: 50}, calendar=CALENDAR)
-    # A fraction: 101 shares at A's effective start, 1-for-2. The ex-date does not stop for
-    # it, as the ratio is not out.
+    # A fraction: 101 shares, 1-for-2. The ex-date does not stop for it, as the ratio is not
+    # out; once it is, the run stops.
     half = [after_p[0], split("A", 1, 1, 2, late=2, ts_announced=ANNOUNCED), paying()]
-    assert entitled(walk(half, 101, calendar=CALENDAR))[:2] == (202, [202])
     with pytest.raises(NotImplementedError, match="a fraction or cash"):
         walk(half, 101, days=(0, 1, 2, 3), calendar=CALENDAR)
     # With no other share event, a session missing from the starts after the split's day is

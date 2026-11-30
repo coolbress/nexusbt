@@ -260,6 +260,16 @@ def applied_between(inputs: SessionInputs, i: int, first: int, last: int) -> set
     return {r.chain_id for ready, r in _booked_before(inputs, i) if since < ready <= until}
 
 
+def in_effective_order(qty: int, events: list[tuple[dt.datetime, Fraction]]) -> int:
+    """`qty` converted by `events`, (when it took effect, ratio), as they took effect, in
+    whole shares after each date, those of one date by their product (5.6.10, #969
+    Decisions, 8)."""
+    for date in sorted({at for at, _ in events}):
+        ratio = math.prod((q for at, q in events if at == date), start=Fraction(1))
+        qty = _ratios.convert(qty, ratio)[0]
+    return qty
+
+
 def kept_since(inputs: SessionInputs, i: int, qty: int, first: int, then: int,
                ratio: Fraction | None, policy: DecimalRatioPolicy) -> int:  # fmt: skip
     """The `then` that `convert_since` takes for a late event of instrument `i` by `ratio`,
@@ -269,8 +279,8 @@ def kept_since(inputs: SessionInputs, i: int, qty: int, first: int, then: int,
     holding, is converted. That needs every start from the earliest effective session among
     them, no change of the holding since but by share events (no fill's session is
     recorded), and neither a fraction nor cash from `first` on, on the account or with the
-    late event first; else it stops. With no `ratio`, not out yet, the late event's own
-    fraction is not looked at."""
+    late event first; else it stops. With no `ratio`, not out yet, no fraction stops it:
+    only a trade, cash or a missing start."""
     if inputs.actions is None:
         raise AssertionError("a late share event without the resolver")
     starts = {n: (ts, int(held[i])) for n, ts, held in inputs.held_at_starts}
@@ -300,8 +310,8 @@ def kept_since(inputs: SessionInputs, i: int, qty: int, first: int, then: int,
         if on_account[0] != starts[n + 1][1]:
             raise NotImplementedError(f"{what}, and a trade since: no fill's session is recorded")
         if n >= first:
-            late_left = ratio is not None and with_late[1]
-            exact = exact and not (on_account[1] or late_left or paid)
+            left_over = ratio is not None and (on_account[1] or with_late[1])
+            exact = exact and not (left_over or paid)
             shares = with_late[0]
     if not exact:
         raise NotImplementedError(f"{what}, with a fraction or cash: what was booked would change")

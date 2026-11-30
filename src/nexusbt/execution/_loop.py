@@ -162,12 +162,13 @@ def _counted(session: SessionInputs, i: int, qty: int, first: int, then: int,
     return _actions.applied_between(session, i, first, session.session)
 
 
-def _turns_out(session: SessionInputs, split: Resolution, i: int, qty: int, first: int,
-               then: int, config: SimConfig) -> int:  # fmt: skip
+def _turns_out(session: SessionInputs, split: Resolution, qty: int, then: int,
+               counted: set[str], config: SimConfig) -> int:  # fmt: skip
     """The shares a dividend on `qty` is on once the waiting `split` is applied, by its ratio
-    after the fact, which only the report reads; `qty` where that gives none. All of `qty`
-    is converted where it counts another event's shares (#969 Decisions, 5). Nothing after
-    the fact stops the run: it stops, if it does, when the ratio is published."""
+    after the fact, which only the report reads; `qty` where that gives none. Where `qty`
+    counts another event's shares, `counted`, nothing traded since, `then` goes through
+    them and the split as they took effect (#969 Decisions, 5 and 8). Nothing after the
+    fact stops the run: it stops, if it does, when the ratio is published."""
     after = session.after_the_fact
     last = None if after is None else after.chains.get(split.chain_id)
     if last is None or not last.effective or last.kind not in _ratios.SPLIT_TYPE:
@@ -176,11 +177,15 @@ def _turns_out(session: SessionInputs, split: Resolution, i: int, qty: int, firs
         ratio = _actions.exact_ratio(last, config.decimal_ratio)
         if ratio is None:
             return qty
-        try:
-            kept = _actions.kept_since(session, i, qty, first, then, ratio, config.decimal_ratio)
-        except NotImplementedError:  # a trade or a fraction: as the split alone would give
-            kept = then
-        return _dividends.shares_after(qty, kept, ratio)
+        if not counted or session.before is None or split.ts_effective is None:
+            return _dividends.shares_after(qty, then, ratio)
+        events = [(split.ts_effective, ratio)]
+        for s in (session.before.actions.chains[chain_id] for chain_id in counted):
+            exact = _actions.exact_ratio(s, config.decimal_ratio)
+            if s.ts_effective is None or exact is None:
+                return qty
+            events.append((s.ts_effective, exact))
+        return _actions.in_effective_order(then, events)
     except (NotImplementedError, AccountingDataError):
         return qty
 
@@ -262,7 +267,7 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
             if then is None:
                 raise NotImplementedError("a cash dividend after a waiting split, without the"
                                           " holding at the split's effective session")  # fmt: skip
-            turns_out = _turns_out(session, splits[0], i, qty, first, int(then[i]), config)
+            turns_out = _turns_out(session, splits[0], qty, int(then[i]), counted, config)
             state = _dividends.entitle(state, r, i, qty, session, config.withholding, turns_out)
         elif held[i]:
             make = _dividends.entitle if r.terms_pending else _dividends.book
