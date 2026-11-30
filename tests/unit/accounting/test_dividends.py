@@ -55,7 +55,7 @@ def step(state: AccountState, day: int, rows: list[dict[str, Any]],
                            calendar=calendar, currency="KRW", held_at_starts=starts,
                            after_the_fact=ResolvedActions(resolve(
                                pa.Table.from_pylist(rows), None).chains))  # fmt: skip
-    return step_session(state, None, inputs, config or SimConfig())
+    return step_session(state, inputs, config or SimConfig())
 
 
 def holding(qty: int) -> AccountState:

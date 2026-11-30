@@ -40,6 +40,7 @@ from nexusbt.contracts import (
 )
 from nexusbt.execution import _orders as o
 from nexusbt.execution import _step
+from nexusbt.execution._knobs import refuse_unapplied
 from nexusbt.execution._orders import At, OrderEvent, OrderType, Purpose, Side, Status, Tif
 from nexusbt.execution._sizing import place, target_shares
 
@@ -639,10 +640,11 @@ def _needed(state: AccountState, session: SessionInputs) -> _state.Flags:
     return needed
 
 
-def step_session(state: AccountState, orders: None, session: SessionInputs,
-                 config: SimConfig) -> StepResult:  # fmt: skip
-    """One session of one sleeve through the seven phases. `orders` is 2.4's argument and is
-    `None`: the order table is in the state (5.6.1)."""
+def step_session(state: AccountState, session: SessionInputs, config: SimConfig) -> StepResult:
+    """One session of one sleeve through the seven phases; the orders are the state's order
+    table (5.6.1), and no other argument carries any (#918 Decisions, 1). A knob this version
+    does not apply stops it before the first phase (`refuse_unapplied`)."""
+    refuse_unapplied(config)
     after, events = [], []
     entries: list[Event] = []
     priced, status = _valued(session, np.zeros(len(state.qty), np.bool_))

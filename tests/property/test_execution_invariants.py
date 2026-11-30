@@ -120,9 +120,9 @@ def test_P_BRIDGE_events_on_no_trade_days(qty: int, last_cents: int,  # noqa: N8
                                last_close_open_us=np.array([micros(OPEN[0])]))  # fmt: skip
         if waits:  # Decisions, 8: the run ends here
             with pytest.raises(NotImplementedError, match="without a previous raw close"):
-                step_session(state, None, inputs, SimConfig())
+                step_session(state, inputs, SimConfig())
             return
-        result = step_session(state, None, inputs, SimConfig())
+        result = step_session(state, inputs, SimConfig())
         state, mark = result.state, result.mark
         after = valued(n, state)
         day = bridge(before, after, result.entries)

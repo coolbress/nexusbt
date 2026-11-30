@@ -77,7 +77,7 @@ def halted(state: AccountState, day: int, rows: list[dict[str, Any]], last: floa
                            prev_mark=np.array([last]), calendar=DAYS, currency="KRW",
                            last_close=np.array([last]),
                            last_close_open_us=np.array([micros(OPEN[since])]))  # fmt: skip
-    return step_session(state, None, inputs, SimConfig())
+    return step_session(state, inputs, SimConfig())
 
 
 def priced(rows: list[dict[str, Any]], day: int = 1, close: float = NAN, last: float = 100.0,
@@ -191,7 +191,7 @@ def test_a_split_waiting_for_its_ratio_keeps_only_the_factors_known() -> None:
                                after_the_fact=at(6, rows).actions,
                                last_close=np.array([10_000.0]),
                                last_close_open_us=np.array([micros(OPEN[0])]))  # fmt: skip
-        result = step_session(state, None, inputs, SimConfig())
+        result = step_session(state, inputs, SimConfig())
         state = result.state
         owed = int(state.receivable_amount_minor.sum())
         seen.append((int(state.qty[0]), result.mark.tolist()[0], owed, result.value_minor))
@@ -227,7 +227,7 @@ def before_exit(rows: list[dict[str, Any]],
                                last_close=np.array([15.13]),
                                last_close_open_us=last_open)  # fmt: skip
         if day < 3:
-            results.append(step_session(state, None, inputs, SimConfig()))
+            results.append(step_session(state, inputs, SimConfig()))
             state = results[-1].state
     return state, inputs, results[-1]
 
@@ -240,7 +240,7 @@ def owed_by_kind(state: AccountState) -> dict[int, int]:
 def left(rows: list[dict[str, Any]], **exit_value: Any) -> dict[int, int]:
     """What is owed after x, by the receivables' kind: 2 the distribution, 5 the terminal."""
     state, inputs, _ = before_exit(rows, **exit_value)
-    return owed_by_kind(step_session(state, None, inputs, SimConfig()).state)
+    return owed_by_kind(step_session(state, inputs, SimConfig()).state)
 
 
 def test_exclusive_observed_has_no_distribution_factor() -> None:
@@ -268,7 +268,7 @@ def test_an_inclusive_amount_below_what_was_booked_is_not_cut() -> None:
     for day in (3, 4, 5, 6):
         today = dataclasses.replace(inputs, session=day, actions=at(day, rows),
                                     before=at(day - 1, rows))  # fmt: skip
-        result = step_session(state, None, today, SimConfig())
+        result = step_session(state, today, SimConfig())
         state = result.state
         seen.append((state.cash_minor, owed_by_kind(state), result.value_minor))
     assert seen == [(-7_535, {2: 15_100}, 7_565)] * 3 + [(7_565, {}, 7_565)]
@@ -335,7 +335,7 @@ def consolidated(published: int, ratio_out: int, given_from: int = 0) -> tuple[i
                                held_at_starts=tuple(starts), past_prices=tuple(past[given_from:]),
                                calendar=DAYS, currency="USD", after_the_fact=at(6, rows).actions,
                                last_close=last, last_close_open_us=first_open)  # fmt: skip
-        result = step_session(state, None, inputs, SimConfig())
+        result = step_session(state, inputs, SimConfig())
         state, mark = result.state, result.mark
         past.append((day, mark, none))
     owed = int(state.receivable_amount_minor.sum())
@@ -390,7 +390,7 @@ def test_stale_marks_from_the_last_trading_date_to_the_exit() -> None:
                                calendar=DAYS, delistings=(exit_row,),
                                last_close=np.full(3, 100.0),
                                last_close_open_us=last_open)  # fmt: skip
-        results.append(step_session(state, None, inputs, SimConfig()))
+        results.append(step_session(state, inputs, SimConfig()))
         state = results[-1].state
         assert not np.isnan(results[-1].mark[state.qty != 0]).any()
     assert [r.value_minor for r in results] == [30_000, 30_000, 30_000, 25_000]

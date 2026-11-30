@@ -43,7 +43,7 @@ def test_G15() -> None:  # noqa: N802 - plan T3.4's name
         target = np.array([weights[day]]) if day in weights else None
         inputs = SessionInputs(n, price["open"], price["close"], np.array([last_close]),
                                np.array([settings["lot_size"]]), 0, target)  # fmt: skip
-        result = step_session(state, None, inputs, config)
+        result = step_session(state, inputs, config)
         states, v = result.after, result.value_minor
         why += [(day, p.name, e.order_seq, e.kind, e.reason) for p, e in result.events if e.reason]
         for phase in Phase:
@@ -94,7 +94,7 @@ def test_G01() -> None:  # noqa: N802 - plan T3.5c's name
         target = np.array([weights[day]]) if day in weights else None
         inputs = SessionInputs(n, np.array([float(bar["open"])]), close, close,
                                np.ones(1, np.int64), 0, target)  # fmt: skip
-        result = step_session(state, None, inputs, config)
+        result = step_session(state, inputs, config)
         for phase in Phase:
             fills = [e for p, e in result.events if p is phase and e.kind == "fill"]
             seen[day, phase.name.lower()] = (result.after[phase], fills, result.value_minor)
@@ -129,11 +129,11 @@ def test_G129_open_not_positive_blocks_the_fill() -> None:  # noqa: N802 - plan 
     config, one, ten = SimConfig(), np.ones(1, np.int64), np.array([10.0])
     start = AccountState.start(1, 100_000)  # 1,000.00 in cents: a buy of 100 at 10.00
     all_in = SessionInputs(2, ten, ten, ten, one, 2, np.array([1.0]))
-    decided = step_session(start, None, all_in, config)
+    decided = step_session(start, all_in, config)
     assert decided.state.order_requested_qty.tolist() == [100]
     day3 = SessionInputs(3, np.array([bar["open"]]), np.array([math.nan]), ten, one, 2, None,
                          np.zeros(1, np.int8))  # fmt: skip
-    result = step_session(decided.state, None, day3, config)  # it returns: the run goes on
+    result = step_session(decided.state, day3, config)  # it returns: the run goes on
     facts = {r["fact"]: r["value"] for r in case["expected"] if r["part"] == "b"}
     [event] = [e for p, e in result.events if p is Phase.OPEN]
     assert f"{event.kind}({event.reason})" == facts["day_3_open_order"] == "blocked(no_open)"
@@ -161,7 +161,7 @@ def test_G12() -> None:  # noqa: N802 - plan T3.5d's name
         closes = np.array([float(row[i]["close"]) for i in ids])
         target = np.array([weights.get((day, i), 0.0) for i in ids])
         inputs = SessionInputs(n, opens, closes, closes, lot, 0, target if target.any() else None)
-        result = step_session(state, None, inputs, config)
+        result = step_session(state, inputs, config)
         for phase in Phase:
             events = [e for p, e in result.events if p is phase]
             seen[day, phase.name.lower()] = (result.after[phase], events, result.value_minor)
@@ -213,8 +213,8 @@ def test_G120_sell_funds_buy() -> None:  # noqa: N802 - plan T3.5d's name
     start = replace(AccountState.start(2, given["cash_minor"]), qty=held, sellable_qty=held)
     price, lot, config = np.array([buy["open"], sell["open"]]), np.ones(2, np.int64), SimConfig()
     decide = SessionInputs(1, price, price, price, lot, 2, np.array([0.9, 0.0]))
-    decided = step_session(start, None, decide, config).state
-    result = step_session(decided, None, SessionInputs(2, price, price, price, lot, 2), config)
+    decided = step_session(start, decide, config).state
+    result = step_session(decided, SessionInputs(2, price, price, price, lot, 2), config)
     state = result.state
     fills = [(e.kind, int(state.order_instrument_idx[e.order_seq]), e.qty, e.cash_minor)
              for p, e in result.events if p is Phase.OPEN]  # fmt: skip
@@ -235,10 +235,10 @@ def test_G120_gap_up_shortfall() -> None:  # noqa: N802 - plan T3.5d's name
     close, opens = np.full(n, float(given["decision_close"])), np.full(n, float(given["open"]))
     lot, config = np.ones(n, np.int64), SimConfig()
     decide = SessionInputs(1, close, close, close, lot, 0, np.full(n, 1 / n))
-    decided = step_session(AccountState.start(n, given["cash_minor"]), None, decide, config).state
+    decided = step_session(AccountState.start(n, given["cash_minor"]), decide, config).state
     assert decided.order_requested_qty.tolist() == [facts["order_qty_each"]] * n
     assert int(_step.need(decided.order_remaining_qty, opens, 0).sum()) == facts["need_minor"]
-    result = step_session(decided, None, SessionInputs(2, opens, opens, opens, lot, 0), config)
+    result = step_session(decided, SessionInputs(2, opens, opens, opens, lot, 0), config)
     state, events = result.state, [e for _, e in result.events]
     assert state.order_filled_qty.tolist() == [facts["fill_qty_each"]] * n
     assert state.order_cancelled_qty.tolist() == [facts["cancelled_qty_each"]] * n

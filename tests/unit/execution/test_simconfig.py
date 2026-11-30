@@ -7,11 +7,14 @@ import dataclasses
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import nexusbt as nx
 import nexusbt.execution
-from nexusbt.execution import SimConfig, _knobs
+from nexusbt.accounting import AccountState
+from nexusbt.contracts import CapabilityError, CostProfilePolicy, SessionInputs
+from nexusbt.execution import SimConfig, _knobs, step_session
 
 pytestmark = pytest.mark.unit
 SPEC = (Path(__file__).parents[3] / "docs/spec/engine-spec-v3.4.md").read_text(encoding="utf-8")
@@ -84,3 +87,41 @@ def test_knobs_match_appendix_C() -> None:  # noqa: N802 - plan T3.4's name
     printed = [tuple(cell.strip() for cell in line.split(" | ")) for line in knobs.splitlines()]
     assert [printed[0], *printed[2:]] == [_knobs.HEADER, *_knobs.KNOBS]
     assert knobs.splitlines()[21].startswith("cost_reserve_bps ")
+
+
+def test_unapplied_knob_stops_before_the_run() -> None:
+    # #918 Decisions, 2: a knob the loop does not read yet, set away from its default, is E18
+    # at the first session, before any phase, with every such knob named at once.
+    one = SessionInputs(0, np.array([100.0]), np.array([100.0]), np.array([100.0]),
+                        np.ones(1, np.int64), 0, np.array([1.0]))  # fmt: skip
+    start = AccountState.start(1, 1_000_000)
+    knobs = SimConfig(rebalance_band=0.1, min_trade_value=1e6, cost_profile=CostProfilePolicy.NONE)
+    with pytest.raises(CapabilityError) as stopped:
+        step_session(start, one, knobs)
+    assert str(stopped.value).splitlines() == [
+        "CapabilityError [E18]",
+        "  layer  config — SimConfig cost_profile, min_trade_value, rebalance_band",
+        "  what   cost_profile='none' is set but this version does not apply it (default"
+        " 'provisional'); set it back to 'provisional' or wait for the ticket that adds it",
+        "         min_trade_value=1000000.0 is set but this version does not apply it (default"
+        " 0.0); set it back to 0.0 or wait for the ticket that adds it",
+        "         rebalance_band=0.1 is set but this version does not apply it (default None);"
+        " set it back to None or wait for the ticket that adds it",
+        "  where  SimConfig, before the first session: cost_profile, min_trade_value,"
+        " rebalance_band",
+        "  why    the run would go on as if each were at its default, a result the settings did"
+        " not ask for",
+        "  fix    set each knob named above back to its default",
+        "  more   spec appendix C and 6.6 E18",
+    ]  # fmt: skip
+    # Each of the notes' knobs alone; a knob the loop reads, set away from its default, runs.
+    alone = {"max_participation": SimConfig(max_participation=0.1),
+             "slippage_bps": SimConfig(slippage_bps=5.0), "shorting": SimConfig(shorting=True),
+             "max_gross": SimConfig(max_gross=2.0),
+             "tradability_rules": SimConfig(tradability_rules="zero_volume_only")}  # fmt: skip
+    for name, config in alone.items():
+        with pytest.raises(CapabilityError, match=f"layer  config — SimConfig {name}\n"):
+            step_session(start, one, config)
+    read = SimConfig(tif="day", max_age_sessions=5, cost_reserve_bps=10)
+    assert step_session(start, one, read).state.order_requested_qty.tolist() == [9_990]
+    assert _knobs.APPLIED.issubset(f.name for f in dataclasses.fields(SimConfig))

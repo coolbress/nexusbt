@@ -31,7 +31,7 @@ def session(n: int, opens: list[float], closes: list[float], marks: list[float] 
 
 def run(state: AccountState, config: SimConfig, *sessions: SessionInputs) -> StepResult:
     for inputs in sessions:
-        result = step_session(state, None, inputs, config)
+        result = step_session(state, inputs, config)
         state = result.state
     return result
 
@@ -52,7 +52,7 @@ def test_phase_order_skeleton() -> None:
     config, start = SimConfig(), AccountState.start(2, 1_000_000)
     # Session 1: 1,000,000 won, half into X at 100. The order is made at the decision, last.
     decided = session(1, [100, 50], [100, 50], weight=[0.5, 0])
-    one = step_session(start, None, decided, config)
+    one = step_session(start, decided, config)
     assert [len(s.order_seq) for s in one.after] == [0, 0, 0, 0, 0, 1, 1]
     assert (one.events, one.value_minor, quantities(one.state, 0)) == (
         (), 1_000_000, (5_000, 0, 0, 5_000))  # fmt: skip
@@ -62,7 +62,7 @@ def test_phase_order_skeleton() -> None:
     assert (made.order_eligible_from_session[0], made.order_max_age_sessions[0]) == (2, 20)
     # Session 2: accepted at the start, filled at the open of 102, valued at the close of 110;
     # then the decision moves the half to Y at 50: V = 490,000 + 5,000 x 110 = 1,040,000.
-    two = step_session(made, None, session(2, [102, 50], [110, 50], weight=[0, 0.5]), config)
+    two = step_session(made, session(2, [102, 50], [110, 50], weight=[0, 0.5]), config)
     assert told(two) == [("SESSION_START", 0, "ACCEPTED", None, 0),
                          ("OPEN", 0, "fill", None, 5_000)]  # fmt: skip
     assert [s.cash_minor for s in two.after] == [1_000_000, *[490_000] * 6]
@@ -73,7 +73,7 @@ def test_phase_order_skeleton() -> None:
     # Session 3: X's bar has no open, so its sell waits and is one session older; the buy of Y fills
     # at 40 from the cash there is: 490,000 - 416,000.
     halted = session(3, [NAN, 40], [NAN, 40], [110, 40])
-    three = step_session(two.state, None, halted, config)
+    three = step_session(two.state, halted, config)
     assert told(three) == [("SESSION_START", 1, "ACCEPTED", None, 0),
                            ("SESSION_START", 2, "ACCEPTED", None, 0),
                            ("OPEN", 1, "blocked", "no_open", 0),  # #912: why it waits
@@ -82,7 +82,7 @@ def test_phase_order_skeleton() -> None:
     assert three.state.order_age_sessions.tolist() == [0, 1, 0]
     # At 50 the buy would take 520,000 from 490,000: it is scaled to the cash (#913), 9,800
     # bought for 490,000 and 600 cancelled, not a debt.
-    tight = step_session(two.state, None, session(3, [NAN, 50], [NAN, 50], [110, 50]), config)
+    tight = step_session(two.state, session(3, [NAN, 50], [NAN, 50], [110, 50]), config)
     assert told(tight)[-2:] == [("OPEN", 2, "fill", None, 9_800),
                                 ("OPEN", 2, "qty_cancelled", "insufficient_cash", 600)]  # fmt: skip
     assert (tight.state.cash_minor, quantities(tight.state, 2)) == (0, (10_400, 9_800, 600, 0))
@@ -113,27 +113,27 @@ def test_phase_order_skeleton() -> None:
     # `decision_price` is the price the quantity was sized with (#911 Decisions): 10 X held,
     # no bar on the day of the decision, the last close 12,000, X out of the target.
     held = replace(AccountState.start(2, 0), qty=np.array([10, 0]), sellable_qty=np.array([10, 0]))
-    sold = step_session(held, None, session(1, off, off, [12_000, 50], weight=[0, 0]), config)
+    sold = step_session(held, session(1, off, off, [12_000, 50], weight=[0, 0]), config)
     assert (sold.state.order_side.tolist(), quantities(sold.state, 0)) == (
         [Side.SELL], (10, 0, 0, 10))  # fmt: skip
     assert sold.state.order_decision_price.tolist() == [12_000.0]
     # What the skeleton does not do yet stops the run.
     with pytest.raises(NotImplementedError, match="the ruin check"):
-        step_session(AccountState.start(2, 0), None, decided, config)
+        step_session(AccountState.start(2, 0), decided, config)
     code = np.array([1], np.int8)  # a limit order, an exit order
     for other in (replace(made, order_type=code), replace(made, order_purpose=code)):
         with pytest.raises(NotImplementedError, match="limit, stop and exit orders"):
-            step_session(other, None, decided, config)
+            step_session(other, decided, config)
     short = session(1, [100, 50], [100, 50], weight=[-0.5, 0])
     asked = (decided, replace(config, order_type=OrderTypePolicy.LIMIT)), (short, config), (
         decided, replace(config, information_lag_sessions=1))  # fmt: skip
     for inputs, knobs in asked:
         with pytest.raises(NotImplementedError, match="limit orders, an information lag and short"):
-            step_session(start, None, inputs, knobs)
+            step_session(start, inputs, knobs)
     with pytest.raises(AssertionError, match="session 1: a holding has no valuation price"):
-        step_session(held, None, session(1, off, off), config)  # 10 X held, no price for X
+        step_session(held, session(1, off, off), config)  # 10 X held, no price for X
     owed = replace(start, entitlement_qty=np.array([10]))  # of unknown amount: left out of V
-    assert step_session(owed, None, decided, config).value_minor == 1_000_000
+    assert step_session(owed, decided, config).value_minor == 1_000_000
     # `import nexusbt` binds the name (#911 Decisions).
     assert str(nx.describe(nx.execution)).startswith("Status           | Allowed transitions")
 
@@ -158,12 +158,12 @@ def test_new_stock_dividend_shares_sell_at_the_pay_dates_open() -> None:
                    locked_until_session=np.array([4, -1], np.int32))  # fmt: skip
     held = o.add(held, instrument_idx=0, side=Side.SELL, requested_qty=110,
                  decision_price=1e4, eligible_from_session=4)  # fmt: skip
-    paid = step_session(held, None, session(4, [10_000, 50], [10_000, 50]), SimConfig())
+    paid = step_session(held, session(4, [10_000, 50], [10_000, 50]), SimConfig())
     assert told(paid) == [("SESSION_START", 0, "ACCEPTED", None, 0), ("OPEN", 0, "fill", None, 110)]
     assert [int(s.sellable_qty[0]) for s in paid.after[:2]] == [110, 0]
     assert (paid.state.cash_minor, int(paid.state.qty[0])) == (1_100_000, 0)
     assert paid.state.locked_until_session.tolist() == [-1, -1]
     # A session earlier the 10 are still locked: `session_start` leaves 100 sellable.
     early = replace(held, order_eligible_from_session=np.array([5], np.int32))
-    kept = step_session(early, None, session(3, [10_000, 50], [10_000, 50]), SimConfig()).state
+    kept = step_session(early, session(3, [10_000, 50], [10_000, 50]), SimConfig()).state
     assert (int(kept.sellable_qty[0]), int(kept.locked_until_session[0])) == (100, 4)
