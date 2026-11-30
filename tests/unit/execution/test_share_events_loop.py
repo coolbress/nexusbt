@@ -293,9 +293,14 @@ def test_a_late_and_an_on_time_event_at_one_start_compose() -> None:
     rows = [split("A", 0, 2, 1, late=0), split("B", 1, 2, 1)]
     after = walk(rows, days=(0, 1))
     assert (int(after.qty[0]), int(after.sellable_qty[0])) == (400, 400)
-    # Decisions, 1 as written: a trade since, and another event since, stops.
+    # Decisions, 11: 50 bought Friday are before B, which takes effect at Monday's start:
+    # (100 x 2 + 50) x 2 = 500.
+    after = walk(rows, days=(0, 1), traded={0: 50})
+    assert (int(after.qty[0]), int(after.sellable_qty[0])) == (500, 500)
+    # Not so with an event applied at an earlier start: no fill's session is recorded.
+    since = [split("A", 0, 2, 1, late=1), rows[1]]
     with pytest.raises(NotImplementedError, match="and a trade since"):
-        walk(rows, days=(0, 1), traded={0: 50})
+        walk(since, traded={0: 50})
     # The late one first: a bonus issue of Monday locks its new shares on the 200.
     pay = CALENDAR[4]
     bonus = [rows[0], event("B", "bonus_issue", 1, 3, 2, pay_date=pay)]
@@ -313,6 +318,52 @@ def test_a_late_and_an_on_time_event_at_one_start_compose() -> None:
     three = [split("C", 0, 1, 4, late=1), split("A", 0, 1, 2, late=0), split("B", 1, 2, 1)]
     with pytest.raises(NotImplementedError, match="a fraction or cash"):
         walk(three)
+
+
+def test_a_late_share_event_that_would_leave_less_than_nothing_stops() -> None:
+    # #969 Decisions, 10: 100 shares, a 1-for-2 from Friday, its ratio late, 80 sold before
+    # it is out: 50 - 80 is no holding. 50 sold leave 0.
+    rows = [split("A", 0, 1, 2, late=0)]
+    with pytest.raises(NotImplementedError, match="late share event on a holding traded since"):
+        walk(rows, days=(0, 1), traded={0: -80})
+    assert int(walk(rows, days=(0, 1), traded={0: -50}).qty[0]) == 0
+    # Below 0 at a start between, and bought back since: the 80 could still not be sold. 50
+    # sold and 400 bought are 400.
+    later = [split("A", 0, 1, 2, late=1)]
+    with pytest.raises(NotImplementedError, match="late share event on a holding traded since"):
+        walk(later, traded={0: -80, 1: 400})
+    assert int(walk(later, traded={0: -50, 1: 400}).qty[0]) == 400
+    # More sold than could be sold: a 2-for-1 bonus issue of Friday has 100 of 200 locked,
+    # so the 1-for-2 leaves 50 sellable, and 80 were sold; with an on-time one beside it too.
+    bonus = event("N", "bonus_issue", 0, 2, 1, pay_date=CALENDAR[4])
+    for beside in ([], [split("B", 2, 2, 1)]):
+        locked = [bonus, split("A", 1, 1, 2, late=1), *beside]
+        with pytest.raises(NotImplementedError, match="holding traded since"):
+            walk(locked, traded={1: -80}, calendar=CALENDAR)
+    # The same with a dividend gone ex in between, whose entitlement waits for the ratio.
+    waits = split("A", 0, 1, 2, late=2, ts_announced=ANNOUNCED)
+    with pytest.raises(NotImplementedError, match="short holding"):
+        walk([waits, paying(1)], days=(0, 1, 2, 3), traded={0: -80}, calendar=CALENDAR)
+
+
+@pytest.mark.parametrize("announced", [True, False])
+def test_a_dividend_counts_an_event_applied_late_on_its_ex_date(announced: bool) -> None:
+    # #969 Decisions, 3 and 5: P 2-for-1 effective Friday, its ratio out Monday noon, so
+    # applied at Tuesday's start, the ex-date; A 2-for-1 effective Monday, late. The 200
+    # then held are entitled, and A makes them 400: 200,000, in the report while A waits.
+    early = {"ts_announced": ANNOUNCED}
+    late = split("A", 1, 2, 1, late=2, **(early if announced else {}))
+    rows = [split("P", 0, 2, 1, late=1, **early), late, paying()]
+    at_ex = walk(rows, calendar=CALENDAR)
+    assert entitled(at_ex) == (200, [200], [200_000 if announced else 100_000])
+    applied = walk(rows, days=(0, 1, 2, 3), calendar=CALENDAR)
+    assert entitled(applied) == (400, [400], [200_000])
+    assert walk(rows, days=(0, 1, 2, 3, 4), calendar=CALENDAR).cash_minor == 200_000
+    # A trade since A took effect still stops: at the ex-date where A is known to wait,
+    # else once A is applied.
+    stop = "after two share events" if announced else "and a trade since"
+    with pytest.raises(NotImplementedError, match=stop):
+        walk(rows, days=(0, 1, 2, 3), traded={1: 50}, calendar=CALENDAR)
 
 
 def test_pending_order_rebased_at_the_session_start() -> None:
