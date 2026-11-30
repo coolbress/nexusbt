@@ -480,7 +480,8 @@ class SessionInputs:
     name; with any, `calendar` and `instruments` are read (5.6.13), and the rows of names
     gone before this session too. For a held observed exit of a name with a share event or a
     cash distribution, `held_at_starts` has the start of the session of its `ref_date`, where
-    that is not this session or the one before. A runner is #918's to build."""
+    that is not this session or the one before; with a cash distribution, every session's from
+    the earlier of that one and `last_trading_date`'s on. A runner is #918's to build."""
 
     session: int
     open_price: npt.NDArray[np.float64]

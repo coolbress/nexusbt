@@ -18,12 +18,15 @@ import yaml
 
 from nexusbt.accounting import AccountState, FxView, Marks, bridge, value
 from nexusbt.accounting._actions import convert_holding, due_events, unlock
+from nexusbt.accounting._delistings import TERMINAL_CASH, held_path
+from nexusbt.accounting._marks import micros
 from nexusbt.accounting._ratios import cash_in_lieu, convert, event_ratio
 from nexusbt.accounting._shares import floor_lot
 from nexusbt.accounting._state import position_values, round_minor
 from nexusbt.contracts import (
     AccountingDataError,
     ActionsAt,
+    CapabilityError,
     DecimalRatioPolicy,
     DelistingPolicy,
     ExecutionAtPolicy,
@@ -31,6 +34,9 @@ from nexusbt.contracts import (
     Phase,
     ResolvedActions,
     SessionInputs,
+    TerminalRule,
+    UnknownInclusionPolicy,
+    terminal_value,
 )
 from nexusbt.data import DataConfig, open_snapshot
 from nexusbt.execution import SimConfig, StepResult, step_session
@@ -792,3 +798,105 @@ def test_G129_price_not_positive_keeps_the_last_mark() -> None:  # noqa: N802 - 
     from_bar = int(position_values(state.qty, bar, 2).sum())
     assert from_bar == rows["day_3_value_from_the_bar_wrong"]
     print(f"G-129 (a) day 3: {result.value_minor / 100:,.2f}; from the bar: {from_bar / 100:,.2f}")
+
+
+def g55_run(given: dict[str, Any], part: dict[str, Any],
+            exit_value: dict[str, Any]) -> tuple[AccountState, SessionInputs, int]:  # fmt: skip
+    """G-55's data through the loop, in cents, up to the terminal session x: the state at its
+    start, its inputs, and the sleeve's value the session before, at the stale price. Session 1
+    is the last trading day, a split of `part` takes effect at 2, and the distribution goes ex
+    in the session after that; both receivables are paid after x."""
+    days = tuple(dt.date.fromisoformat(f"2024-{d}") for d in
+                 ("03-28", "03-29", "04-01", "04-02", "04-03", "04-04", "04-05"))  # fmt: skip
+    opens = [dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in days]
+    ref, split = given["ref_price"], part.get("split")
+    each = part.get("distribution_per_share", given["distribution_per_share"])
+    known = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
+    event = {"instrument_id": "X", "ts_announced": known, "ts_terms_available": known,
+             "status": "effective", "revision_of": None, "cash_per_share": None,
+             "pay_date": None, "ratio_num": None, "ratio_den": None}  # fmt: skip
+    ex, units = (3, ref / 2) if split else (2, ref)
+    rows = [event | {"event_id": "D", "kind": "cash_dividend", "ts_effective": opens[ex],
+                     "price_factor": 1 - each / units, "cash_per_share": each,
+                     "pay_date": days[-1]}]  # fmt: skip
+    if split:
+        rows.append(event | split | {"event_id": "S", "kind": "split", "price_factor": 0.5,
+                                     "ts_effective": opens[2]})  # fmt: skip
+    exit_row = {"delisting_id": "G55", "instrument_id": "X", "last_trading_date": days[1],
+                "exit_date": days[ex + 1], "ref_date": days[1], "ref_price": ref,
+                "pay_date": days[-1]} | exit_value  # fmt: skip
+    state, starts, stale = shares(given["qty"]), [], 0
+    for n in range(1, ex + 2):
+        starts.append((n, opens[n], state.qty))
+        bar = np.array([ref if n == 1 else np.nan])
+        last_open = np.array([micros(opens[min(n - 1, 1)])])
+        inputs = SessionInputs(n, bar, bar, bar, np.ones(1, np.int64), 2,
+                               actions=actions_at(rows, opens[n]),
+                               before=actions_at(rows, opens[n - 1]), instruments=("X",),
+                               prev_mark=np.array([ref]), calendar=days, currency="USD",
+                               held_at_starts=tuple(starts), delistings=(exit_row,),
+                               last_close=np.array([ref]),
+                               last_close_open_us=last_open)  # fmt: skip
+        if n <= ex:
+            result = step_session(state, None, inputs, SimConfig())
+            state, stale = result.state, result.value_minor
+    return state, inputs, stale
+
+
+def test_G55_distribution_counted_once() -> None:  # noqa: N802 - plan T3.22a's name
+    """G-55 (a) to (e): the distribution booked at its ex-date, and with the terminal value
+    151.30 in all. (a), and (e) which is (a) after a split, are a policy's, which a run stops
+    on (E18, #916), and (c)'s amount is not public by x (T3.11): their terminal values are
+    `terminal_value` of the path the engine resolves. (e)'s data also runs as (b). Not here:
+    (f) a short, (g) the label, (h) a null flag (T3.22). Printed beside the v3 formula, the
+    distribution counted twice."""
+    case = yaml.safe_load((CASES / "G-55.yaml").read_text(encoding="utf-8"))
+    given, parts = case["input"], case["input"]["parts"]
+    observed = {"exit_value_status": "observed", "ret_observed": 0,
+                "ret_observed_includes_distributions": True}  # fmt: skip
+    got = []
+    for name in "abcde":
+        part = parts[name]
+        exit_value = observed
+        if name in "ae":
+            exit_value = {"exit_value_status": "unobserved"}
+        elif name == "c":
+            exit_value = observed | {"ts_value_available": dt.datetime(2024, 5, 1, tzinfo=dt.UTC)}
+        elif name == "d":
+            exit_value = observed | {
+                "ret_observed": part["ret_observed"],
+                "ret_observed_includes_distributions": part["includes_distributions"]}  # fmt: skip
+        state, inputs, stale = g55_run(given, part, exit_value)
+        distribution = owed(state)
+        if name in "ace":
+            what = "published after the start" if name == "c" else "exit value is unobserved"
+            error = NotImplementedError if name == "c" else CapabilityError
+            with pytest.raises(error, match=what):
+                step_session(state, None, inputs, SimConfig())
+            (row,) = inputs.delistings
+            path, _ = held_path(inputs, 0, row, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)
+            rule = TerminalRule(DelistingPolicy.OBSERVED_ONLY, UnknownInclusionPolicy.CONSERVATIVE)
+            later = row.get("ts_value_available", path.ends)
+            amount = terminal_value(int(state.qty[0]), path, row, rule, later)[0]
+            assert amount is not None
+            terminal = int(round_minor(np.array([amount * 100]))[0])
+            assert owed(state) == distribution  # booked at the ex-date, and kept
+        if name in "bde":
+            if name == "e":
+                state, inputs, stale = g55_run(given, part, observed)
+            done = step_session(state, None, inputs, SimConfig())
+            kinds = done.state.receivable_kind.tolist()
+            amounts = dict(zip(kinds, done.state.receivable_amount_minor.tolist(), strict=True))
+            assert (done.state.qty.tolist(), amounts[2]) == ([0], distribution)
+            if name == "e":
+                assert amounts[TERMINAL_CASH] == terminal
+            terminal = amounts[TERMINAL_CASH]
+        # the stale price before x already holds the distribution once: 0.30 + 151.00
+        assert stale == distribution + terminal
+        got.append({"part": name, "distribution_minor": distribution, "terminal_minor": terminal,
+                    "total_minor": distribution + terminal, "outcome": None})  # fmt: skip
+        twice = int(given["qty"] * given["ref_price"] * 100 + 0.5) + distribution
+        assert twice == 30_230
+        print(f"G-55 ({name}) {(distribution + terminal) / 100:,.2f};"
+              f" the v3 formula: {twice / 100:,.2f}")  # fmt: skip
+    assert got == [r for r in case["expected"] if r["part"] in tuple("abcde")]
