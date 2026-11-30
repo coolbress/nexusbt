@@ -8,13 +8,14 @@ import bisect
 import dataclasses
 import datetime as dt
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
 import pyarrow as pa
 
-from nexusbt.accounting import _actions, _state
+from nexusbt.accounting import _actions, _ratios, _state
 from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import ActionsAt, CapabilityError, Resolution, SessionInputs
 
@@ -100,12 +101,24 @@ def _amount(held: int, cash: float, minor_unit: int) -> int:
     return int(_state.round_minor(np.array([held * cash * 10.0**minor_unit]))[0])
 
 
+def shares_after(qty: int, then: int, ratio: Fraction) -> int:
+    """`qty` held at an ex-date, in the shares after a split that took effect before it and
+    was not yet in the account: `then`, held at the split's effective session's start, is
+    converted to whole shares, and what was traded since stays (5.3.3a (6), 5.6.11)."""
+    shares = _ratios.convert(then, ratio)[0] + qty - then
+    if min(qty, then, shares) < 0:
+        raise NotImplementedError("a cash dividend on a short holding: 5.6.11's obligation")
+    return shares
+
+
 def book(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionInputs,
-         withholding: object = None) -> AccountState:  # fmt: skip
+         withholding: object = None, known: dt.datetime | None = None,
+) -> AccountState:  # fmt: skip
     """The dividend `r`, its amount published, on `held` shares of instrument `i`: a
     receivable of `held x D`, 0 included, to be paid at the first session on or after the pay
     date. A pay date that has passed is paid in this session (5.6.11); the `pay_before_ex`
-    count and E30 are not written yet."""
+    count and E30 are not written yet. `known`: when the amount became public, if not at the
+    version's terms time."""
     _refused(r, held, withholding)
     effects = r.effects
     cash = effects.cash_per_share
@@ -121,26 +134,33 @@ def book(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionI
         raise AssertionError("a cash dividend without the calendar or its terms time")
     # no session on or after it: the position after the last one, never reached
     paid = max(bisect.bisect_left(inputs.calendar, effects.pay_date), inputs.session)
-    known = (r.ts_terms - _EPOCH) // dt.timedelta(microseconds=1)
+    micros = ((known or r.ts_terms) - _EPOCH) // dt.timedelta(microseconds=1)
     return _actions.add_row(state, "receivable", kind=CASH_KINDS[r.kind or ""], instrument_idx=i,
                             amount_minor=_amount(held, cash, inputs.minor_unit),
                             pay_session=paid, estimated=effects.pay_date_status == "estimated",
-                            ts_known=known)  # fmt: skip
+                            ts_known=micros)  # fmt: skip
+
+
+def _after_the_fact(inputs: SessionInputs, chain_id: str, shares: int) -> int:
+    """The amount that turned out on `shares`, for `nav_economic` alone (5.6.9): by the whole
+    package's version, 0 where that gives none."""
+    if inputs.after_the_fact is None:
+        raise AssertionError("an entitlement of unknown amount without the resolver after the fact")
+    last = inputs.after_the_fact.chains.get(chain_id)
+    cash = last.effects.cash_per_share if last is not None and last.effective else None
+    if cash is None or not (math.isfinite(cash) and cash >= 0):
+        return 0
+    return _amount(shares, cash, inputs.minor_unit)
 
 
 def entitle(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionInputs,
-            withholding: object = None) -> AccountState:  # fmt: skip
-    """An entitlement of unknown amount for `held` shares, that quantity fixed (5.3.3a (4)).
-    Its amount after the fact, for `nav_economic` alone (5.6.9), is the whole package's
-    version, 0 where that gives none. `ts_terms_expected` is -1: none is given."""
+            withholding: object = None, turns_out: int | None = None,
+) -> AccountState:  # fmt: skip
+    """An entitlement of unknown amount for `held` shares, that quantity fixed (5.3.3a (4));
+    `turns_out`: the shares its amount turns out to be on, where a split changes them.
+    `ts_terms_expected` is -1: none is given."""
     _refused(r, held, withholding)
-    if inputs.after_the_fact is None:
-        raise AssertionError("an entitlement of unknown amount without the resolver after the fact")
-    last = inputs.after_the_fact.chains.get(r.chain_id)
-    cash = last.effects.cash_per_share if last is not None and last.effective else None
-    amount = 0
-    if cash is not None and math.isfinite(cash) and cash >= 0:
-        amount = _amount(held, cash, inputs.minor_unit)
+    amount = _after_the_fact(inputs, r.chain_id, held if turns_out is None else turns_out)
     state = _actions.add_row(state, "entitlement", instrument_idx=i, qty=held,
                              ts_terms_expected=-1, amount_minor=amount)  # fmt: skip
     ids = state.entitlement_event_chain_id
@@ -148,10 +168,37 @@ def entitle(state: AccountState, r: Resolution, i: int, held: int, inputs: Sessi
     return dataclasses.replace(state, entitlement_event_chain_id=ids)
 
 
-def publish(state: AccountState, inputs: SessionInputs, withholding: object = None) -> AccountState:
+def resize(state: AccountState, chain_id: str, then: int, ratio: Fraction,
+           inputs: SessionInputs) -> AccountState | None:  # fmt: skip
+    """The waiting entitlement of `chain_id` in the shares after a split now applied; None
+    where it has no entitlement, its amount booked already."""
+    ids = state.entitlement_event_chain_id.to_pylist()
+    if chain_id not in ids:
+        return None
+    k = ids.index(chain_id)
+    qty, amount = state.entitlement_qty.copy(), state.entitlement_amount_minor.copy()
+    qty[k] = shares_after(int(qty[k]), then, ratio)
+    amount[k] = _after_the_fact(inputs, chain_id, int(qty[k]))
+    return dataclasses.replace(state, entitlement_qty=qty, entitlement_amount_minor=amount)
+
+
+def _public_at(r: Resolution, now: ActionsAt) -> dt.datetime | None:
+    """When the amount on a holding became public: its terms time, or a later one of a share
+    event of the name that took effect before its ex-date (#915 Decisions, 10), or of the
+    version that cancelled it."""
+    times = [s.ts_terms for s in now.actions.chains.values()
+             if s.kind in _ratios.SPLIT_TYPE and s.instrument_id == r.instrument_id
+             and not s.terms_pending and s.ts_effective and r.ts_effective
+             and s.ts_effective < r.ts_effective]  # fmt: skip
+    return max((t for t in [r.ts_terms, *times] if t is not None), default=None)
+
+
+def publish(state: AccountState, inputs: SessionInputs, withholding: object = None,
+            waits: Callable[[int, dt.datetime], object] = lambda i, ex: False,
+) -> AccountState:  # fmt: skip
     """5.6.3 (1)(b): each entitlement whose amount is public by this session's start, that
-    instant included, becomes a receivable for its fixed quantity. One whose dividend no
-    longer has the effect it was made from stops."""
+    instant included, becomes a receivable for its fixed quantity; not one that `waits` for
+    a split's terms. One whose dividend no longer has the effect it was made from stops."""
     now, before = inputs.actions, inputs.before
     ids = state.entitlement_event_chain_id.to_pylist()
     if now is None or before is None or not ids:
@@ -165,9 +212,10 @@ def publish(state: AccountState, inputs: SessionInputs, withholding: object = No
             same = (was.ts_effective, was.kind) == (r.ts_effective, r.kind)
         if r is None or not same or r.instrument_id != inputs.instruments[i]:
             raise NotImplementedError("a dividend cancelled or changed before its amount: T3.10")
-        if not r.terms_pending:
+        if not r.terms_pending and not (r.ts_effective and waits(i, r.ts_effective)):
             waiting[k] = False
-            state = book(state, r, i, int(state.entitlement_qty[k]), inputs, withholding)
+            qty, known = int(state.entitlement_qty[k]), _public_at(r, now)
+            state = book(state, r, i, qty, inputs, withholding, known)
     names = [f.name for f in dataclasses.fields(state) if f.name.startswith("entitlement_")]
     kept: dict[str, Any] = {}
     for name in names:

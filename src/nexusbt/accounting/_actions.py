@@ -68,6 +68,17 @@ def _booked(r: Resolution) -> tuple[object, ...]:
     return ratio + (cash if paid else ())
 
 
+def exact_ratio(r: Resolution, policy: DecimalRatioPolicy) -> Fraction | None:
+    """5.6.1 (1): a share event's exact ratio, or by `decimal_ratio` the decimal of 5.6.10's
+    column; None where that excludes the instrument. Without a ratio at all it stops."""
+    effects, kind = r.effects, r.kind or ""
+    decimal, plus = _ratios.decimal_column(kind, r.share_factor_column, effects.ratio_new_per_old)
+    if effects.ratio_num is None and decimal is None:  # no quantity to change, or none given
+        raise NotImplementedError(f"a {kind} without a ratio in the loop: T3.9b, T3.11")
+    return _ratios.event_ratio(r.event_id or r.chain_id, effects.ratio_num, effects.ratio_den,
+                               decimal, policy, plus_one=plus).ratio  # fmt: skip
+
+
 def due_events(
     now: ActionsAt,
     before: ActionsAt,
@@ -105,13 +116,7 @@ def due_events(
         cash = effects.cash_per_share if kind == "capital_reduction" else None
         if effects.cash_per_share is not None and cash is None:
             raise NotImplementedError(f"a {kind} with cash: 4.6 names a capital reduction's only")
-        # 5.6.1 (1): the exact ratio, or by `decimal_ratio` the decimal of 5.6.10's column
-        decimal, plus = _ratios.decimal_column(kind, r.share_factor_column,
-                                               effects.ratio_new_per_old)  # fmt: skip
-        if effects.ratio_num is None and decimal is None:  # no quantity to change, or none given
-            raise NotImplementedError(f"a {kind} without a ratio in the loop: T3.9b, T3.11")
-        exact = _ratios.event_ratio(r.event_id or chain_id, effects.ratio_num, effects.ratio_den,
-                                    decimal, policy, plus_one=plus).ratio  # fmt: skip
+        exact = exact_ratio(r, policy)
         if exact is None:  # excluded from v(e) on (5.6.1): T3.9b
             raise NotImplementedError("an event without an exact ratio in the loop: T3.9b")
         if kind in _NEW_SHARES and exact <= 1:

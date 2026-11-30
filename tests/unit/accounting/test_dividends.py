@@ -304,13 +304,120 @@ def test_dividend_learned_after_the_ex_date_held_E18() -> None:  # noqa: N802 - 
             step(now, 3, stopped, held_at)
 
 
-def test_a_late_split_around_an_ex_date_stops() -> None:
-    # A split of Friday whose terms come out on Monday or Tuesday, around Monday's ex-date: no
-    # sentence says whether Monday's 500 won is on 100 shares or 200, so applying it stops.
-    split = event("S", "split", day=1, ratio_num=2, ratio_den=1, ts_announced=None,
-                  ts_terms_available=OPEN[MONDAY] + dt.timedelta(hours=3))  # fmt: skip
+def waiting_split(num: int = 2, den: int = 1, **more: Any) -> dict[str, Any]:
+    """A split effective Friday, announced long before, its ratio out at Tuesday's start."""
+    terms = {"ts_terms_available": OPEN[3]}
+    return event("S", "split", day=1, ratio_num=num, ratio_den=den) | terms | more
+
+
+FRIDAY = {0: 100, 1: 100}  # 100 at the starts of Thursday and of Friday, the split's day
+
+
+def test_a_dividend_after_a_split_waiting_for_its_terms() -> None:
+    # #915 Decisions 3 and 10: 100 shares, 2-for-1 from Friday, 500 won ex Monday. Monday has
+    # an entitlement, out of its value; Tuesday 200 x 500 = 100,000 receivable.
+    rows = [waiting_split(), dividend()]
+    monday = step(holding(100), MONDAY, rows, FRIDAY)
+    assert (waiting(monday.state), monday.value_minor) == (([100], []), 100 * 10_000)
+    assert monday.state.entitlement_amount_minor.tolist() == [100_000]  # for the report
+    tuesday = step(monday.state, 3, rows, FRIDAY | {MONDAY: 100}).state
+    assert (int(tuesday.qty[0]), waiting(tuesday)) == (200, ([], [100_000]))
+    # Its amount was public with the ratio, not before (INV-01).
+    epoch = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+    assert tuesday.receivable_ts_known.tolist() == [(OPEN[3] - epoch) // dt.timedelta(0, 0, 1)]
+    assert booked(step(tuesday, 4, rows).state) == (100_000, [])
+    # Decision 11: a pay date of Monday pays 100,000 at once at Tuesday's start.
+    paid = [waiting_split(), dividend(pay=MONDAY)]
+    state = step(holding(100), MONDAY, paid, FRIDAY).state
+    assert booked(state) == (0, [])
+    assert booked(step(state, 3, paid, FRIDAY | {MONDAY: 100}).state) == (100_000, [])
+    # Another amount while it waits is the amount published later, not a correction.
+    amended = [*rows, later(rows[1], OPEN[MONDAY] + HOURS, cash_per_share=600.0)]
+    state = step(holding(100), MONDAY, amended, FRIDAY).state
+    assert waiting(step(state, 3, amended, FRIDAY | {MONDAY: 100}).state) == ([], [120_000])
+    # The split cancelled on Tuesday: no new shares, and 100 x 500.
+    off = rows[0] | {"event_id": "S2", "revision_of": "S", "ts_announced": OPEN[3]}
+    cancelled = [*rows, off | {"status": "cancelled"}]
+    state = step(holding(100), MONDAY, cancelled, FRIDAY).state
+    state = step(state, 3, cancelled, FRIDAY | {MONDAY: 100}).state
+    assert waiting(state) == ([], [50_000])
+    assert state.receivable_ts_known.tolist() == tuesday.receivable_ts_known.tolist()
+    # A ratio that turns out unreadable stops nothing on Monday: only the report reads it.
+    unread = [waiting_split(ratio_num=None, ratio_den=None), rows[1]]
+    state = step(holding(100), MONDAY, unread, FRIDAY).state
+    assert state.entitlement_amount_minor.tolist() == [50_000]
+
+
+@pytest.mark.parametrize(("monday", "shares", "won"), [(150, 250, 125_000), (0, 100, 50_000)])
+def test_what_was_traded_since_the_split_stays(monday: int, shares: int, won: int) -> None:
+    # 5.3.3a (6): of the Monday close's holding, Friday's 100 become 200 and what was traded
+    # since stays: 50 bought make 250 x 500; 100 sold leave 100 x 500.
+    rows = [waiting_split(), dividend()]
+    state = step(holding(monday), MONDAY, rows, FRIDAY).state
+    assert state.entitlement_amount_minor.tolist() == [won]
+    state = step(state, 3, rows, FRIDAY | {MONDAY: monday}).state
+    assert (int(state.qty[0]), waiting(state)) == (shares, ([], [won]))
+
+
+def test_a_split_fraction_counts_whole_shares() -> None:
+    # Decision 13: 105 shares, 1-for-2, 500 won a new share: 52 shares, 26,000 won.
+    rows = [waiting_split(1, 2), dividend()]
+    state = step(holding(105), MONDAY, rows, {0: 105, 1: 105}).state
+    assert state.entitlement_amount_minor.tolist() == [26_000]
+    # Tuesday's conversion itself stops: no price is given for a late split's half share
+    # (#914). Without a fraction the run goes on: 104 shares are 52, and 26,000.
+    with pytest.raises(NotImplementedError, match="without a previous raw close"):
+        step(state, 3, rows, {0: 105, 1: 105, MONDAY: 105})
+    state = step(holding(104), MONDAY, rows, {0: 104, 1: 104}).state
+    state = step(state, 3, rows, {0: 104, 1: 104, MONDAY: 104}).state
+    assert (int(state.qty[0]), waiting(state)) == (52, ([], [26_000]))
+
+
+def test_a_split_first_known_after_the_booking_stops_with_e18() -> None:
+    # Decision 12: the split not announced on Monday, so 50,000 is booked, or paid: on
+    # Tuesday E18.
+    unknown = waiting_split(ts_announced=None)
+    for pay in (4, MONDAY):
+        rows = [unknown, dividend(pay=pay)]
+        state = step(holding(100), MONDAY, rows, FRIDAY).state
+        with pytest.raises(CapabilityError, match="split applied after its ex-date is not built"):
+            step(state, 3, rows, FRIDAY | {MONDAY: 100})
+    # All 100 sold before the ex-date: nothing was booked, so no E18, and it stops.
+    rows = [unknown, dividend()]
+    state = step(holding(0), MONDAY, rows, FRIDAY).state
+    with pytest.raises(NotImplementedError, match="on shares not booked"):
+        step(state, 3, rows, FRIDAY | {MONDAY: 0})
+    # An amount not yet out on Monday has nothing booked to correct: 200 x 500 when it is.
+    rows = [unknown, dividend(ts_terms_available=OPEN[4])]
+    state = step(holding(100), MONDAY, rows, FRIDAY).state
+    state = step(state, 3, rows, FRIDAY | {MONDAY: 100}).state
+    assert waiting(state) == ([200], [])
+    assert booked(step(state, 4, rows).state) == (100_000, [])  # out on the pay date
+
+
+def test_what_a_split_around_an_ex_date_leaves_open_stops() -> None:
+    # The ratio out by the ex-date's own start, the split applied there: not among the
+    # decided cases.
+    on_the_day = [waiting_split(ts_terms_available=OPEN[MONDAY]), dividend()]
     with pytest.raises(NotImplementedError, match="cash dividend's ex-date since"):
-        step(holding(100), 3, [split, dividend()], {0: 100, 1: 100, MONDAY: 100})
-    # Already at Monday's ex-date, the split's terms still out: they may never come in a run.
-    with pytest.raises(NotImplementedError, match="whose terms are not yet published"):
-        step(holding(100), MONDAY, [split | {"ts_announced": KNOWN}, dividend()])
+        step(holding(100), MONDAY, on_the_day, FRIDAY)
+    # Two splits waiting, or no holding given for the split's day.
+    two = [waiting_split(), waiting_split() | {"event_id": "T"}, dividend()]
+    for rows, held_at, words in ((two, FRIDAY, "two splits waiting"),
+                                 ([two[0], two[2]], None, "without the holding")):  # fmt: skip
+        with pytest.raises(NotImplementedError, match=words):
+            step(holding(100), MONDAY, rows, held_at)
+    # A second split of the name since the waiting one, in the account on time or itself first
+    # known later: the shares are not computed. The waiting split, and one hours after it.
+    after = waiting_split(ts_terms_available=KNOWN, ts_effective=OPEN[1] + HOURS)
+    on_time = after | {"event_id": "T"}
+    with pytest.raises(NotImplementedError, match="after two share events"):
+        step(holding(100), MONDAY, [waiting_split(), on_time, dividend()], FRIDAY)
+    unseen = on_time | {"ts_announced": OPEN[3], "ts_terms_available": OPEN[4]}
+    rows = [waiting_split(), unseen, dividend()]
+    state = step(holding(100), MONDAY, rows, FRIDAY).state
+    with pytest.raises(NotImplementedError, match="after two share events"):
+        step(state, 3, rows, FRIDAY | {MONDAY: 100})
+    # Nothing held when the split took effect: it changes nothing of the 100 bought since.
+    rows = [waiting_split(), dividend()]
+    assert booked(step(holding(100), MONDAY, rows, {0: 0, 1: 0}).state) == (0, [50_000])
