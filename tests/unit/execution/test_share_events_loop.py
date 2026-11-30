@@ -135,7 +135,9 @@ def walk(
         inputs = SessionInputs(day, bar, bar, np.array([1000.0]), np.ones(1, np.int64), 0,
                                actions=now, before=at(day - 1, rows), instruments=("X",),
                                prev_mark=np.array([1000.0]), held_at_starts=given,
-                               calendar=calendar)  # fmt: skip
+                               calendar=calendar,
+                               after_the_fact=ResolvedActions(resolve(table(rows), None).chains)
+                               )  # fmt: skip
         starts.append((day, now.ts_open, state.qty))
         state = step_session(state, None, inputs, SimConfig()).state
         shares = state.qty + (traded or {}).get(day, 0)
@@ -186,6 +188,31 @@ def test_a_late_share_event_composes_with_the_others() -> None:
                 pay_date=dt.date(2020, 1, 9))  # fmt: skip
     with pytest.raises(NotImplementedError, match="a fraction or cash"):
         walk([rows[0], cut], calendar=tuple(OPEN[n].date() for n in sorted(OPEN)))
+
+
+def test_another_event_that_took_effect_first_and_a_dividend() -> None:
+    # B takes effect Friday, applied late on Tuesday; A takes effect Monday, applied later
+    # still. 50 bought Friday are in B's new shares but in the holding A found: it stops, also
+    # where a later buy of 50 hides it from the starts since A's effective session.
+    rows = [split("B", 0, 2, 1, late=1), split("A", 1, 2, 1, late=2)]
+    with pytest.raises(NotImplementedError, match="and a trade since"):
+        walk(rows, days=(0, 1, 2, 3), traded={0: 50, 2: 50})
+    # A dividend gone ex after another event was applied counts that event's shares: P effective
+    # Friday and applied Monday, A effective Monday and late, 500 won a share ex Tuesday, its
+    # amount out later. A's resize would read P's 100 shares as traded, so it stops.
+    calendar = tuple(OPEN[n].date() for n in sorted(OPEN))
+    noon = OPEN[3] + dt.timedelta(hours=3)
+    paid = event("D", "cash_dividend", 2, 1, 1, ratio_num=None, ratio_den=None,
+                 cash_per_share=500.0, pay_date=calendar[4], ts_terms_available=noon)  # fmt: skip
+    rows = [split("P", 0, 2, 1, late=0), split("A", 1, 2, 1, late=2), paid]
+    with pytest.raises(NotImplementedError, match="dividend whose shares count another"):
+        walk(rows, days=(0, 1, 2, 3), calendar=calendar)
+    # One applied from the ex-date's start on is not in the dividend's shares: A effective
+    # Friday, the dividend ex Monday, B on Tuesday: 200 entitled, 400 held.
+    paid = paid | {"ts_effective": OPEN[1]}
+    rows = [split("A", 0, 2, 1, late=2), split("B", 2, 2, 1), paid]
+    after = walk(rows, days=(0, 1, 2, 3), calendar=calendar)
+    assert (int(after.qty[0]), after.entitlement_qty.tolist()) == (400, [200])
 
 
 def test_pending_order_rebased_at_the_session_start() -> None:
