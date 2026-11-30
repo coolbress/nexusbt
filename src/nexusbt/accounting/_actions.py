@@ -285,13 +285,15 @@ def late_price(inputs: SessionInputs, i: int, first: int, due: Due) -> tuple[flo
     """What a late event's fraction is paid by (#969 Decisions, 2), and whether that is in
     the new shares' terms already: the valuation price of the session before the effective
     one, `first`, which is its raw close or the last one with the factors since (5.6.3 (6));
-    where the data holds no close before, the first one traded from `first` on. NaN, which
-    stops a fraction: a session not given up to the one read, none traded yet, a halt
+    where the data holds no close before, the first valid one from `first` on. NaN, which
+    stops a fraction: a session not given up to the one read, no valid close yet, a halt
     before `first` with an earlier split not published by then, whose factor the valuation
     price cannot hold, or a first close after another share event took effect from the late
     one's time on, which is in that one's terms too.
     With `last_close`, the loop's own prices, a halt's price is `_factored`'s, from the last
-    traded close in `past_prices` before `first`, NaN where that or its start is not given."""
+    valid raw close in `past_prices` before `first`, a `no_trade` bar's reference close
+    included as the valuation reads it (#918 Decisions, 6); NaN where that or its start is
+    not given."""
     effective, own = due.ts_effective, set(due.chain_id.split("+"))
     starts = {n: ts for n, ts, _ in inputs.held_at_starts}
     past = {n: (float(mark[i]), float(close[i])) for n, mark, close in inputs.past_prices}
@@ -322,11 +324,12 @@ def late_price(inputs: SessionInputs, i: int, first: int, due: Due) -> tuple[flo
 def _factored(inputs: SessionInputs, i: int, close: float, since_us: int,
               until: dt.datetime) -> float:  # fmt: skip
     """5.6.10's `prev_close_raw` after a halt (#917 Decisions, 7): `close`, instrument `i`'s
-    last traded one, of the session that started at `since_us`, times the price factors of
-    the events that took effect after it by `until`, as the resolver knows them at this
-    session's start. NaN, which stops a fraction, where one with its terms out has no usable
-    factor, or where a cash distribution still waits for its amount (8). Another event waiting
-    for its terms is in no price yet (5.3.4), as a waiting split is in no holding."""
+    last valid one (#918 Decisions, 6), of the session that started at `since_us`, times the
+    price factors of the events that took effect after it by `until`, as the resolver knows
+    them at this session's start. NaN, which stops a fraction, where one with its terms out
+    has no usable factor, or where a cash distribution still waits for its amount (8).
+    Another event waiting for its terms is in no price yet (5.3.4), as a waiting split is in
+    no holding."""
     if inputs.actions is None:
         return close
     for r in inputs.actions.actions.chains.values():
@@ -355,9 +358,10 @@ def previous_close(inputs: SessionInputs, i: int) -> float:
 
 
 def close_before(inputs: SessionInputs, i: int) -> float:
-    """The previous session's traded raw close, NaN without one: what the fraction of an
-    event on time is paid by where a late one is applied at the same start (#969 Decisions,
-    12), as the valuation price may be in the terms from before the late one."""
+    """The previous session's valid raw close (#918 Decisions, 6), NaN without one: what the
+    fraction of an event on time is paid by where a late one is applied at the same start
+    (#969 Decisions, 12), as the valuation price may be in the terms from before the late
+    one."""
     last = inputs.session - 1
     return next((float(c[i]) for n, _, c in inputs.past_prices if n == last), math.nan)
 

@@ -49,6 +49,16 @@ def test_market_view_reads_the_package(tmp_path: Path) -> None:
             close = np.nan if row["close"] is None else row["close"]  # null: the halt's
             assert view.close_price[k, j] == pytest.approx(close, nan_ok=True)
             assert view.open_price[k, j] == pytest.approx(row["open"] or np.nan, nan_ok=True)
+    # Before the view: each name's last valid close (above 0) of 2 or 3 January, and its
+    # session.
+    assert view.close_before is not None
+    assert view.close_before_session is not None
+    for j, name in enumerate(view.instruments):
+        rows = [(t, on[(name, view.calendar[t])]["close"]) for t in (0, 1)]
+        valid = [(t, c) for t, c in rows if c is not None and c > 0]
+        t, close = valid[-1] if valid else (-1, np.nan)
+        assert (int(view.close_before_session[j]), view.close_before[j]) == pytest.approx(
+            (t, close), nan_ok=True)  # fmt: skip
     # The package's full-day halts on the view's cells, the injected one of KR:T00002 on
     # 2020-01-08 (the view's row 2) among them.
     assert view.halted_full_day is not None

@@ -1,0 +1,158 @@
+"""The runner's input half (#918): `Feed` gives each session's `SessionInputs` from a synthetic
+package's `MarketView` (spec 4.8) and what the run has seen; each value is checked against
+the package's rows or the loop's own results."""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pytest
+
+from nexusbt.accounting import AccountState
+from nexusbt.contracts import MarketView, ResolvedActions
+from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
+from nexusbt.execution import SimConfig, step_session
+from nexusbt.execution._feed import Feed
+from nexusbt.testing.synth import make_snapshot
+from nexusbt_tds.actions import resolve
+
+pytestmark = pytest.mark.unit
+HALT = {"dataset": "tradability_daily", "instrument_id": "KR:T00002",
+        "session_date": dt.date(2020, 1, 8), "halted_full_day": True}  # fmt: skip
+EXIT = {"dataset": "delistings", "instrument_id": "KR:T00003",
+        "exit_date": dt.date(2020, 2, 3), "exit_value_status": "observed"}  # fmt: skip
+
+
+def _us(day: dt.date) -> int:
+    return (dt.datetime(day.year, day.month, day.day, tzinfo=dt.UTC) - dt.datetime(
+        1970, 1, 1, tzinfo=dt.UTC)) // dt.timedelta(microseconds=1)  # fmt: skip
+
+
+DAYS = tuple(dt.date(2020, 1, d) for d in (6, 7, 8, 9, 10))  # Monday to Friday
+OPENS = tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in DAYS)
+#: A 1-for-3 consolidation of X effective Thursday, first known Thursday afternoon: the loop
+#: applies it late, at Friday's start (5.3.3a (6)).
+LATE = {"event_id": "R", "instrument_id": "X", "kind": "reverse_split", "ex_date": DAYS[3],
+        "ts_effective": OPENS[3], "ts_announced": OPENS[3] + dt.timedelta(hours=7),
+        "ratio_num": 1, "ratio_den": 3, "ratio_new_per_old": 1 / 3, "price_factor": 3.0,
+        "share_factor": 1 / 3, "affects": "split_and_total", "factor_method": "ratio",
+        "pay_date_status": "not_applicable", "status": "effective"}  # fmt: skip
+
+
+def _one_name(closes: list[float], status: list[int], rows: list[dict[str, object]]) -> Feed:
+    """X alone, in won, over `DAYS`, with `rows` its corporate actions."""
+    table = pa.Table.from_pylist(rows) if rows else None
+    view = MarketView(
+        market="KR", snapshot_id="s", producer="p", currency="KRW", minor_unit=0,
+        calendar=DAYS, ts_open=OPENS, first=0, instruments=("X",), lot=np.ones(1, np.int64),
+        open_price=np.array([[c] for c in closes]), close_price=np.array([[c] for c in closes]),
+        obs_status=np.array([[s] for s in status], np.int8), halted_full_day=None,
+        actions=lambda ts: ResolvedActions({} if table is None else resolve(table, ts).chains),
+    )  # fmt: skip
+    return Feed(view)
+
+
+def test_a_reference_close_is_the_last_valid_close() -> None:
+    # #918 Decisions, 6: 100 shares of X; Monday traded at 100, Tuesday `no_trade` with a
+    # reference close of 101 (valued at 101), Wednesday to Friday halted. Wednesday's stale
+    # price starts from 101, and so does the fraction of the consolidation applied late at
+    # Friday's start: 100 shares are 33 and 1 old share over, paid at 101, not 100.
+    nan = np.nan
+    feed = _one_name([100.0, 101.0, nan, nan, nan], [0, 1, 2, 2, 2], [LATE])
+    state = dataclasses.replace(AccountState.start(1, 0), qty=np.array([100]),
+                                sellable_qty=np.array([100]))  # fmt: skip
+    results = []
+    for t in range(5):
+        inputs = feed.inputs(t, state)
+        result = step_session(state, inputs, SimConfig())
+        feed.seen(result)
+        results.append((inputs, result))
+        state = result.state
+    wednesday, _ = results[2]
+    assert wednesday.last_close is not None
+    assert wednesday.last_close_open_us is not None
+    assert (wednesday.last_close.tolist(), wednesday.last_close_open_us.tolist()) == (
+        [101.0], [_us(DAYS[1])])  # fmt: skip
+    assert [(n, c.tolist()) for n, _, c in wednesday.past_prices] == [(0, [100.0]), (1, [101.0])]
+    assert [n for n, _, _ in wednesday.held_at_starts] == [0, 1, 2]  # none before Monday
+    assert [r.mark.tolist() for _, r in results[:4]] == [[100.0], [101.0], [101.0], [101.0]]
+    friday = results[4][1]
+    assert (friday.state.qty.tolist(), friday.state.cash_minor) == ([33], 101)
+    assert friday.mark.tolist() == [303.0]  # Thursday's 101 in the new shares' terms
+
+
+def test_feed_gives_each_session_and_its_history(tmp_path: Path) -> None:
+    root = make_snapshot(tmp_path, preset="small", markets=("KR",), n_kr=3,
+                         start=dt.date(2020, 1, 1), end=dt.date(2020, 2, 28),
+                         events=[HALT, EXIT])  # fmt: skip
+    snapshot = open_snapshot(DataConfig(path=root),
+                             required=CapabilityRequest(frozenset({"backtest"})))  # fmt: skip
+    # 2020-01-06 to 2020-01-10: calendar positions 2 to 6; KR:T00002 halted on the 8th (4).
+    view = market_view(snapshot, "KR", dt.date(2020, 1, 6), dt.date(2020, 1, 10))
+    feed, state, config = Feed(view), AccountState.start(3, 30_000_000), SimConfig()
+    seen, marks, states = [], [], [state]
+    for t in range(2, 7):
+        weight = np.full(3, 0.3) if t == 2 else None  # bought at the 7th's open, then held
+        inputs = feed.inputs(t, state, weight)
+        seen.append(inputs)
+        result = step_session(state, inputs, config)
+        feed.seen(result)
+        state = result.state
+        marks.append(result.mark)
+        states.append(state)
+    first, halted = seen[0], seen[2]
+    # What the market gives, every session alike.
+    assert (first.session, first.currency, first.minor_unit, first.instruments) == (
+        2, "KRW", 0, view.instruments)  # fmt: skip
+    assert (first.calendar, first.delistings) == (view.calendar, view.delistings)
+    assert (first.snapshot_id, first.producer) == ("synth-0001", "nexusbt-synth")
+    assert first.actions is not None
+    assert first.before is not None
+    assert (first.actions.ts_open, first.before.ts_open) == (view.ts_open[2], view.ts_open[1])
+    assert halted.obs_status is not None
+    assert halted.halted_full_day is not None
+    assert (halted.obs_status.tolist()[1], bool(halted.halted_full_day[1])) == (2, True)
+    # The history: the run's first session has none of its own, and each name's last close
+    # is its last traded close before the run, with that session's start (5.6.3 (6)).
+    assert (first.prev_mark, first.past_prices) == (None, ())
+    assert view.close_before is not None
+    assert view.close_before_session is not None
+    assert first.last_close is not None
+    assert first.last_close_open_us is not None
+    assert first.last_close.tolist() == view.close_before.tolist()
+    assert first.last_close_open_us.tolist() == [
+        _us(view.calendar[t]) for t in view.close_before_session.tolist()]  # fmt: skip
+    before_run = [(1, view.ts_open[1]), (2, view.ts_open[2])]  # the session before: holding 0
+    assert [(n, ts) for n, ts, _ in first.held_at_starts] == before_run
+    # On the 8th: KR:T00002's last close is the 7th's, with the 7th's start; the previous
+    # session's valuation prices; every start so far with its holdings.
+    assert halted.last_close is not None
+    assert halted.last_close_open_us is not None
+    assert halted.last_close[1] == view.close_price[1, 1]
+    assert halted.last_close_open_us[1] == _us(dt.date(2020, 1, 7))
+    assert halted.prev_mark is not None
+    assert halted.prev_mark.tolist() == marks[1].tolist()
+    assert [n for n, _, _ in halted.held_at_starts] == [1, 2, 3, 4]
+    assert [q.tolist() for _, _, q in halted.held_at_starts] == [
+        s.qty.tolist() for s in states[:1] + states[:3]]  # fmt: skip
+    assert states[2].qty.tolist()[1:] != [0, 0]  # bought at the 7th's open
+    assert [n for n, _, _ in halted.past_prices] == [2, 3]
+    # The halted name is valued at its stale close on the 8th (5.6.3 (6)), and on the 9th
+    # its last close is still the 7th's, the halt's NaN close not taken as one.
+    assert marks[2][1] == view.close_price[1, 1]
+    assert seen[3].last_close is not None
+    assert seen[3].last_close[1] == view.close_price[1, 1]
+    assert np.isnan(seen[3].past_prices[-1][2][1])
+    # Sessions go in turn, each seen before the next, inside the view.
+    with pytest.raises(AssertionError, match="out of turn"):
+        feed.inputs(9, state)
+    with pytest.raises(AssertionError, match="outside the view"):
+        feed.inputs(7, state)
+    again = Feed(view)
+    again.inputs(2, AccountState.start(3, 0))
+    with pytest.raises(AssertionError, match="out of turn"):
+        again.inputs(3, AccountState.start(3, 0))
