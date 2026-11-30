@@ -285,12 +285,39 @@ def test_a_terminal_amount_due_at_x_pays_for_a_buy_at_its_open() -> None:
 
 
 def test_a_name_left_before_the_session_stops_if_held_or_ordered() -> None:
-    # An order a decision made at x or later, and a holding, as one a late event would make.
-    for state in (holding(0, order=Side.BUY, due=3), holding(5)):
-        with pytest.raises(NotImplementedError, match="after its terminal session"):
-            run(state, 3, observed())
+    # A holding, as one a late event would make, stops; an order a decision made at x or
+    # later is `REJECTED(no_instrument)` where it is due (5.6.2, #918's plan).
+    with pytest.raises(NotImplementedError, match="after its terminal session"):
+        run(holding(5), 3, observed())
     ended, _ = o.cancel(holding(0, order=Side.BUY), 0, "replaced")
     assert run(ended, 3, observed()).state.qty.tolist() == [0]
+
+
+def test_an_order_for_a_name_gone_is_rejected() -> None:
+    # #916's note: X cash-merged on Monday, a decision buys 100 of X due on Tuesday, and the
+    # data still has a traded bar of X at 10,000: `REJECTED(no_instrument)`, not 1,000,000
+    # spent. The same for X delisted on Monday (an observed exit).
+    bar = np.array([10_000.0])
+    for rows, exits in (([merger()], ()), ([], (observed(),))):
+        inputs = SessionInputs(3, bar, bar, bar, np.ones(1, np.int64), 0,
+                               actions=at(3, rows), before=at(2, rows), instruments=("X",),
+                               prev_mark=bar, calendar=DAYS, currency="KRW",
+                               delistings=exits)  # fmt: skip
+        state = holding(0, 1_000_000, Side.BUY, due=3)
+        result = step_session(state, inputs, SimConfig())
+        assert [(p.name, e.kind, e.reason, e.qty) for p, e in result.events] == [
+            ("SESSION_START", "REJECTED", "no_instrument", 100)]  # fmt: skip
+        assert (result.state.cash_minor, result.state.qty.tolist()) == (1_000_000, [0])
+        assert [int(result.state.order_cancelled_qty[0]), int(result.state.order_remaining_qty[0])
+                ] == [100, 0]  # fmt: skip
+        # Due a session later it waits, as an order does, and is rejected on Wednesday.
+        waits = step_session(holding(0, 1_000_000, Side.BUY, due=4), inputs, SimConfig())
+        assert waits.events == ()
+        wednesday = dataclasses.replace(inputs, session=4, actions=at(4, rows),
+                                        before=at(3, rows))  # fmt: skip
+        assert [(e.kind, e.reason) for _, e in step_session(waits.state, wednesday,
+                                                            SimConfig()).events] == [
+            ("REJECTED", "no_instrument")]  # fmt: skip
 
 
 @pytest.mark.parametrize(("qty", "row", "what"), [

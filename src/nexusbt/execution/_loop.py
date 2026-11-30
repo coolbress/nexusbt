@@ -355,6 +355,37 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
     return state
 
 
+def _gone(session: SessionInputs) -> set[int]:
+    """The names that do not exist in this session (5.6.2): past their terminal session
+    (5.6.13), or cash-merged at an earlier session's start (5.6.12; this one's is
+    `_cash_mergers`')."""
+    gone = {i for i, x, _ in _delistings._exits(session) if x < session.session}
+    now, before = session.actions, session.before
+    if now is None or before is None:
+        return gone
+    for chain_id, r in now.actions.chains.items():
+        was = before.actions.chains.get(chain_id)
+        if r.kind == "cash_merger" and _dividends._in_effect(r, now) and (
+                _dividends._in_effect(was, before)):  # fmt: skip
+            if r.instrument_id not in session.instruments:
+                raise AssertionError(f"{chain_id}: {r.instrument_id} is not in the market block")
+            gone.add(session.instruments.index(r.instrument_id))
+    return gone
+
+
+def _reject_gone(state: AccountState, session: SessionInputs) -> Made:
+    """An order due this session for a name gone from it is `REJECTED(no_instrument)`, before
+    it is accepted: a decision after a cash merger or a delisting, while the data may still
+    have a bar of the name (#916's note)."""
+    gone, events = _gone(session), []
+    for row in _rows(state, Status.NEW):
+        due = state.order_eligible_from_session[row] <= session.session
+        if due and int(state.order_instrument_idx[row]) in gone:
+            state, event = o.end(state, row, Status.REJECTED, "no_instrument")
+            events.append(event)
+    return state, events
+
+
 def _leave(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
     """5.6.3 (1)(d): for each name whose terminal session this is, held or not, its live
     orders are `CANCELLED(delisted)`; a holding of it is then `_delistings.settle`'s."""
@@ -456,8 +487,9 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     booked = _money(state) - money
     state = _actions.pay(state, session.session)  # (c)
     staying = state.qty
+    state, rejected = _reject_gone(state, session)
     state, cancelled = _leave(state, session, config)  # (d)
-    events += cancelled
+    events += rejected + cancelled
     if entries is not None:
         entries += [Event("distributions", booked)] if booked else []
         entries += [Event("terminal")] if (state.qty != staying).any() else []
@@ -515,7 +547,8 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
             why = _blocked(int(block[i]), at, session, i)
             if why is not None:  # 0 filled, and the order carries over (5.6.5)
                 waits = Status(int(state.order_status[row]))
-                events.append(OrderEvent(seq, "blocked", why, 0, waits))
+                left = int(state.order_remaining_qty[row])  # what carries over (#914, 21)
+                events.append(OrderEvent(seq, "blocked", why, left, waits))
                 continue
             fills, over = int(qty[row]), 0
             if side[row] == Side.SELL and fills > state.sellable_qty[i]:  # locked new shares
@@ -663,11 +696,20 @@ def step_session(state: AccountState, session: SessionInputs, config: SimConfig)
                       tuple(entries))  # fmt: skip
 
 
+def _left(event: OrderEvent) -> bool:
+    """Quantity left the order: an end by `CANCELLED` or `REJECTED`, or a quantity event with
+    its reason; a rebase or a resize carries one only when it put quantity into
+    `cancelled_qty` (#914 Decisions, 6)."""
+    ended = event.kind in ("CANCELLED", "REJECTED")
+    return ended or (event.kind in ("qty_cancelled", "order_rebased", "exit_resized")
+                     and event.reason is not None)  # fmt: skip
+
+
 def one_reason(events: list[tuple[Phase, OrderEvent]]) -> tuple[tuple[Phase, OrderEvent], ...]:
-    """5.6.2, one reason a session: where quantity left the order, that event is the reason and
-    the `blocked` one is not recorded; an expiry keeps it, before `EXPIRED`. A rebase is such
-    an event only when it put quantity into `cancelled_qty` (#914 Decisions, 6)."""
-    gone = ("CANCELLED", "REJECTED", "qty_cancelled")
-    left = {e.order_seq for _, e in events
-            if e.kind in gone or (e.kind == "order_rebased" and e.reason)}  # fmt: skip
-    return tuple((p, e) for p, e in events if e.kind != "blocked" or e.order_seq not in left)
+    """5.6.2, one reason a session: where quantity left the order, the last such event is the
+    reason, and neither an earlier one nor the `blocked` one is recorded; an expiry keeps the
+    `blocked` one, before `EXPIRED`."""
+    last = {e.order_seq: k for k, (_, e) in enumerate(events) if _left(e)}
+    return tuple((p, e) for k, (p, e) in enumerate(events)
+                 if e.order_seq not in last or last[e.order_seq] == k
+                 or not (_left(e) or e.kind == "blocked"))  # fmt: skip
