@@ -324,8 +324,9 @@ def _factored(inputs: SessionInputs, i: int, close: float, since_us: int,
     """5.6.10's `prev_close_raw` after a halt (#917 Decisions, 7): `close`, instrument `i`'s
     last traded one, of the session that started at `since_us`, times the price factors of
     the events that took effect after it by `until`, as the resolver knows them at this
-    session's start. NaN, which stops a fraction, where one has no usable factor, or is a
-    distribution still waiting for its amount (8)."""
+    session's start. NaN, which stops a fraction, where one with its terms out has no usable
+    factor, or where a cash distribution still waits for its amount (8). Another event waiting
+    for its terms is in no price yet (5.3.4), as a waiting split is in no holding."""
     if inputs.actions is None:
         return close
     for r in inputs.actions.actions.chains.values():

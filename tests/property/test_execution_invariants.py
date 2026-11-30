@@ -32,8 +32,8 @@ CLOSE = dt.timedelta(hours=6)
 HALTED = range(1, 6)  # the sessions without a bar
 
 SPLITS = st.tuples(st.just("split"), st.sampled_from([(2, 1), (3, 1), (5, 4), (1, 2), (1, 3)]))
-#: A distribution: its amount as a percent of the stale price, the sessions from its ex-date
-#: to its publication, and from the ex-date to the pay date.
+#: A distribution: its amount as a percent of the stale price, its publication (0: before the
+#: run; else that many sessions after its ex-date), and the sessions from there to the pay date.
 PAID = st.tuples(st.sampled_from(["cash_dividend", "special_dividend", "return_of_capital"]),
                  st.tuples(st.integers(1, 15), st.sampled_from([0, 1, 3]),
                            st.integers(0, 2)))  # fmt: skip
