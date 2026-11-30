@@ -11,7 +11,7 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from nexusbt.accounting import AccountState
+from nexusbt.accounting import AccountState, Event, FxView, Marks, Valuation, bridge, value
 from nexusbt.accounting._delistings import held_path, settle
 from nexusbt.accounting._marks import MarkStatus, micros, valuation_prices
 from nexusbt.contracts import (
@@ -312,6 +312,51 @@ def test_a_distribution_before_the_exit_not_built_stops(rows: list[dict[str, Any
     rule = TerminalRule(DelistingPolicy.OBSERVED_THEN_POLICY, UnknownInclusionPolicy.CONSERVATIVE)
     with pytest.raises(NotImplementedError, match=what):
         settle(state, inputs, 0, row, rule, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)
+
+
+def test_value_takes_the_same_adjusted_price() -> None:
+    # The as-of valuation: 20 shares at 50 after a 2-for-1 in a halt. A close of 0 is no
+    # price; a close of the session valued is taken as it is; without the resolver, 100.
+    both = np.array([micros(OPEN[0]), micros(OPEN[1])])
+    closes = Marks(np.zeros(2, np.int32), np.array([100.0, 0.0]), both, 0, both,
+                   at(1, [split()]), ("X",))  # fmt: skip
+    assert value(holding(20), closes, FxView(), asof=OPEN[1]).decision_value == 1_000
+    traded = dataclasses.replace(closes, price=np.array([100.0, 52.0]))
+    assert value(holding(20), traded, FxView(), asof=OPEN[1]).decision_value == 1_040
+    unread = dataclasses.replace(closes, actions=None)
+    assert value(holding(20), unread, FxView(), asof=OPEN[1]).decision_value == 2_000
+    with pytest.raises(AssertionError, match="a session started by `asof`"):
+        value(holding(20), closes, FxView(), asof=OPEN[0])
+
+
+def test_stale_marks_from_the_last_trading_date_to_the_exit() -> None:
+    # G-121 (c), cents: A, B and C, one share each at 100.00; C has no bar from day 4 and
+    # leaves on day 6 at 100.00 x (1 - 0.5). Sessions 3 to 6 are the case's days 3 to 6.
+    ids = ("A", "B", "C")
+    exit_row = {"delisting_id": "L", "instrument_id": "C", "last_trading_date": DAYS[3],
+                "exit_date": DAYS[6], "ref_date": DAYS[3], "ref_price": 100.0,
+                "exit_value_status": "observed", "ret_observed": -0.5}  # fmt: skip
+    one = np.ones(3, np.int64)
+    state = dataclasses.replace(AccountState.start(3, 0), qty=one, sellable_qty=one)
+    results = []
+    for day in (3, 4, 5, 6):
+        bar = np.array([100.0, 100.0, 100.0 if day == 3 else NAN])
+        last_open = np.full(3, micros(OPEN[min(day - 1, 3)]))
+        inputs = SessionInputs(day, bar, bar, np.full(3, NAN), np.ones(3, np.int64), 2,
+                               actions=at(day, []), before=at(day - 1, []), instruments=ids,
+                               calendar=DAYS, delistings=(exit_row,),
+                               last_close=np.full(3, 100.0),
+                               last_close_open_us=last_open)  # fmt: skip
+        results.append(step_session(state, None, inputs, SimConfig()))
+        state = results[-1].state
+        assert not np.isnan(results[-1].mark[state.qty != 0]).any()
+    assert [r.value_minor for r in results] == [30_000, 30_000, 30_000, 25_000]
+    assert [r.mark[2] for r in results[:3]] == [100.0] * 3
+    # The day it leaves has a row that is not built: the bridge does not leave it out.
+    assert [r.entries for r in results] == [(), (), (), (Event("terminal"),)]
+    worth = Valuation(0, np.zeros(3, np.int64), 0, 0)
+    with pytest.raises(NotImplementedError, match="the bridge rows of events: terminal"):
+        bridge(worth, worth, results[-1].entries)
 
 
 def test_a_distribution_without_the_holding_at_its_ex_date_stops() -> None:
