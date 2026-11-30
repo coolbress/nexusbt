@@ -8,7 +8,7 @@ import bisect
 import dataclasses
 import datetime as dt
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Container, Mapping
 from fractions import Fraction
 from typing import Any
 
@@ -30,11 +30,13 @@ def _in_effect(r: Resolution | None, at: ActionsAt) -> bool:
     return r.ts_effective <= at.ts_open
 
 
-def taking_effect(now: ActionsAt, before: ActionsAt) -> list[tuple[str, Resolution]]:
-    """The cash distribution chains, by chain id, that have effect at `now`'s session start and
-    had none at `before`'s: once each, whenever their amount is published."""
+def taking_effect(now: ActionsAt, before: ActionsAt,
+                  kinds: Container[str] = CASH_KINDS) -> list[tuple[str, Resolution]]:  # fmt: skip
+    """The chains of `kinds`, the cash distributions unless given, by chain id, that have
+    effect at `now`'s session start and had none at `before`'s: once each, whenever their
+    amount is published."""
     return [(chain_id, r) for chain_id, r in now.actions.chains.items()
-            if r.kind in CASH_KINDS and _in_effect(r, now)
+            if r.kind in kinds and _in_effect(r, now)
             and not _in_effect(before.actions.chains.get(chain_id), before)]  # fmt: skip
 
 

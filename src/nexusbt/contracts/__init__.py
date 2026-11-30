@@ -22,7 +22,7 @@ from functools import cache
 from importlib import resources
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, ClassVar, Literal, NewType, Protocol, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NewType, Protocol, Self
 
 from nexusbt.contracts._terminal import HeldPath as HeldPath
 from nexusbt.contracts._terminal import TerminalBasis as TerminalBasis
@@ -473,7 +473,9 @@ class SessionInputs:
     (session, `mark`, traded raw close) of earlier sessions, a NaN close where the session
     traded none and a NaN mark before the name's first close; from the session before a late
     event's effective one on, every one, and the previous session's for an on-time event at
-    its start (5.6.10). A runner is #918's to build."""
+    its start (5.6.10). `delistings` are the package's TDS 5.13 rows, a column's value by its
+    name; with any, `calendar` and `instruments` are read (5.6.13). A runner is #918's to
+    build."""
 
     session: int
     open_price: npt.NDArray[np.float64]
@@ -494,6 +496,7 @@ class SessionInputs:
     past_prices: tuple[tuple[int, npt.NDArray[np.float64], npt.NDArray[np.float64]], ...] = ()
     calendar: tuple[dt.date, ...] = ()  # the market's session dates by position, for pay dates
     currency: str | None = None  # the market's, which a corporate action's cash is checked by
+    delistings: tuple[Mapping[str, Any], ...] = ()
     # The resolver over the whole package (cutoff None), read for one thing: the amount after
     # the fact of an entitlement of unknown amount, which no decision reads (5.6.9).
     after_the_fact: ResolvedActions | None = None
