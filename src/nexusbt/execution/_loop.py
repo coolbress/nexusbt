@@ -80,7 +80,7 @@ def _held_at(session: SessionInputs, ts_effective: dt.datetime) -> tuple[int, _s
 def _ex_since(session: SessionInputs, i: int, ts_effective: dt.datetime) -> bool:
     """A cash dividend of instrument `i` has gone ex after `ts_effective`, by this session."""
     now = session.actions
-    return now is not None and any(r.kind == "cash_dividend" and r.effective
+    return now is not None and any(r.kind in _dividends.CASH_KINDS and r.effective
         and r.ts_effective is not None and ts_effective < r.ts_effective <= now.ts_open
         and r.instrument_id == session.instruments[i]
         for r in now.actions.chains.values())  # fmt: skip
@@ -114,8 +114,6 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
                 raise NotImplementedError("a cash dividend read after its effective session:"
                                           " T3.10a")  # fmt: skip
         elif held[i]:
-            if r.kind != "cash_dividend":
-                raise NotImplementedError(f"a {r.kind} on a held name: T3.10a to T3.11")
             if _split_waiting(session, i, r.ts_effective):  # #915 Decisions, 3: not built
                 raise NotImplementedError("a cash dividend after a split whose terms are not"
                                           " yet published: the shares after it")  # fmt: skip
@@ -145,7 +143,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         read = (session.actions, session.before, session.instruments, state.qty)
         found, others = _actions.due_events(*read, config.decimal_ratio)
         paying = _dividends.taking_effect(session.actions, session.before)
-        others = [other for other in others if other[1] != "cash_dividend"]
+        others = [other for other in others if other[1] not in _dividends.CASH_KINDS]
         if others:  # T3.10's and T3.11's
             raise NotImplementedError(f"a {others[0][1]} on a held name: T3.10a to T3.11")
     for due in found:

@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 from nexusbt.contracts import ID_COLUMN as ID
 from nexusbt.contracts import AccountingDataError, DecimalRatioPolicy
 from nexusbt.data._datasets import chosen
-from nexusbt_tds.actions import SPLIT_LIKE
+from nexusbt_tds.actions import CASH_DISTRIBUTIONS, SPLIT_LIKE
 from nexusbt_tds.adjustments import SHARE_KINDS
 from nexusbt_tds.keys import listed
 from nexusbt_tds.manifest import Manifest
@@ -21,7 +21,7 @@ from nexusbt_tds.manifest import Manifest
 #: The `corporate_actions` columns read (TDS 5.11).
 COLUMNS = ("event_id", ID, "kind", "ratio_num", "ratio_den", "ratio_new_per_old",
            "share_factor", "ts_announced", "ts_terms_available", "ts_effective", "revision_of",
-           "status")  # fmt: skip
+           "status", "cash_per_share")  # fmt: skip
 #: 5.6.1's share-changing events, the ones an instrument is excluded for.
 EXCLUDING = frozenset({"split", "reverse_split", "bonus_issue", "stock_dividend",
                        "capital_reduction", "rights_issue", "spinoff", "stock_merger",
@@ -45,7 +45,8 @@ def check_ratios(
     manifest: Manifest, markets: Collection[str], policy: DecimalRatioPolicy
 ) -> tuple[tuple[RatioExclusion, ...], int]:
     """4.4-4 on the rows of `markets` (all when none is named): E13 for only one of ratio_num
-    and ratio_den, or either <= 0; then each live share event without an exact ratio, or with
+    and ratio_den, or either <= 0, and for a published cash amount that is null; then each
+    live share event without an exact ratio, or with
     one off its f64 column, follows `policy`. Returns the exclusions and the events read
     literally."""
     rows = list(_rows(manifest, "corporate_actions", COLUMNS))
@@ -57,6 +58,7 @@ def check_ratios(
         raise _e13(manifest, invalid, "only one of ratio_num/ratio_den, or either <= 0")
     revised = {r["revision_of"] for r in rows}  # an older version gives way to the latest
     live = [r for r in rows if r["event_id"] not in revised and r["status"] != "cancelled"]
+    _check_amounts(manifest, live)
     doubtful = [(r, cause) for r in live if (cause := _doubt(r))]
     if doubtful and policy is DecimalRatioPolicy.REQUIRE_EXACT:
         ids = [r["event_id"] for r, _ in doubtful]
@@ -123,13 +125,42 @@ FIX = ("correct the rows in the producer's package and build it again; a missing
        " ratio follows [corporate_actions] decimal_ratio (5.6.1)")  # fmt: skip
 
 
+def _check_amounts(manifest: Manifest, live: Sequence[dict[str, Any]]) -> None:
+    """4.4-4's amount of a cash distribution (#874): E13, naming the events, for a null
+    `cash_per_share` where `ts_terms_available` says it was published; never read as 0."""
+    events = [r["event_id"] for r in live if r["kind"] in CASH_DISTRIBUTIONS
+              and r["cash_per_share"] is None and r["ts_terms_available"] is not None]  # fmt: skip
+    if not events:
+        return
+    snapshot, name = _source(manifest)
+    raise AccountingDataError(
+        what=f"dividend {_shown(events)} has ts_terms_available but no cash_per_share",
+        where=f"snapshot {snapshot} corporate_actions",
+        why="ts_terms_available says the amount was published, and it is never read as zero",
+        fix="ask the producer for the amount",
+        more="spec 4.4 step 4 and 6.6 E13; tds check <package> --level full does not report"
+        " this rule, the engine's own",
+        layer=f"data — snapshot {snapshot} / corporate_actions / column cash_per_share"
+        f" / producer {name}",
+    )
+
+
+def _shown(events: Sequence[str]) -> str:
+    return ", ".join(events[:10]) + (f" and {len(events) - 10} more" if len(events) > 10 else "")
+
+
+def _source(manifest: Manifest) -> tuple[str, str]:
+    """The snapshot's id and its producer's name, for an error's layer line."""
+    producer = manifest.data.get("producer")
+    name = producer.get("name", "-") if isinstance(producer, dict) else "-"
+    return str(manifest.data.get("snapshot_id", manifest.root.name)), str(name)
+
+
 def _e13(
     manifest: Manifest, events: Sequence[str], what: str, fix: str = FIX
 ) -> AccountingDataError:
-    shown = ", ".join(events[:10]) + (f" and {len(events) - 10} more" if len(events) > 10 else "")
-    producer = manifest.data.get("producer")
-    name = producer.get("name", "-") if isinstance(producer, dict) else "-"
-    snapshot = manifest.data.get("snapshot_id", manifest.root.name)
+    shown = _shown(events)
+    snapshot, name = _source(manifest)
     return AccountingDataError(
         what=f"{len(events)} corporate action(s) with {what}: {shown}",
         where=f"snapshot {snapshot} corporate_actions",
