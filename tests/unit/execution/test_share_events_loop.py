@@ -34,10 +34,14 @@ def event(eid: str, kind: str, day: int, num: int, den: int, **more: Any) -> dic
             "cash_per_share": None} | more  # fmt: skip
 
 
-def at(day: int, rows: list[dict[str, Any]]) -> ActionsAt:
+def table(rows: list[dict[str, Any]]) -> pa.Table:
     keys = dict.fromkeys(k for r in rows for k in r)  # every column, not the first row's alone
-    table = pa.Table.from_pylist([dict.fromkeys(keys) | r for r in rows])
-    return ActionsAt(OPEN[day], ResolvedActions(resolve(table, OPEN[day]).chains))
+    return pa.Table.from_pylist([dict.fromkeys(keys) | r for r in rows])
+
+
+def at(day: int, rows: list[dict[str, Any]]) -> ActionsAt:
+    opened = OPEN.get(day, dt.datetime(2020, 1, 2, tzinfo=dt.UTC))  # -1: the Thursday
+    return ActionsAt(opened, ResolvedActions(resolve(table(rows), opened).chains))
 
 
 def step(state: AccountState, day: int, rows: list[dict[str, Any]], prev_mark: float, mark: float,
@@ -111,6 +115,77 @@ def test_terms_published_late() -> None:
     rows = [event("C", "reverse_split", 1, 1, 3, ts_announced=None, ts_terms_available=noon)]
     with pytest.raises(NotImplementedError, match="without a previous raw close"):
         step(step(held(7), 1, rows, 1000.0, 3000.0), 2, rows, 3000.0, 3000.0, monday=7)
+
+
+def walk(
+    rows: list[dict[str, Any]],
+    opening: int = 100,
+    days: tuple[int, ...] = (0, 1, 2),
+    traded: dict[int, int] | None = None,
+    without: int | None = None,
+    calendar: tuple[dt.date, ...] = (),
+) -> AccountState:
+    """Sessions `days` one after another, from the starts since Thursday (session -1): `traded`
+    shares are added after that session, and `without`'s start is left out of the starts."""
+    state, bar = held(opening), np.array([NAN])
+    starts = [(-1, at(-1, rows).ts_open, state.qty)]
+    for day in days:
+        now = at(day, rows)
+        given = tuple(s for s in starts if s[0] != without)
+        inputs = SessionInputs(day, bar, bar, np.array([1000.0]), np.ones(1, np.int64), 0,
+                               actions=now, before=at(day - 1, rows), instruments=("X",),
+                               prev_mark=np.array([1000.0]), held_at_starts=given,
+                               calendar=calendar)  # fmt: skip
+        starts.append((day, now.ts_open, state.qty))
+        state = step_session(state, None, inputs, SimConfig()).state
+        shares = state.qty + (traded or {}).get(day, 0)
+        state = dataclasses.replace(state, qty=shares, sellable_qty=shares)
+    return state
+
+
+def split(eid: str, day: int, num: int, den: int, late: int | None = None,
+          **more: Any) -> dict[str, Any]:  # fmt: skip
+    """A split effective at `day`'s open; `late`: its terms out at that day's noon in Seoul."""
+    if late is not None:
+        noon = OPEN[late] + dt.timedelta(hours=3)
+        more = {"ts_announced": None, "ts_terms_available": noon} | more
+    return event(eid, "split", day, num, den, **more)
+
+
+def test_a_late_share_event_composes_with_the_others() -> None:
+    # #969 Decisions, 1: 100 shares, a 2-for-1 split effective Friday (session 0) whose ratio
+    # comes Monday noon, and a 2-for-1 on Monday on time: 100 x 2 x 2 = 400 on Tuesday, not 300.
+    rows = [split("A", 0, 2, 1, late=1), split("B", 1, 2, 1)]
+    after = walk(rows)
+    assert (int(after.qty[0]), int(after.sellable_qty[0])) == (400, 400)
+    # The same where both take effect Friday, and where the other one is late too and is applied
+    # after the first: B on Monday, then A on Tuesday, or the other way round.
+    assert int(walk([rows[0], split("B", 0, 2, 1)]).qty[0]) == 400
+    assert int(walk([rows[0], split("B", 1, 2, 1, late=2)], days=(0, 1, 2, 3)).qty[0]) == 400
+    assert int(walk([split("C", 0, 2, 1, late=0), split("A", 1, 2, 1, late=1)]).qty[0]) == 400
+    # An event that took effect before the one applied late was in the holding then: 100 x 2
+    # on Friday's start, a 2-for-1 effective Monday, late: 400, and what was traded stays.
+    earlier = [split("P", 0, 2, 1), split("A", 1, 2, 1, late=1)]
+    assert int(walk(earlier, traded={1: 50}).qty[0]) == 200 * 2 + 50
+    # A trade since and another share event since: no fill's session is recorded, so it stops,
+    # also for a trade the other event has already converted, and with nothing held then.
+    for day, opening in ((0, 100), (1, 100), (1, 0)):
+        with pytest.raises(NotImplementedError, match="and a trade since"):
+            walk(rows, opening, traded={day: 50})
+    with pytest.raises(NotImplementedError, match="without every session's holding since"):
+        walk(rows, without=1)
+    # Nothing held and nothing traded stays nothing.
+    assert int(walk(rows, 0).qty[0]) == 0
+    # A fraction in either order is cash that was booked, or would be, on another holding: 101
+    # shares by 1-for-2 on Monday; and a 1-for-2 applied late to 101 before a 2-for-1.
+    for first, second, opening in (((2, 1), (1, 2), 101), ((1, 2), (2, 1), 101)):
+        with pytest.raises(NotImplementedError, match="a fraction or cash"):
+            walk([split("A", 0, *first, late=1), split("B", 1, *second)], opening)
+    # A capital reduction's cash since was booked on the shares without the late event.
+    cut = event("B", "capital_reduction", 1, 1, 1, cash_per_share=10.0,
+                pay_date=dt.date(2020, 1, 9))  # fmt: skip
+    with pytest.raises(NotImplementedError, match="a fraction or cash"):
+        walk([rows[0], cut], calendar=tuple(OPEN[n].date() for n in sorted(OPEN)))
 
 
 def test_pending_order_rebased_at_the_session_start() -> None:

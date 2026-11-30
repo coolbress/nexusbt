@@ -283,8 +283,10 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
                 raise NotImplementedError(f"a {due.kind} applied after its effective session")
             if int(then[i]):
                 state = _on_split_shares(state, session, due, int(then[i]))
+            kept = _actions.kept_since(state, session, due, first, int(then[i]),
+                                       config.decimal_ratio)  # fmt: skip
             state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,
-                                           session=session.session, then=int(then[i]))  # fmt: skip
+                                           session=session.session, then=kept)  # fmt: skip
         else:
             lock = config.bonus_shares_tradable is BonusSharesTradablePolicy.AT_PAY_DATE
             state = _actions.book_due(state, due, price, session.minor_unit,

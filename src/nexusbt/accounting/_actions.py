@@ -18,7 +18,7 @@ import numpy as np
 
 from nexusbt.accounting import _ratios, _state
 from nexusbt.accounting._state import AccountState
-from nexusbt.contracts import ActionsAt, DecimalRatioPolicy, Resolution
+from nexusbt.contracts import ActionsAt, DecimalRatioPolicy, Resolution, SessionInputs
 
 #: The kinds whose new shares are locked until the pay date (5.6.10, 4.6).
 _NEW_SHARES = frozenset({"stock_dividend", "bonus_issue"})
@@ -235,6 +235,49 @@ def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: floa
     qty[i], sellable[i] = qty[i] + since, sellable[i] + since
     first[i] = opened if qty[i] else first[i]
     return dataclasses.replace(state, qty=qty, sellable_qty=sellable, opened_session=first)
+
+
+def kept_since(state: AccountState, inputs: SessionInputs, due: Due, first: int, then: int,
+               policy: DecimalRatioPolicy) -> int:  # fmt: skip
+    """The `then` that `convert_since` takes for a late event. `then`, held at the start of the
+    effective session `first`, unless another share event of the name was applied from that
+    start on. The shares that one made are no trade, and the event composes with it (#969
+    Decisions, 1): the whole holding is converted. That needs every start since, no change of
+    the holding but by those events (no fill's session is recorded), and neither a fraction nor
+    cash, on the account or with the late event first; else it stops."""
+    now, before, i = inputs.actions, inputs.before, due.instrument_idx
+    if now is None or before is None:
+        raise AssertionError("a late share event without the resolver at both starts")
+    starts = {n: (ts, int(qty[i])) for n, ts, qty in inputs.held_at_starts}
+    starts[inputs.session] = (now.ts_open, int(state.qty[i]))
+    since = starts[first - 1][0]  # what was applied at `first` or later came after this
+    others: list[tuple[dt.datetime, Resolution]] = []  # (from when it could be applied, it)
+    for r in before.actions.chains.values():
+        mine = r.kind in _ratios.SPLIT_TYPE and r.instrument_id == inputs.instruments[i]
+        if mine and _applies(r, before) and r.ts_effective:
+            ready = max(r.ts_effective, r.ts_terms or r.ts_effective)
+            others += [(ready, r)] if ready > since else []
+    if not others:
+        return then
+    what = "a late share event and another share event since"
+    if not set(range(first, inputs.session)) <= starts.keys():
+        raise NotImplementedError(f"{what}, without every session's holding since")
+    shares, left = _ratios.convert(then, due.ratio)  # the holding with the late event first
+    exact = not left
+    for n in range(first, inputs.session):
+        previous, ts = starts[n - 1][0] if n > first else since, starts[n][0]
+        applied = [r for ready, r in others if previous < ready <= ts]
+        ratios = [exact_ratio(r, policy) for r in applied]
+        ratio = math.prod((q for q in ratios if q is not None), start=Fraction(1))
+        on_account, with_late = _ratios.convert(starts[n][1], ratio), _ratios.convert(shares, ratio)
+        paid = any(r.effects.cash_per_share is not None for r in applied) and starts[n][1] != 0
+        exact = exact and not (on_account[1] or with_late[1] or paid)
+        if on_account[0] != starts[n + 1][1]:
+            raise NotImplementedError(f"{what}, and a trade since: no fill's session is recorded")
+        shares = with_late[0]
+    if not exact:
+        raise NotImplementedError(f"{what}, with a fraction or cash: what was booked would change")
+    return int(state.qty[i])
 
 
 def pay_session(calendar: tuple[dt.date, ...], pay_date: dt.date | None, session: int) -> int:

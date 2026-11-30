@@ -467,7 +467,8 @@ class SessionInputs:
     position, and `prev_mark` the previous session's `mark`, the price of a fraction of a
     share (5.6.10). `held_at_starts`: (session, `ts_open`, `qty` before (a)) back to the session
     before a late event's effective one (5.3.3a (6), (10)), or a changed cash dividend's
-    ex-date (7); before the run, its first holding."""
+    ex-date (7); before the run, its first holding. Every session from there on: a late event
+    with another share event since reads each (5.3.3a (6))."""
 
     session: int
     open_price: npt.NDArray[np.float64]
