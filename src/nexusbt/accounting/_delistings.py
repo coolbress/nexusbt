@@ -128,7 +128,7 @@ def held_path(inputs: SessionInputs, i: int, row: Mapping[str, Any],
 
     since = start_of(ref_date, "reference")
     ended = start_of(last_date, "last trading") if paid else since
-    ratio, cash_factor, booked = Fraction(1), 1.0, 0
+    ratio, factors, booked = Fraction(1), [], 0
     distributed: list[dt.datetime] = []
     late: list[dt.datetime] = []  # when a share event applied late got its terms
     for r, effective in mine:
@@ -141,7 +141,8 @@ def held_path(inputs: SessionInputs, i: int, row: Mapping[str, Any],
             raise NotImplementedError(f"a {event} that takes effect in a terminal session")
         if r.kind in _actions.CASH_KINDS:
             factor = r.effects.price_factor
-            cash_factor *= math.nan if factor is None else factor
+            if not (r.terms_pending or r.affects == "none"):  # as the stale price reads them
+                factors.append(math.nan if factor is None else factor)
             if effective <= ended:  # not after `last_trading_date`: nothing to subtract
                 continue
             if r.terms_pending:
@@ -159,7 +160,8 @@ def held_path(inputs: SessionInputs, i: int, row: Mapping[str, Any],
     if distributed and any(terms > ended for terms in late):  # the shares booked on: not read
         raise NotImplementedError("a delisting with a distribution after its last trading date"
                                   " and a share event applied late since")  # fmt: skip
-    path = HeldPath(now.ts_open, float(1 / ratio), cash_factor, booked / 10**inputs.minor_unit)
+    path = HeldPath(now.ts_open, float(1 / ratio), math.prod(sorted(factors), start=1.0),
+                    booked / 10**inputs.minor_unit)  # fmt: skip
     return path, bool(distributed)
 
 

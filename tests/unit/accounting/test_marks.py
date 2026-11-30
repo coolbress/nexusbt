@@ -255,6 +255,8 @@ def test_exclusive_observed_has_no_distribution_factor() -> None:
     # `ref*`, which a policy value (c) is on, is the stale price of the session before x.
     assert 15.13 * path.unit_factor * path.cash_factor == friday.mark[0]
     assert friday.mark[0] == pytest.approx(0.03)
+    _, inputs, _ = before_exit([liquidating(affects="none")], **exclusive)  # in neither (5.3.3)
+    assert held_path(inputs, 0, row, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)[0].cash_factor == 1.0
 
 
 def test_an_inclusive_amount_below_what_was_booked_is_not_cut() -> None:

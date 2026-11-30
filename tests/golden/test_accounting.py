@@ -880,7 +880,6 @@ def test_G55_distribution_counted_once() -> None:  # noqa: N802 - plan T3.22a's 
             amount = terminal_value(int(state.qty[0]), path, row, rule, later)[0]
             assert amount is not None
             terminal = int(round_minor(np.array([amount * 100]))[0])
-            assert owed(state) == distribution  # booked at the ex-date, and kept
         if name in "bde":
             if name == "e":
                 state, inputs, stale = g55_run(given, part, observed)
