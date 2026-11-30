@@ -28,6 +28,7 @@ from nexusbt.contracts import (
     Resolution,
     SessionInputs,
     SnapshotError,
+    TerminalRule,
 )
 from nexusbt.execution import _orders as o
 from nexusbt.execution import _step
@@ -320,6 +321,25 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
     return state
 
 
+def _leave(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
+    """5.6.3 (1)(d): for each name whose terminal session this is, held or not, its live
+    orders are `CANCELLED(delisted)`; a holding of it is then `_delistings.settle`'s."""
+    _delistings.stop_left(state, session)
+    rule = TerminalRule(config.delisting_policy, config.unknown_inclusion)
+    events: list[OrderEvent] = []
+    for i, row in _delistings.leaving(session):
+        live = np.isin(state.order_status, (Status.NEW, *_WAITING))
+        mine = np.flatnonzero(live & (state.order_instrument_idx == i)).tolist()
+        if mine and row.get("handled_by_event_id") is not None:  # a merger's: `merged`
+            raise NotImplementedError("an order of a name whose exit a corporate action handles:"
+                                      " T3.11")  # fmt: skip
+        for order in mine:
+            state, event = o.cancel(state, order, "delisted")
+            events.append(event)
+        state = _delistings.settle(state, session, i, row, rule)
+    return state, events
+
+
 def _session_start(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
     """(0) the accrual, which books nothing in M1b (#901); then an order is `ACCEPTED` at the
     start of its `eligible_from_session`. New stock-dividend shares whose pay date's session
@@ -327,9 +347,9 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     holdings and rebase their orders, a capital reduction's cash a receivable, as is a cash
     dividend on the holding at the previous close, or an entitlement while its amount is
     unknown; (b) the entitlements whose amount is public become receivables; (c) the
-    receivables whose pay session this is are paid; (d) a held name whose terminal session
-    this is stops the run, no holding being removed yet. A `cash_merger` that takes effect
-    on a name held stops it at (a)."""
+    receivables whose pay session this is are paid; (d) the names whose terminal session
+    this is leave (`_leave`). A `cash_merger` that takes effect on a name held stops the run
+    at (a)."""
     state = _actions.unlock(state, session.session)
     held = state.qty  # at the previous close: a conversion below makes new arrays
     ex_today = held.copy()  # what a dividend ex today is on
@@ -399,7 +419,8 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     waits = functools.partial(_waited, state, session, held)
     state = _dividends.publish(state, session, config.withholding, waits)  # (b)
     state = _actions.pay(state, session.session)  # (c)
-    _delistings.stop_held(state, session)  # (d)
+    state, cancelled = _leave(state, session, config)  # (d)
+    events += cancelled
     for row in _rows(state, Status.NEW):
         if state.order_eligible_from_session[row] <= session.session:
             state, event = o.move(state, row, Status.ACCEPTED)
@@ -469,6 +490,15 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                     bought = qty.copy()
                     bought[buys] = _step.allocate(qty[buys], price[of[buys]], session.lot[of[buys]],
                                                   of[buys], state.cash_minor, unit)  # fmt: skip
+                    # after (c), only (d)'s terminal amount is still due: where it would
+                    # change a fill as cash by now, which 5.6.3 and 5.6.13 leave open, stop
+                    unpaid = state.receivable_pay_session <= session.session
+                    if more := int(state.receivable_amount_minor[unpaid].sum()):
+                        paid = _step.allocate(qty[buys], price[of[buys]], session.lot[of[buys]],
+                                              of[buys], state.cash_minor + more, unit)  # fmt: skip
+                        if (paid != bought[buys]).any():
+                            raise NotImplementedError("a buy cut by cash with a terminal amount"
+                                " due: whether that pays for it is not decided")  # fmt: skip
                 fills = int(bought[row])
             entry = int(_step.cash_amounts(side[[row]], np.array([fills]), price[[i]], unit)[0])
             left, short = _state.book(state.cash_minor, entry)
