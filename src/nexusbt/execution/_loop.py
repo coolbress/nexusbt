@@ -77,6 +77,42 @@ def _held_at(session: SessionInputs, ts_effective: dt.datetime) -> tuple[int, _s
     return first, then if reached else None
 
 
+def _held_through(state: AccountState, session: SessionInputs, held: _state.I64, i: int,
+                  ex: dt.datetime) -> bool | None:  # fmt: skip
+    """Instrument `i` was held at the start of the session `ex` took effect in. `None`: the
+    starts do not say, and it may have been, being held now or having had an order."""
+    then = _held_at(session, ex)[1]
+    if then is not None:
+        return bool(then[i])
+    return None if held[i] or (state.order_instrument_idx == i).any() else False
+
+
+def _changed_dividends(state: AccountState, session: SessionInputs, held: _state.I64) -> None:
+    """A cash dividend changed after its amount had effect stops where it was booked, the name
+    held at its ex-date (5.3.3a (7)): E18 for another amount or a cancellation (#901). Any
+    other change, or a holding not known, stops without choosing."""
+    if session.actions is None or session.before is None:
+        return
+    for was, r, corrected in _dividends.changed(session.actions, session.before):
+        read = [was]
+        if r.effective and r.ts_effective and r.ts_effective <= session.actions.ts_open:
+            read.append(r)  # a name or an ex-date it may have moved to
+        holdings = []
+        for v in read:
+            if v.instrument_id not in session.instruments or v.ts_effective is None:
+                raise AssertionError(f"{v.chain_id}: {v.instrument_id} is not in the market block")
+            i = session.instruments.index(v.instrument_id)
+            holdings.append(_held_through(state, session, held, i, v.ts_effective))
+        if all(had is False for had in holdings):
+            continue
+        if corrected and holdings[0]:
+            raise _dividends.not_built(
+                was, "a change to a cash dividend already booked",
+                "5.3.3a (7) corrects what was booked, and going on would keep the old amount",
+                "5.3.3a (7)")  # fmt: skip
+        raise NotImplementedError("a version that changes after it took effect: 5.3.3a (7)")
+
+
 def _ex_since(session: SessionInputs, i: int, ts_effective: dt.datetime) -> bool:
     """A cash dividend of instrument `i` has gone ex after `ts_effective`, by this session."""
     now = session.actions
@@ -100,7 +136,8 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
 ) -> AccountState:  # fmt: skip
     """The cash dividends that take effect (5.6.11), on `held`, the holdings before (a). One
     first read after its effective session stops if the name was held at that session's start,
-    or may have been: not where nothing is held and no order of the name was ever placed."""
+    or may have been: not where nothing is held and no order of the name was ever placed. With
+    E18 where it was held and its first version was known after it (5.3.3a (10), #901)."""
     for chain_id, r in paying:
         if r.instrument_id not in session.instruments:
             raise AssertionError(f"{chain_id}: {r.instrument_id} is not in the market block")
@@ -108,11 +145,15 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
         if session.before is None or r.ts_effective is None:  # `taking_effect` read both
             raise AssertionError(f"{chain_id}: a dividend without its effective time")
         if r.ts_effective <= session.before.ts_open:
-            then = _held_at(session, r.ts_effective)[1]
-            traded = bool(held[i]) or bool((state.order_instrument_idx == i).any())
-            if traded if then is None else then[i]:
+            had = _held_through(state, session, held, i, r.ts_effective)
+            if had and r.late_discovered:
+                raise _dividends.not_built(
+                    r, "a cash dividend first known after its ex-date",
+                    f"{r.instrument_id} was held at the close before the ex-date, and going on"
+                    " would leave its entitlement out", "5.3.3a (10)")  # fmt: skip
+            if had is not False:
                 raise NotImplementedError("a cash dividend read after its effective session:"
-                                          " T3.10a")  # fmt: skip
+                                          " T3.10")  # fmt: skip
         elif held[i]:
             if _split_waiting(session, i, r.ts_effective):  # #915 Decisions, 3: not built
                 raise NotImplementedError("a cash dividend after a split whose terms are not"
@@ -175,6 +216,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         for row in np.flatnonzero(live).tolist():
             state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
             events += made
+    _changed_dividends(state, session, held)
     state = _book_dividends(state, session, held, paying, config)
     state = _dividends.publish(state, session, config.withholding)  # (b)
     state = _actions.pay(state, session.session)  # (c)

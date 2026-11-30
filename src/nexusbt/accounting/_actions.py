@@ -22,8 +22,10 @@ from nexusbt.contracts import ActionsAt, DecimalRatioPolicy, Resolution
 
 #: The kinds whose new shares are locked until the pay date (5.6.10, 4.6).
 _NEW_SHARES = frozenset({"stock_dividend", "bonus_issue"})
-#: The receivables table's `kind` of a capital reduction's cash (4.6); dividends add theirs.
+#: The receivables table's `kind` of a capital reduction's cash (4.6), and of each kind that
+#: 4.6 sends to 5.6.11, so that the kind is kept as it is.
 CAPITAL_REDUCTION_CASH = 1
+CASH_KINDS = {"cash_dividend": 2, "special_dividend": 3, "return_of_capital": 4}
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -86,7 +88,8 @@ def due_events(
         was = before.actions.chains.get(chain_id)
         if was is not None and _applies(was, before):  # applied before: not again
             same = _booked(r) == _booked(was)
-            if not (_applies(r, now) and same):  # amended, cancelled or pending again
+            # amended, cancelled or pending again; a cash distribution's is `_dividends`' to read
+            if was.kind not in CASH_KINDS and not (_applies(r, now) and same):
                 raise NotImplementedError("a version that changes after it took effect: 5.3.3a (7)")
             continue
         if not _applies(r, now):

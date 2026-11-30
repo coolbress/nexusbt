@@ -18,9 +18,7 @@ from nexusbt.accounting import _actions, _state
 from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import ActionsAt, CapabilityError, Resolution, SessionInputs
 
-#: The kinds 4.6 sends to 5.6.11, each with its code in the receivables table's `kind`, so
-#: that the kind is kept as it is.
-CASH_KINDS = {"cash_dividend": 2, "special_dividend": 3, "return_of_capital": 4}
+CASH_KINDS = _actions.CASH_KINDS
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
@@ -37,6 +35,38 @@ def taking_effect(now: ActionsAt, before: ActionsAt) -> list[tuple[str, Resoluti
     return [(chain_id, r) for chain_id, r in now.actions.chains.items()
             if r.kind in CASH_KINDS and _in_effect(r, now)
             and not _in_effect(before.actions.chains.get(chain_id), before)]  # fmt: skip
+
+
+def changed(now: ActionsAt, before: ActionsAt) -> list[tuple[Resolution, Resolution, bool]]:
+    """The cash distribution chains whose amount had effect at `before`'s session start and
+    that differ now in what was read from them: (as it was, as it is, whether it is 5.3.3a
+    (7)'s other amount or cancellation, with the name, kind and ex-date as they were)."""
+    out = []
+    for chain_id, was in before.actions.chains.items():
+        if was.kind not in CASH_KINDS or not _actions._applies(was, before):
+            continue
+        r = now.actions.chains[chain_id]
+        same = (r.kind, r.instrument_id, r.ts_effective) == (
+            was.kind, was.instrument_id, was.ts_effective)  # fmt: skip
+        applies = _actions._applies(r, now)
+        if same and applies and _actions._booked(r) == _actions._booked(was):
+            continue
+        other = applies and r.effects.cash_per_share != was.effects.cash_per_share
+        out.append((was, r, r.status == "cancelled" or (same and other)))
+    return out
+
+
+def not_built(r: Resolution, what: str, why: str, clause: str) -> CapabilityError:
+    """M1b's E18 for what T3.10 builds on a held cash distribution."""
+    return CapabilityError(
+        what=f"{what} is not built yet",
+        where=f"corporate_actions, on dividend {r.chain_id} of {r.instrument_id}",
+        why=why,
+        fix=f"end the run before the session that reads this version, or leave"
+        f" {r.instrument_id} out of the strategy's universe",
+        more=f"spec {clause}, 5.6.11 and 6.6 E18; ticket T3.10",
+        layer=f"config — corporate_actions dividend {r.chain_id}",
+    )
 
 
 def _refused(r: Resolution, held: int, withholding: object) -> None:

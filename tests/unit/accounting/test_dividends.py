@@ -214,23 +214,87 @@ def test_the_other_cash_distributions_take_the_same_path(kind: str) -> None:
         assert booked(step(holding(100), MONDAY, rows, config=taxed).state) == (0, [50_000])
 
 
-def test_a_dividend_learned_late_is_not_passed_over() -> None:
-    # First known on Monday after its start, so first read on Tuesday: the holding that counts
-    # is Monday's, and the loop stops where it was not 0 or is not given.
-    late = [dividend(ts_announced=OPEN[MONDAY] + HOURS, ts_terms_available=OPEN[3])]
-    for held_at in ({1: 100, MONDAY: 100}, None):  # None: the starts do not say
-        with pytest.raises(NotImplementedError, match="read after its effective session"):
-            step(holding(100), 3, late, held_at)
+def later(row: dict[str, Any], known: dt.datetime, **more: Any) -> dict[str, Any]:
+    """The version that revises `row`, known and its terms out from `known`."""
+    revised = {"event_id": "D2", "revision_of": "D", "ts_announced": known}
+    return row | revised | {"ts_terms_available": known} | more
+
+
+CHANGED = "a version that changes after it took effect"
+HELD = {1: 100, MONDAY: 100}  # 100 at the starts of Friday and of Monday, the ex-date
+
+
+def test_amendment_after_the_amount_is_booked_E18() -> None:  # noqa: N802 - plan's name
+    # 100 shares, 500 won booked on Monday, a receivable or (paid Monday) cash; on Tuesday
+    # another amount or a cancellation is known: E18, the shares sold since or not.
+    for pay in (4, MONDAY):
+        first = dividend(pay=pay)
+        state = step(holding(100), MONDAY, [first]).state
+        for change in ({"cash_per_share": 600.0}, {"status": "cancelled"}):
+            for now in (state, dataclasses.replace(state, qty=np.array([0]))):
+                with pytest.raises(CapabilityError, match="already booked is not built yet"):
+                    step(now, 3, [first, later(first, OPEN[3], **change)], HELD)
+    # Booked from an entitlement on Tuesday, then amended: E18 too.
+    first = dividend(ts_terms_available=OPEN[3])
+    state = step(step(holding(100), MONDAY, [first]).state, 3, [first]).state
+    with pytest.raises(CapabilityError) as raised:
+        step(state, 4, [first, later(first, OPEN[4], cash_per_share=600.0)], HELD | {3: 100})
+    assert (raised.value.code, raised.value.parts["where"], raised.value.layer) == (
+        "E18", "corporate_actions, on dividend D of X",
+        "config — corporate_actions dividend D")  # fmt: skip
+    # Not E18, 1: nothing held at the ex-date, bought since or never.
+    first = dividend()
+    amended = [first, later(first, OPEN[3], cash_per_share=600.0)]
+    for now, held_at in ((holding(50), {1: 0, MONDAY: 0}), (holding(0), None)):
+        assert booked(step(now, 3, amended, held_at).state) == (0, [])
+    # 2: a version known before the ex-date is the one booked, 100 x 600.
+    before = [first, later(first, OPEN[1], cash_per_share=600.0)]
+    state = step(holding(100), MONDAY, before).state
+    assert booked(step(state, 3, before, HELD).state) == (0, [60_000])
+    # 3: the version that first gives an unknown amount is the amount published later.
+    unknown = dividend(None, ts_terms_available=None)
+    given = [unknown, later(unknown, OPEN[3], cash_per_share=500.0)]
+    state = step(holding(100), MONDAY, given).state
+    assert waiting(step(state, 3, given, HELD).state) == ([], [50_000])
+    # Nothing booked changes in a version that says `gross`: no stop. Another pay date, or a
+    # holding the starts do not give, stops without choosing.
+    state = step(holding(100), MONDAY, [first]).state
+    same = [first, later(first, OPEN[3], gross_or_net="gross")]
+    assert booked(step(state, 3, same, HELD).state) == (0, [50_000])
+    moved = [first, later(first, OPEN[3], pay_date=DAYS[3])]
+    for rows, held_at in ((moved, HELD), (amended, None)):
+        with pytest.raises(NotImplementedError, match=CHANGED):
+            step(state, 3, rows, held_at)
+
+
+def test_dividend_learned_after_the_ex_date_held_E18() -> None:  # noqa: N802 - plan's name
+    # First known on Monday after its start, so first read on Tuesday: held at Monday's start,
+    # E18, whatever is held now, its amount out by then or not.
+    first = dividend(ts_announced=OPEN[MONDAY] + HOURS, ts_terms_available=OPEN[3])
+    for row in (first, first | {"ts_terms_available": OPEN[4]}):
+        for qty in (100, 0):
+            with pytest.raises(CapabilityError, match="first known after its ex-date is not"):
+                step(holding(qty), 3, [row], HELD)
+    # Not E18, 1: not held at Monday's start, though bought since.
+    assert waiting(step(holding(50), 3, [first], {1: 0, MONDAY: 0}).state) == ([], [])
+    # 2: nothing held and no order of the name ever, whatever the starts say.
+    assert waiting(step(holding(0), 3, [first]).state) == ([], [])
+    # 3: known at exactly the ex-date's start: on time, and booked.
+    on_time = dividend(ts_announced=OPEN[MONDAY], ts_terms_available=OPEN[MONDAY])
+    assert booked(step(holding(100), MONDAY, [on_time]).state) == (0, [50_000])
+    # Where the starts do not say, and the name is held or has had an order, it stops without
+    # saying which; so does one known in time and only `announced` at its ex-date.
     sold = o.add(holding(0), instrument_idx=0, side=Side.SELL, requested_qty=100,
                  decision_price=10_000.0, eligible_from_session=4)  # fmt: skip
-    with pytest.raises(NotImplementedError, match="read after its effective session"):
-        step(sold, 3, late)  # nothing held now, but the name has been traded
-    # Not held at Monday's start, though bought since: no entitlement, and no stop. So too for
-    # a name with nothing held and no order ever, whatever the starts say.
-    for state, held_at in ((holding(50), {1: 0, MONDAY: 0}), (holding(0), None)):
-        assert waiting(step(state, 3, late, held_at).state) == ([], [])
-    with pytest.raises(NotImplementedError, match="read after its effective session"):
-        step(holding(0), 3, late, {1: 3, MONDAY: 3})  # the starts say held: no order needed
+    announced = dividend(status="announced")
+    rows = [announced, later(announced, OPEN[MONDAY] + HOURS, status="effective")]
+    for now, stopped, held_at in ((holding(100), [first], None), (sold, [first], None),
+                                  (holding(100), rows, HELD)):  # fmt: skip
+        with pytest.raises(NotImplementedError, match="read after its effective session"):
+            step(now, 3, stopped, held_at)
+
+
+def test_a_late_split_around_an_ex_date_stops() -> None:
     # A split of Friday whose terms come out on Monday or Tuesday, around Monday's ex-date: no
     # sentence says whether Monday's 500 won is on 100 shares or 200, so applying it stops.
     split = event("S", "split", day=1, ratio_num=2, ratio_den=1, ts_announced=None,
