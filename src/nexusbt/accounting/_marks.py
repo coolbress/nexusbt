@@ -16,7 +16,7 @@ _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
 class MarkStatus(IntEnum):
-    """5.9.1's `mark_status`; `NONE` where the instrument has had no close."""
+    """5.9.1's `mark_status`; `NONE` where there is no price."""
 
     NONE = -1
     TRADED = 0
@@ -70,4 +70,5 @@ def valuation_prices(close: _state.F64, last_close: _state.F64, last_open_us: _s
     for i, found in factors.items():
         mark[i] *= math.prod(sorted(found))  # one order, whatever the events' ids
         status[i] = MarkStatus.STALE_ADJUSTED
+    status[np.isnan(mark)] = MarkStatus.NONE
     return mark, status

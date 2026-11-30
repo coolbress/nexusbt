@@ -474,7 +474,7 @@ class SessionInputs:
     with another share event applied since reads each, and further back, to the session before
     that event's effective one where it took effect earlier (5.3.3a (6)). `past_prices`:
     (session, `mark`, traded raw close) of earlier sessions, a NaN close where the session
-    traded none and a NaN mark before the name's first close; from the session before a late
+    traded none and a NaN mark where the name had no price; from the session before a late
     event's effective one on, every one, and the previous session's for an on-time event at
     its start (5.6.10). `delistings` are the package's TDS 5.13 rows, a column's value by its
     name; with any, `calendar` and `instruments` are read (5.6.13), and the rows of names

@@ -13,8 +13,10 @@ import pytest
 
 from nexusbt.accounting import AccountState
 from nexusbt.accounting._marks import MarkStatus, micros, valuation_prices
-from nexusbt.contracts import ActionsAt, ResolvedActions, SessionInputs
+from nexusbt.contracts import ActionsAt, CapabilityError, ResolvedActions, SessionInputs
 from nexusbt.execution import SimConfig, StepResult, step_session
+from nexusbt.execution import _orders as o
+from nexusbt.execution._orders import Side
 from nexusbt_tds.actions import resolve
 
 pytestmark = pytest.mark.unit
@@ -112,6 +114,19 @@ def test_a_stale_price_without_a_price_factor_stops_where_needed() -> None:
     with pytest.raises(NotImplementedError, match="whose price factor is None"):
         halted(holding(0), 1, rows, 100.0, weight=0.5)  # in the target
     assert halted(holding(0), 1, rows, 100.0).value_minor == 0
+
+
+def test_the_loops_own_stops_come_before_the_missing_factor() -> None:
+    # A cash merger has no price factor (4.6): held, it is #916's E18; not held, it is no stop.
+    rows = [event("M", "cash_merger", 1, None, cash_per_share=110.0)]
+    with pytest.raises(CapabilityError, match="a held cash merger"):
+        halted(holding(10), 1, rows, 100.0)
+    ordered = o.add(holding(0), instrument_idx=0, side=Side.BUY, requested_qty=5,
+                    decision_price=100.0, eligible_from_session=1)  # fmt: skip
+    result = halted(ordered, 1, rows, 100.0)
+    assert [(e.kind, e.reason) for _, e in result.events] == [("CANCELLED", "merged")]
+    assert result.mark_status is not None
+    assert result.mark_status.tolist() == [MarkStatus.NONE]
 
 
 def test_two_events_of_one_halted_day_multiply_in_any_order() -> None:
