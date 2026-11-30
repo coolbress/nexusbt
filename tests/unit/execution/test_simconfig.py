@@ -95,13 +95,14 @@ def test_unapplied_knob_stops_before_the_run() -> None:
     one = SessionInputs(0, np.array([100.0]), np.array([100.0]), np.array([100.0]),
                         np.ones(1, np.int64), 0, np.array([1.0]))  # fmt: skip
     start = AccountState.start(1, 1_000_000)
-    knobs = SimConfig(rebalance_band=0.1, min_trade_value=1e6, cost_profile=CostProfilePolicy.NONE)
+    realistic = CostProfilePolicy.REALISTIC
+    knobs = SimConfig(rebalance_band=0.1, min_trade_value=1e6, cost_profile=realistic)
     with pytest.raises(CapabilityError) as stopped:
         step_session(start, one, knobs)
     assert str(stopped.value).splitlines() == [
         "CapabilityError [E18]",
         "  layer  config — SimConfig cost_profile, min_trade_value, rebalance_band",
-        "  what   cost_profile='none' is set but this version does not apply it (default"
+        "  what   cost_profile='realistic' is set but this version does not apply it (default"
         " 'provisional'); set it back to 'provisional' or wait for the ticket that adds it",
         "         min_trade_value=1000000.0 is set but this version does not apply it (default"
         " 0.0); set it back to 0.0 or wait for the ticket that adds it",
@@ -124,4 +125,16 @@ def test_unapplied_knob_stops_before_the_run() -> None:
             step_session(start, one, config)
     read = SimConfig(tif="day", max_age_sessions=5, cost_reserve_bps=10)
     assert step_session(start, one, read).state.order_requested_qty.tolist() == [9_990]
+    # #918 Decisions, 3: the loop charges no cost, so `none` runs (G-12, G-15, G-17, G-45 set
+    # it), and so does a cost knob of a profile not in use (5.6.8); one in use stops.
+    none, bps = CostProfilePolicy.NONE, {"KR": (5.0, 25.0)}
+    unused = SimConfig(cost_profile=none, provisional_bps=bps, provisional_table="t")
+    for runs in (SimConfig(cost_profile=none), SimConfig(impact_y=0.3, max_half_spread_bps=50.0),
+                 unused):  # fmt: skip
+        assert step_session(start, one, runs).state.order_requested_qty.tolist() == [10_000]
+    for name, stops in (("provisional_bps", SimConfig(provisional_bps=bps)),
+                        ("cost_profile, impact_y", SimConfig(cost_profile=realistic,
+                                                             impact_y=0.3))):  # fmt: skip
+        with pytest.raises(CapabilityError, match=f"layer  config — SimConfig {name}\n"):
+            step_session(start, one, stops)
     assert _knobs.APPLIED.issubset(f.name for f in dataclasses.fields(SimConfig))

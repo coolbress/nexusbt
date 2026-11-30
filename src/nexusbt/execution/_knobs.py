@@ -7,7 +7,7 @@ import enum
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from nexusbt.contracts import CapabilityError
+from nexusbt.contracts import CapabilityError, CostProfilePolicy
 from nexusbt.execution._orders import TRANSITIONS
 
 if TYPE_CHECKING:
@@ -19,6 +19,23 @@ APPLIED = frozenset({
     "cost_reserve_bps", "withholding", "bonus_shares_tradable", "decimal_ratio",
     "delisting_policy", "unknown_inclusion",
 })  # fmt: skip
+#: The loop charges no cost (M1b): `none` asks for what runs, as does the default (#918
+#: Decisions, 3). 5.6.8 reads these knobs only under `realistic`, or under `provisional`.
+_REALISTIC_ONLY = frozenset({"impact_y", "impact_a2", "impact_a3", "spread_estimator",
+                             "min_half_spread_bps", "max_half_spread_bps"})  # fmt: skip
+_PROVISIONAL_ONLY = frozenset({"provisional_bps", "provisional_table"})
+
+
+def _runs_as_set(name: str, config: SimConfig) -> bool:
+    """A knob away from its default that asks for what the loop does: a profile at no cost,
+    or a cost knob of a profile the run does not use (5.6.8)."""
+    profile = config.cost_profile
+    if name == "cost_profile":
+        return profile in (CostProfilePolicy.PROVISIONAL, CostProfilePolicy.NONE)
+    if name in _REALISTIC_ONLY:  # `realistic` itself stops
+        return profile != CostProfilePolicy.REALISTIC
+    return name in _PROVISIONAL_ONLY and profile == CostProfilePolicy.NONE
+
 
 DASH, MINUS = chr(0x2013), chr(0x2212)  # the appendix's "no such knob" cell, and its minus sign
 HEADER = ("Knob", "Default (realistic)", "zipline preset", "Config key / argument", "Section")
@@ -123,10 +140,12 @@ def _shown(value: object) -> str:
 
 
 def refuse_unapplied(config: SimConfig) -> None:
-    """E18 before the run where a knob the loop does not read is set away from its default,
-    naming every such knob at once with its value and its default (#918 Decisions, 2)."""
+    """E18 before the run where a knob the loop does not read is set away from its default to
+    a value that asks for other than what the loop does, naming every such knob at once with
+    its value and its default (#918 Decisions, 2 and 3)."""
     off = [(f.name, getattr(config, f.name), f.default) for f in dataclasses.fields(config)
-           if f.name not in APPLIED and getattr(config, f.name) != f.default]  # fmt: skip
+           if f.name not in APPLIED and getattr(config, f.name) != f.default
+           and not _runs_as_set(f.name, config)]  # fmt: skip
     if not off:
         return
     lines = [f"{name}={_shown(value)} is set but this version does not apply it (default"
