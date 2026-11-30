@@ -63,14 +63,16 @@ def _halts(table: pa.Table | None, ids: tuple[str, ...],
 
 
 def _lots(table: pa.Table | None, ids: tuple[str, ...]) -> np.ndarray:
-    """Each instrument's `lot_size` as a whole number of shares."""
+    """Each instrument's `lot_size`, a whole number of shares. A null one takes the pack's lot
+    with an `assumptions` line, and a 0 is E13 (4.7, G-133): T3.13c's, so it stops here."""
     given: Mapping[str, Any] = {}
     if table is not None:
         given = dict(zip(table[ID].to_pylist(), table["lot_size"].to_pylist(), strict=True))
-    lots = np.array([given.get(i) or 1 for i in ids], np.float64)
-    if (lots != np.floor(lots)).any() or (lots < 1).any():
-        raise AssertionError(f"a lot_size that is no whole number of shares: {lots.tolist()}")
-    return lots.astype(np.int64)
+    lots = [given.get(i) for i in ids]
+    if any(lot is None or lot < 1 or lot != int(lot) for lot in lots):
+        raise NotImplementedError("a lot_size that is null, or no positive whole number:"
+                                  " the pack's lot or E13, T3.13c")  # fmt: skip
+    return np.array(lots, np.int64)
 
 
 def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -> MarketView:
@@ -93,6 +95,8 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -
         r for r in exits.to_pylist() if r[ID] in block.instrument_ids)  # fmt: skip
     producer = manifest.data.get("producer")
     pack = load_pack((info.rules or market).split("@")[0])["pack"]
+    if "minor_unit" not in pack:  # the generic pack's comes from the snapshot's markets
+        raise NotImplementedError(f"market {market} under the generic pack: its minor unit")
     ids = block.instrument_ids
     halts = _halts(_rows(manifest, "tradability_daily"), ids, block.dates)
     return MarketView(

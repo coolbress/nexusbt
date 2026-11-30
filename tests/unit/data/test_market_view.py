@@ -7,9 +7,10 @@ import datetime as dt
 from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
 import pytest
 
-from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
+from nexusbt.data import CapabilityRequest, DataConfig, _view, market_view, open_snapshot
 from nexusbt.testing.synth import make_snapshot, read
 
 pytestmark = pytest.mark.unit
@@ -69,3 +70,21 @@ def test_market_view_reads_the_package(tmp_path: Path) -> None:
     assert ("split", "KR:T00001") in {(r.kind, r.instrument_id) for r in chains}
     early = view.actions(dt.datetime(2019, 1, 1, tzinfo=dt.UTC)).chains
     assert all(r.event_id is None for r in early.values())
+
+
+def test_market_view_stops_where_it_would_choose(tmp_path: Path) -> None:
+    # A null lot takes the pack's lot with an assumptions line and a 0 is E13 (G-133): T3.13c
+    # builds it, so the view stops rather than read either as 1.
+    ids = ("A", "B")
+    for lots in ([10.0, None], [10.0, 0.0], [10.0, 2.5]):
+        table = pa.table({"instrument_id": list(ids), "lot_size": lots})
+        with pytest.raises(NotImplementedError, match=r"E13, T3\.13c"):
+            _view._lots(table, ids)
+    assert _view._lots(pa.table({"instrument_id": ["A"], "lot_size": [10.0]}), ("A",)).tolist() == [
+        10]  # fmt: skip
+    # A market under the generic pack (`allow_untested`): its minor unit has no source yet.
+    root = make_snapshot(tmp_path, preset="tiny", markets=("ZZ",))
+    snapshot = open_snapshot(DataConfig(path=root, allow_untested=True), required=BACKTEST)
+    day = snapshot.calendar("ZZ").dates[0].item()
+    with pytest.raises(NotImplementedError, match="generic pack: its minor unit"):
+        market_view(snapshot, "ZZ", day, day)
