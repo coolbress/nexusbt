@@ -190,6 +190,12 @@ def _on_split_shares(state: AccountState, session: SessionInputs, due: _actions.
             continue  # first read late on a held name: `_book_dividends` stops on it
         _only_split(session, due.chain_id, i, due.ts_effective, r.ts_effective)
         resized = _dividends.resize(state, chain_id, then, due.ratio, session)
+        if resized is not None:
+            first = _held_at(session, due.ts_effective)[0]
+            ex, at_ex = _held_at(session, r.ts_effective)
+            if at_ex is None or _actions.applied_between(session, i, first, ex):
+                raise NotImplementedError("a late share event on a dividend whose shares count"
+                                          " another share event's: not decided")  # fmt: skip
         if resized is None:
             at_ex = _held_at(session, r.ts_effective)[1]
             out = _actions._applies(before.actions.chains.get(chain_id), before)
@@ -283,8 +289,10 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
                 raise NotImplementedError(f"a {due.kind} applied after its effective session")
             if int(then[i]):
                 state = _on_split_shares(state, session, due, int(then[i]))
+            kept = _actions.kept_since(state, session, due, first, int(then[i]),
+                                       config.decimal_ratio)  # fmt: skip
             state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,
-                                           session=session.session, then=int(then[i]))  # fmt: skip
+                                           session=session.session, then=kept)  # fmt: skip
         else:
             lock = config.bonus_shares_tradable is BonusSharesTradablePolicy.AT_PAY_DATE
             state = _actions.book_due(state, due, price, session.minor_unit,
