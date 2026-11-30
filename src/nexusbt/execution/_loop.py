@@ -334,7 +334,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             kept, ends = _actions.kept_since(session, i, int(state.qty[i]), first, int(then[i]),
                                              (due.ts_effective, due.ratio),
                                              config.decimal_ratio)  # fmt: skip
-            price, new_terms = _actions.late_price(session, i, first, due.ts_effective)
+            price, new_terms = _actions.late_price(session, i, first, due)
             if ends is None:
                 low = _actions.lowest_trade(session, i, first, int(then[i]))
                 state = _actions.convert_since(

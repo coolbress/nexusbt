@@ -399,6 +399,11 @@ def test_a_late_events_fraction_is_paid_at_the_close_before_it() -> None:
     for past in ({-1: NONE, 0: NONE, 1: NONE}, {0: PRICES[0]}, {-1: NONE, 1: PRICES[1]}):
         with pytest.raises(NotImplementedError, match="without a previous raw close"):
             walk(rows, 105, past=past)
+    # A first close after another share event took effect is in that one's terms too: with a
+    # 2-for-1 on Monday, Monday's close is not a price of the 1-for-2's new share.
+    both = [*rows, split("B", 1, 2, 1)]
+    with pytest.raises(NotImplementedError, match="without a previous raw close"):
+        walk(both, 105, past=after)
     # A halt on Thursday and an earlier split still waiting: its valuation price cannot
     # hold that split's factor, so it is not read.
     thursday = {"ts_effective": dt.datetime(2020, 1, 2, tzinfo=dt.UTC),
@@ -422,6 +427,12 @@ def test_a_late_consolidation_alone_leaving_a_fraction_composes() -> None:
     # 1 share: nothing is left through either, and its half is paid.
     after = walk(rows, 1, past=PRICES)
     assert (*paid(after), int(after.opened_session[0])) == (0, 1_000, -1)
+    # As they took effect, not as applied: B 3-for-1 of Tuesday is applied before C, a
+    # 1-for-3 of Monday, late. 105 by A is 52, by C 17 and a third: C leaves a fraction too.
+    out_of_order = [split("A", 0, 1, 2, late=3), split("C", 1, 1, 3, late=2),
+                    split("B", 2, 3, 1)]  # fmt: skip
+    with pytest.raises(NotImplementedError, match="a fraction or cash"):
+        walk(out_of_order, 105, days=(0, 1, 2, 3, 4), calendar=CALENDAR, past=PRICES)
     # A fraction of the other one too (on the 52, though not on the account's 105 x 3), a
     # late split that is no consolidation, locked new shares, and a dividend between stop.
     bonus = event("B", "bonus_issue", 1, 2, 1, pay_date=CALENDAR[4])

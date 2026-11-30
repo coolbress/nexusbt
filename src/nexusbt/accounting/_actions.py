@@ -11,6 +11,7 @@ import bisect
 import dataclasses
 import datetime as dt
 import math
+from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
 
@@ -271,34 +272,44 @@ def convert_composed(state: AccountState, i: int, ratio: Fraction, prev_close: f
     return dataclasses.replace(state, qty=qty, sellable_qty=sellable)
 
 
-def late_price(inputs: SessionInputs, i: int, first: int,
-               effective: dt.datetime) -> tuple[float, bool]:  # fmt: skip
+def _split_took_effect(inputs: SessionInputs, i: int,
+                       within: Callable[[Resolution, dt.datetime], bool]) -> bool:  # fmt: skip
+    """A share event of instrument `i` that has effect, applied or not, is `within`."""
+    chains = () if inputs.actions is None else inputs.actions.actions.chains.values()
+    return any(r.kind in _ratios.SPLIT_TYPE and r.instrument_id == inputs.instruments[i]
+               and r.effective and r.ts_effective is not None and within(r, r.ts_effective)
+               for r in chains)  # fmt: skip
+
+
+def late_price(inputs: SessionInputs, i: int, first: int, due: Due) -> tuple[float, bool]:
     """What a late event's fraction is paid by (#969 Decisions, 2), and whether that is in
     the new shares' terms already: the valuation price of the session before the effective
     one, `first`, which is its raw close or the last one with the factors since (5.6.3 (6));
     where the data holds no close before, the first one traded from `first` on. NaN, which
-    stops a fraction: a session not given up to the one read, none traded yet, or a halt
+    stops a fraction: a session not given up to the one read, none traded yet, a halt
     before `first` with an earlier split not published by then, whose factor the valuation
-    price cannot hold."""
+    price cannot hold, or a first close after another share event took effect from the late
+    one's time on, which is in that one's terms too."""
+    effective, own = due.ts_effective, set(due.chain_id.split("+"))
+    starts = {n: ts for n, ts, _ in inputs.held_at_starts}
     past = {n: (float(mark[i]), float(close[i])) for n, mark, close in inputs.past_prices}
     mark, close = past.get(first - 1, (math.nan, math.nan))
     if first - 1 not in past:
         return math.nan, False
     if mark > 0:
-        since = next((ts for n, ts, _ in inputs.held_at_starts if n == first - 1), None)
-        chains = () if inputs.actions is None else inputs.actions.actions.chains.values()
-        unheld = not close > 0 and any(
-            r.kind in _ratios.SPLIT_TYPE and r.instrument_id == inputs.instruments[i]
-            and r.effective and r.ts_effective is not None and r.ts_effective < effective
-            and (since is None or r.terms_pending or (r.ts_terms or since) > since)
-            for r in chains)  # fmt: skip
+        since = starts.get(first - 1)
+        unheld = not close > 0 and _split_took_effect(inputs, i, lambda r, at: at < effective
+            and (since is None or r.terms_pending or (r.ts_terms or since) > since))  # fmt: skip
         return (math.nan if unheld else mark), False
-    for n in range(first, inputs.session):
-        if n not in past:
-            break
-        if past[n][1] > 0:
-            return past[n][1], True
-    return math.nan, False
+    later = range(first, inputs.session)  # a session not given ends the search
+    n = next((n for n in later if n not in past or past[n][1] > 0), -1)
+    until = starts.get(n)
+    if n not in past or until is None:
+        return math.nan, False
+    other = _split_took_effect(
+        inputs, i, lambda r, at: r.chain_id not in own and effective <= at <= until
+    )
+    return (math.nan if other else past[n][1]), True
 
 
 def close_before(inputs: SessionInputs, i: int) -> float:
@@ -427,7 +438,10 @@ def kept_since(inputs: SessionInputs, i: int, qty: int, first: int, then: int,
             fraction = fraction or on_account or with_late
     alone = late is not None and left and late[1] < 1 and not (paid or fraction)
     if alone and late and all(r.ts_effective and r.ts_effective > late[0] for r in others):
-        return qty, shares  # the late one first, so as the events took effect
+        # as they took effect, which may not be the order the others were applied in
+        ends, more = in_effective_order(_ratios.convert(then, late[1])[0], _dated(others, policy))
+        if not more:
+            return qty, ends
     if late is not None:  # and as the events took effect, the late one at its own date
         fraction = fraction or bool(left)
         fraction = fraction or in_effective_order(then, [late, *_dated(others, policy)])[1]
