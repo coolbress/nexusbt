@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     from nexusbt.execution import StepResult
 
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
-_TRADED = 0  # `obs_status` of a bar that traded
 
 
 def _us(ts: dt.datetime) -> int:
@@ -33,10 +32,11 @@ class Feed:
     `state` has at its start; `seen(result)` takes what the loop made of it. Sessions go one
     after another from `view.first`. The history it gives the loop is the whole run's:
     `held_at_starts` every session's start, the session before the run's with its first
-    holding; `past_prices` every session's mark and traded raw close; `last_close` each
-    name's last valid raw close (above 0, as the loop values at) of an earlier session, from
-    before the run on (`MarketView.close_before`), with that session's start (5.6.3 (6));
-    and `prev_mark` the previous session's valuation prices (`None` at the run's first)."""
+    holding; `past_prices` every session's mark and valid raw close; `last_close` each name's
+    last valid raw close of an earlier session, from before the run on
+    (`MarketView.close_before`), with that session's start (5.6.3 (6)); and `prev_mark` the
+    previous session's valuation prices (`None` at the run's first). A valid raw close is
+    one above 0, a `no_trade` bar's reference close included (#918 Decisions, 6)."""
 
     view: MarketView
     next_session: int = -1
@@ -89,16 +89,14 @@ class Feed:
         return self.pending
 
     def seen(self, result: StepResult) -> None:
-        """What the loop made of the pending session: its valuation prices, and the closes of
-        the names that traded become their last close."""
+        """What the loop made of the pending session: its valuation prices, and its valid
+        closes, each its name's last close."""
         inputs, self.pending = self.pending, None
         if inputs is None:
             raise AssertionError("seen() without a session given by inputs()")
-        status = inputs.obs_status if inputs.obs_status is not None else 0
         close = inputs.close_price
-        valid = np.isfinite(close) & (close > 0)  # what the loop values at (5.6.3 (6))
-        traded = (status == _TRADED) & valid
-        self.past.append((inputs.session, result.mark.copy(), np.where(traded, close, np.nan)))
+        valid = np.isfinite(close) & (close > 0)  # #918 Decisions, 6: a reference close too
+        self.past.append((inputs.session, result.mark.copy(), np.where(valid, close, np.nan)))
         self.last_close[valid] = close[valid]
         self.last_open_us[valid] = _us(self.view.ts_open[inputs.session])
         self.next_session = inputs.session + 1

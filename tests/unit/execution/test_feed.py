@@ -4,10 +4,12 @@ the package's rows or the loop's own results."""
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
 import pytest
 
 from nexusbt.accounting import AccountState
@@ -16,6 +18,7 @@ from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapsh
 from nexusbt.execution import SimConfig, step_session
 from nexusbt.execution._feed import Feed
 from nexusbt.testing.synth import make_snapshot
+from nexusbt_tds.actions import resolve
 
 pytestmark = pytest.mark.unit
 HALT = {"dataset": "tradability_daily", "instrument_id": "KR:T00002",
@@ -29,33 +32,57 @@ def _us(day: dt.date) -> int:
         1970, 1, 1, tzinfo=dt.UTC)) // dt.timedelta(microseconds=1)  # fmt: skip
 
 
-def test_a_reference_close_is_the_last_valid_close() -> None:
-    # One name in won: traded at 100 on the 6th, `no_trade` with a reference close of 101 on
-    # the 7th, halted on the 8th. The loop values the 7th at 101 (a close above 0, 5.6.3 (6)),
-    # so the 8th's last close is 101 from the 7th, not 100: the value does not jump back.
-    # `past_prices` keeps the traded close only, NaN on the 7th.
-    days = tuple(dt.date(2020, 1, d) for d in (6, 7, 8))
+DAYS = tuple(dt.date(2020, 1, d) for d in (6, 7, 8, 9, 10))  # Monday to Friday
+OPENS = tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in DAYS)
+#: A 1-for-3 consolidation of X effective Thursday, first known Thursday afternoon: the loop
+#: applies it late, at Friday's start (5.3.3a (6)).
+LATE = {"event_id": "R", "instrument_id": "X", "kind": "reverse_split", "ex_date": DAYS[3],
+        "ts_effective": OPENS[3], "ts_announced": OPENS[3] + dt.timedelta(hours=7),
+        "ratio_num": 1, "ratio_den": 3, "ratio_new_per_old": 1 / 3, "price_factor": 3.0,
+        "share_factor": 1 / 3, "affects": "split_and_total", "factor_method": "ratio",
+        "pay_date_status": "not_applicable", "status": "effective"}  # fmt: skip
+
+
+def _one_name(closes: list[float], status: list[int], rows: list[dict[str, object]]) -> Feed:
+    """X alone, in won, over `DAYS`, with `rows` its corporate actions."""
+    table = pa.Table.from_pylist(rows) if rows else None
     view = MarketView(
         market="KR", snapshot_id="s", producer="p", currency="KRW", minor_unit=0,
-        calendar=days, ts_open=tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC)
-                                     for d in days),
-        first=0, instruments=("X",), lot=np.ones(1, np.int64),
-        open_price=np.array([[100.0], [np.nan], [np.nan]]),
-        close_price=np.array([[100.0], [101.0], [np.nan]]),
-        obs_status=np.array([[0], [1], [2]], np.int8), halted_full_day=None,
-        actions=lambda ts: ResolvedActions({}),
+        calendar=DAYS, ts_open=OPENS, first=0, instruments=("X",), lot=np.ones(1, np.int64),
+        open_price=np.array([[c] for c in closes]), close_price=np.array([[c] for c in closes]),
+        obs_status=np.array([[s] for s in status], np.int8), halted_full_day=None,
+        actions=lambda ts: ResolvedActions({} if table is None else resolve(table, ts).chains),
     )  # fmt: skip
-    feed, state = Feed(view), AccountState.start(1, 0)
-    for t in (0, 1):
-        feed.seen(step_session(state, feed.inputs(t, state), SimConfig()))
-    eighth = feed.inputs(2, state)
-    assert eighth.last_close is not None
-    assert eighth.last_close_open_us is not None
-    assert (eighth.last_close.tolist(), eighth.last_close_open_us.tolist()) == (
-        [101.0], [_us(days[1])])  # fmt: skip
-    assert [(n, c.tolist()) for n, _, c in eighth.past_prices][1][0] == 1
-    assert np.isnan(eighth.past_prices[1][2][0])
-    assert [n for n, _, _ in eighth.held_at_starts] == [0, 1, 2]  # no session before the 6th
+    return Feed(view)
+
+
+def test_a_reference_close_is_the_last_valid_close() -> None:
+    # #918 Decisions, 6: 100 shares of X; Monday traded at 100, Tuesday `no_trade` with a
+    # reference close of 101 (valued at 101), Wednesday to Friday halted. Wednesday's stale
+    # price starts from 101, and so does the fraction of the consolidation applied late at
+    # Friday's start: 100 shares are 33 and 1 old share over, paid at 101, not 100.
+    nan = np.nan
+    feed = _one_name([100.0, 101.0, nan, nan, nan], [0, 1, 2, 2, 2], [LATE])
+    state = dataclasses.replace(AccountState.start(1, 0), qty=np.array([100]),
+                                sellable_qty=np.array([100]))  # fmt: skip
+    results = []
+    for t in range(5):
+        inputs = feed.inputs(t, state)
+        result = step_session(state, inputs, SimConfig())
+        feed.seen(result)
+        results.append((inputs, result))
+        state = result.state
+    wednesday, _ = results[2]
+    assert wednesday.last_close is not None
+    assert wednesday.last_close_open_us is not None
+    assert (wednesday.last_close.tolist(), wednesday.last_close_open_us.tolist()) == (
+        [101.0], [_us(DAYS[1])])  # fmt: skip
+    assert [(n, c.tolist()) for n, _, c in wednesday.past_prices] == [(0, [100.0]), (1, [101.0])]
+    assert [n for n, _, _ in wednesday.held_at_starts] == [0, 1, 2]  # none before Monday
+    assert [r.mark.tolist() for _, r in results[:4]] == [[100.0], [101.0], [101.0], [101.0]]
+    friday = results[4][1]
+    assert (friday.state.qty.tolist(), friday.state.cash_minor) == ([33], 101)
+    assert friday.mark.tolist() == [303.0]  # Thursday's 101 in the new shares' terms
 
 
 def test_feed_gives_each_session_and_its_history(tmp_path: Path) -> None:
