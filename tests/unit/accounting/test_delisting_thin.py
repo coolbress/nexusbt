@@ -75,7 +75,7 @@ def step(qty: int, day: int = MONDAY, delistings: tuple[dict[str, Any], ...] = (
                            actions=at(day, actions or []), before=at(day - 1, actions or []),
                            instruments=("X",), prev_mark=bar, calendar=DAYS, currency="KRW",
                            held_at_starts=starts, delistings=delistings)  # fmt: skip
-    return step_session(state, None, inputs, config or SimConfig())
+    return step_session(state, inputs, config or SimConfig())
 
 
 def test_unobserved_delisting_held_E18() -> None:  # noqa: N802 - plan's name
@@ -139,7 +139,7 @@ def run(state: AccountState, day: int, row: dict[str, Any],
                            actions=at(day, rows or []), before=at(day - 1, rows or []),
                            instruments=("X",), prev_mark=bar, calendar=DAYS, currency="KRW",
                            held_at_starts=held, delistings=(row,))  # fmt: skip
-    return step_session(state, None, inputs, SimConfig())
+    return step_session(state, inputs, SimConfig())
 
 
 def test_observed_exit_takes_the_account_from_5000_to_3000() -> None:
@@ -217,7 +217,7 @@ def test_split_between_the_reference_date_and_the_exit() -> None:
                                actions=at(day, rows), before=at(day - 1, rows),
                                instruments=("X",), prev_mark=bar, calendar=DAYS,
                                held_at_starts=tuple(starts), delistings=(row,))  # fmt: skip
-        state = step_session(state, None, inputs, SimConfig()).state
+        state = step_session(state, inputs, SimConfig()).state
         assert state.qty.tolist() == ([20] if day == 1 else [0])
     assert state.cash_minor == 9_078
 
@@ -273,7 +273,7 @@ def test_a_terminal_amount_due_at_x_pays_for_a_buy_at_its_open() -> None:
         inputs = SessionInputs(MONDAY, bar, bar, bar, np.ones(2, np.int64), 0,
                                actions=at(MONDAY, []), before=at(1, []), instruments=("X", "Y"),
                                calendar=DAYS, delistings=(row,))  # fmt: skip
-        return step_session(state, None, inputs, SimConfig())
+        return step_session(state, inputs, SimConfig())
 
     paid = both(observed()).state
     assert (paid.cash_minor, paid.qty.tolist()) == (1_000, [0, 40])
@@ -341,7 +341,7 @@ def test_cash_merger_not_held_cancels_its_orders() -> None:
                                instruments=("X",), calendar=DAYS,
                                held_at_starts=((1, OPEN[1], np.array([0])),
                                                (MONDAY, OPEN[MONDAY], np.array([0]))))  # fmt: skip
-        result = step_session(holding(0, 2_000_000, Side.BUY, day), None, inputs, SimConfig())
+        result = step_session(holding(0, 2_000_000, Side.BUY, day), inputs, SimConfig())
         gone = [(e.kind, e.reason, e.qty) for _, e in result.events]
         assert gone == [("CANCELLED", "merged", 100)]
         assert (result.state.qty.tolist(), result.state.cash_minor) == ([0], 2_000_000)
@@ -358,4 +358,4 @@ def test_cash_merger_not_built_stops() -> None:
     inputs = SessionInputs(3, bar, bar, bar, np.ones(1, np.int64), 0, actions=at(3, rows),
                            before=at(MONDAY, rows), instruments=("X",), calendar=DAYS)  # fmt: skip
     with pytest.raises(NotImplementedError, match="without the holding then"):
-        step_session(state, None, inputs, SimConfig())
+        step_session(state, inputs, SimConfig())

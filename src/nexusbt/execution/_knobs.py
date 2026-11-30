@@ -2,9 +2,40 @@
 
 from __future__ import annotations
 
+import dataclasses
+import enum
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
+from nexusbt.contracts import CapabilityError, CostProfilePolicy
 from nexusbt.execution._orders import TRANSITIONS
+
+if TYPE_CHECKING:
+    from nexusbt.execution import SimConfig
+
+#: The `SimConfig` fields the session loop reads; every other one it runs at its default.
+APPLIED = frozenset({
+    "order_type", "at", "information_lag_sessions", "tif", "max_age_sessions",
+    "cost_reserve_bps", "withholding", "bonus_shares_tradable", "decimal_ratio",
+    "delisting_policy", "unknown_inclusion",
+})  # fmt: skip
+#: The loop charges no cost (M1b): `none` asks for what runs, as does the default (#918
+#: Decisions, 3). 5.6.8 reads these knobs only under `realistic`, or under `provisional`.
+_REALISTIC_ONLY = frozenset({"impact_y", "impact_a2", "impact_a3", "spread_estimator",
+                             "min_half_spread_bps", "max_half_spread_bps"})  # fmt: skip
+_PROVISIONAL_ONLY = frozenset({"provisional_bps", "provisional_table"})
+
+
+def _runs_as_set(name: str, config: SimConfig) -> bool:
+    """A knob away from its default that asks for what the loop does: a profile at no cost,
+    or a cost knob of a profile the run does not use (5.6.8)."""
+    profile = config.cost_profile
+    if name == "cost_profile":
+        return profile in (CostProfilePolicy.PROVISIONAL, CostProfilePolicy.NONE)
+    if name in _REALISTIC_ONLY:  # `realistic` itself stops
+        return profile != CostProfilePolicy.REALISTIC
+    return name in _PROVISIONAL_ONLY and profile == CostProfilePolicy.NONE
+
 
 DASH, MINUS = chr(0x2013), chr(0x2212)  # the appendix's "no such knob" cell, and its minus sign
 HEADER = ("Knob", "Default (realistic)", "zipline preset", "Config key / argument", "Section")
@@ -101,6 +132,35 @@ def _grid(rows: Sequence[tuple[str, ...]]) -> str:
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
     lines = [" | ".join(map(str.ljust, row, widths)).rstrip() for row in rows]
     return "\n".join([lines[0], "-+-".join("-" * w for w in widths), *lines[1:]])
+
+
+def _shown(value: object) -> str:
+    """A knob's value as the config writes it: an enum by its value."""
+    return repr(value.value if isinstance(value, enum.Enum) else value)
+
+
+def refuse_unapplied(config: SimConfig) -> None:
+    """E18 before the run where a knob the loop does not read is set away from its default to
+    a value that asks for other than what the loop does, naming every such knob at once with
+    its value and its default (#918 Decisions, 2 and 3)."""
+    off = [(f.name, getattr(config, f.name), f.default) for f in dataclasses.fields(config)
+           if f.name not in APPLIED and getattr(config, f.name) != f.default
+           and not _runs_as_set(f.name, config)]  # fmt: skip
+    if not off:
+        return
+    lines = [f"{name}={_shown(value)} is set but this version does not apply it (default"
+             f" {_shown(default)}); set it back to {_shown(default)} or wait for the ticket that"
+             " adds it" for name, value, default in off]  # fmt: skip
+    names = ", ".join(name for name, _, _ in off)
+    raise CapabilityError(
+        what="\n".join(lines),
+        where=f"SimConfig, before the first session: {names}",
+        why="the run would go on as if each were at its default, a result the settings did not"
+            " ask for",
+        fix="set each knob named above back to its default",
+        more="spec appendix C and 6.6 E18",
+        layer=f"config — SimConfig {names}",
+    )  # fmt: skip
 
 
 def table() -> str:

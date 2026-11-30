@@ -181,7 +181,7 @@ def open_fills(state: AccountState, price: float, minor_unit: int = 0) -> int:
     """What session 1's open fills for the one instrument at `price`, lot 1, no cost."""
     bar = np.array([price])
     inputs = SessionInputs(1, bar, bar, bar, np.ones(1, np.int64), minor_unit)
-    result = step_session(state, None, inputs, SimConfig())
+    result = step_session(state, inputs, SimConfig())
     return sum(e.qty for p, e in result.events if p is Phase.OPEN and e.kind == "fill")
 
 
@@ -308,7 +308,7 @@ def test_G45_split_ratio_revised() -> None:  # noqa: N802 - plan T3.9's name
                                np.array([given["lot_size"]]), 0, weight, actions=now,
                                before=before, instruments=(bar["instrument_id"],),
                                prev_mark=last)  # fmt: skip
-        result = step_session(state, None, inputs, config)
+        result = step_session(state, inputs, config)
         for phase in Phase:
             filled = sum(e.qty for p, e in result.events if p is phase and e.kind == "fill")
             seen[day, phase.name.lower()] = (result.after[phase], filled, result.value_minor)
@@ -352,7 +352,7 @@ def test_G34() -> None:  # noqa: N802 - plan T3.9's name
             inputs = SessionInputs(calendar.index(day), price, price, price, np.ones(1, np.int64),
                                    0, actions=now, before=before, instruments=("X",),
                                    prev_mark=last, calendar=calendar)  # fmt: skip
-            result = step_session(state, None, inputs, SimConfig())
+            result = step_session(state, inputs, SimConfig())
             state, before, last = result.state, now, price
             owed, worth = int(state.receivable_amount_minor.sum()), result.value_minor
             rows.append({"part": part, "session": close["session"], "qty": int(state.qty[0]),
@@ -416,7 +416,7 @@ def run_sessions(state: AccountState, rows: list[dict[str, Any]], closes: dict[s
         inputs = SessionInputs(n, bar, bar, bar, np.ones(1, np.int64), minor_unit, actions=now,
                                before=before, instruments=("X",), prev_mark=bar,
                                calendar=days, after_the_fact=whole)  # fmt: skip
-        result = step_session(state, None, inputs, SimConfig())
+        result = step_session(state, inputs, SimConfig())
         state, before = result.state, now
         seen[day] = (state, result.value_minor)
     return seen
@@ -665,7 +665,7 @@ def leaving_session(state: AccountState, n: int, days: tuple[dt.date, ...], clos
     inputs = SessionInputs(n, bar, bar, bar, np.ones(1, np.int64), 2, actions=now,
                            before=before, instruments=("X",), calendar=days,
                            delistings=(row,))  # fmt: skip
-    return step_session(state, None, inputs, config)
+    return step_session(state, inputs, config)
 
 
 def actions_at_none(day: dt.date) -> ActionsAt:
@@ -738,7 +738,7 @@ def halted_session(state: AccountState, event: dict[str, Any], last: float,
                            prev_mark=np.array([last]), calendar=week, currency="KRW",
                            last_close=np.array([last]),
                            last_close_open_us=friday_open)  # fmt: skip
-    return step_session(state, None, inputs, SimConfig())
+    return step_session(state, inputs, SimConfig())
 
 
 def test_G54_stale_mark_after_action() -> None:  # noqa: N802 - plan T3.22a's name
@@ -793,7 +793,7 @@ def test_G129_price_not_positive_keeps_the_last_mark() -> None:  # noqa: N802 - 
     inputs = SessionInputs(3, bar, bar, bar, np.ones(1, np.int64), 2,
                            last_close=np.array([day_2]),
                            last_close_open_us=np.array([0]))  # fmt: skip
-    result = step_session(state, None, inputs, SimConfig())
+    result = step_session(state, inputs, SimConfig())
     assert result.value_minor == rows["day_3_holding_value_minor"]
     from_bar = int(position_values(state.qty, bar, 2).sum())
     assert from_bar == rows["day_3_value_from_the_bar_wrong"]
@@ -838,7 +838,7 @@ def g55_run(given: dict[str, Any], part: dict[str, Any],
                                last_close=np.array([ref]),
                                last_close_open_us=last_open)  # fmt: skip
         if n <= ex:
-            result = step_session(state, None, inputs, SimConfig())
+            result = step_session(state, inputs, SimConfig())
             state, stale = result.state, result.value_minor
     return state, inputs, stale
 
@@ -872,7 +872,7 @@ def test_G55_distribution_counted_once() -> None:  # noqa: N802 - plan T3.22a's 
             what = "published after the start" if name == "c" else "exit value is unobserved"
             error = NotImplementedError if name == "c" else CapabilityError
             with pytest.raises(error, match=what):
-                step_session(state, None, inputs, SimConfig())
+                step_session(state, inputs, SimConfig())
             (row,) = inputs.delistings
             path, _ = held_path(inputs, 0, row, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)
             rule = TerminalRule(DelistingPolicy.OBSERVED_ONLY, UnknownInclusionPolicy.CONSERVATIVE)
@@ -883,7 +883,7 @@ def test_G55_distribution_counted_once() -> None:  # noqa: N802 - plan T3.22a's 
         if name in "bde":
             if name == "e":
                 state, inputs, stale = g55_run(given, part, observed)
-            done = step_session(state, None, inputs, SimConfig())
+            done = step_session(state, inputs, SimConfig())
             kinds = done.state.receivable_kind.tolist()
             amounts = dict(zip(kinds, done.state.receivable_amount_minor.tolist(), strict=True))
             assert (done.state.qty.tolist(), amounts[2]) == ([0], distribution)

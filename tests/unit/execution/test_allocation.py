@@ -59,12 +59,12 @@ def test_need_in_integer_minor_units_terminates() -> None:
     # quantity is cancelled for lack of cash and it ends CANCELLED, 2 / 0 / 2 / 0 (5.6.2).
     # Cash 5,000 won, all of it decided at a close of 2,500: 2 shares; the open is 10,000.
     one, close = np.ones(1, np.int64), np.array([2_500.0])
-    decided = step_session(AccountState.start(1, 5_000), None,
+    decided = step_session(AccountState.start(1, 5_000),
                            SessionInputs(1, close, close, close, one, 0, np.array([1.0])),
                            SimConfig()).state  # fmt: skip
     assert decided.order_requested_qty.tolist() == [2]
     gap = np.array([10_000.0])
-    result = step_session(decided, None, SessionInputs(2, gap, gap, gap, one, 0), SimConfig())
+    result = step_session(decided, SessionInputs(2, gap, gap, gap, one, 0), SimConfig())
     assert [(p.name, e.kind, e.reason, e.qty, e.status) for p, e in result.events][1:] == [
         ("OPEN", "qty_cancelled", "insufficient_cash", 2, Status.CANCELLED)]  # fmt: skip
     found = [int(getattr(result.state, f"order_{k}_qty")[0])
@@ -72,11 +72,11 @@ def test_need_in_integer_minor_units_terminates() -> None:
     assert (found, result.state.cash_minor, result.state.qty.tolist()) == ([2, 0, 2, 0], 5_000, [0])
     # The loop does not allocate from cash below 0: that block is `blocked(collateral)`'s.
     with pytest.raises(NotImplementedError, match="a buy with cash below 0"):
-        step_session(replace(decided, cash_minor=-1), None,
+        step_session(replace(decided, cash_minor=-1),
                      SessionInputs(2, gap, gap, gap, one, 0), SimConfig())  # fmt: skip
     # Nor a cover: a short of 10 with no cash and a cover of 10 at 10,000 stops there.
     short = replace(AccountState.start(1, 0), qty=np.array([-10]))
     cover = add(short, instrument_idx=0, side=Side.BUY_TO_COVER, requested_qty=10,
                 decision_price=10_000.0, eligible_from_session=2)  # fmt: skip
     with pytest.raises(NotImplementedError, match="a cover beyond the cash"):
-        step_session(cover, None, SessionInputs(2, gap, gap, gap, one, 0), SimConfig())
+        step_session(cover, SessionInputs(2, gap, gap, gap, one, 0), SimConfig())

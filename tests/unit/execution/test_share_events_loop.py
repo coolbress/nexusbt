@@ -53,7 +53,7 @@ def step(state: AccountState, day: int, rows: list[dict[str, Any]], prev_mark: f
                            actions=at(day, rows), before=at(day - 1, rows),
                            instruments=("X",), prev_mark=np.array([prev_mark]),
                            held_at_starts=starts)  # fmt: skip
-    return step_session(state, None, inputs, SimConfig()).state
+    return step_session(state, inputs, SimConfig()).state
 
 
 def held(qty: int) -> AccountState:
@@ -142,7 +142,7 @@ def walk(
                                after_the_fact=ResolvedActions(resolve(table(rows), None).chains)
                                )  # fmt: skip
         starts.append((day, now.ts_open, state.qty))
-        state = step_session(state, None, inputs, SimConfig()).state
+        state = step_session(state, inputs, SimConfig()).state
         bought = (traded or {}).get(day, 0)
         state = dataclasses.replace(state, qty=state.qty + bought,
                                     sellable_qty=state.sellable_qty + bought)  # fmt: skip
@@ -456,7 +456,7 @@ def test_pending_order_rebased_at_the_session_start() -> None:
     inputs = SessionInputs(2, bar, bar, np.array([3000.0]), np.ones(1, np.int64), 0,
                            actions=at(2, rows), before=at(1, rows), instruments=("X",),
                            prev_mark=np.array([1000.0]))  # fmt: skip
-    result = step_session(state, None, inputs, SimConfig())
+    result = step_session(state, inputs, SimConfig())
     kinds = [(e.kind, e.reason, e.status.name) for _, e in result.events][:2]
     assert kinds == [("order_rebased", None, "NEW"), ("ACCEPTED", None, "ACCEPTED")]
     assert int(result.state.order_requested_qty[0]) == 3
@@ -473,7 +473,7 @@ def test_new_shares_and_cash_by_the_pay_date() -> None:
         inputs = SessionInputs(day, bar, bar, bar, np.ones(1, np.int64), 0, actions=at(day, rows),
                                before=at(day - 1, rows), instruments=("X",), prev_mark=bar,
                                calendar=calendar, currency="KRW")  # fmt: skip
-        return step_session(state, None, inputs, SimConfig()).state
+        return step_session(state, inputs, SimConfig()).state
 
     bonus = [event("B", "bonus_issue", 1, 3, 2, pay_date=wed)]
     states = [run(held(100), 1, bonus)]
@@ -495,7 +495,7 @@ def test_new_shares_and_cash_by_the_pay_date() -> None:
     inputs = SessionInputs(2, bar, bar, bar, np.ones(1, np.int64), 0, actions=at(2, bonus),
                            before=at(1, bonus), instruments=("X",), prev_mark=bar,
                            calendar=calendar)  # fmt: skip
-    result = step_session(sell, None, inputs, SimConfig())
+    result = step_session(sell, inputs, SimConfig())
     told = [(e.kind, e.reason, e.qty, e.status.name) for p, e in result.events if p.name == "OPEN"]
     assert told == [("fill", None, 100, "PARTIALLY_FILLED"),
                     ("blocked", "not_sellable", 50, "PARTIALLY_FILLED")]  # fmt: skip
@@ -539,9 +539,9 @@ def test_literal_decimal_in_the_loop() -> None:
     state = dataclasses.replace(AccountState.start(2, 0), qty=np.array([100, 100]),
                                 sellable_qty=np.array([100, 100]))  # fmt: skip
     literal = SimConfig(decimal_ratio=DecimalRatioPolicy.LITERAL)
-    assert step_session(state, None, inputs, literal).state.qty.tolist() == [50, 114]
+    assert step_session(state, inputs, literal).state.qty.tolist() == [50, 114]
     with pytest.raises(NotImplementedError, match=r"T3\.9b"):
-        step_session(state, None, inputs, SimConfig())
+        step_session(state, inputs, SimConfig())
 
 
 def test_what_the_loop_does_not_apply_stops() -> None:
