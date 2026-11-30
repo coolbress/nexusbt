@@ -706,10 +706,8 @@ def _left(event: OrderEvent) -> bool:
 
 
 def one_reason(events: list[tuple[Phase, OrderEvent]]) -> tuple[tuple[Phase, OrderEvent], ...]:
-    """5.6.2, one reason a session: where quantity left the order, the last such event is the
-    reason, and neither an earlier one nor the `blocked` one is recorded; an expiry keeps the
-    `blocked` one, before `EXPIRED`."""
-    last = {e.order_seq: k for k, (_, e) in enumerate(events) if _left(e)}
-    return tuple((p, e) for k, (p, e) in enumerate(events)
-                 if e.order_seq not in last or last[e.order_seq] == k
-                 or not (_left(e) or e.kind == "blocked"))  # fmt: skip
+    """5.6.2, one reason a session: where quantity left the order, the `blocked` event is not
+    recorded; an expiry keeps it, before `EXPIRED`. Every event that took quantity stays, and
+    the last of them is the session's reason, which the reports count (#918 Decisions, 5)."""
+    left = {e.order_seq for _, e in events if _left(e)}
+    return tuple((p, e) for p, e in events if e.kind != "blocked" or e.order_seq not in left)

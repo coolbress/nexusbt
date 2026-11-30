@@ -149,22 +149,34 @@ def test_one_reason_reads_a_rebase_that_cancelled() -> None:
         assert one_reason(events)[0] == (Phase.SESSION_START, rebased)
 
 
-def test_one_reason_keeps_the_last_quantity_event() -> None:
-    # 5.6.2, "the last such event of the session when there are several" (#912's note). A buy
-    # of 105 rebased by a 1-for-10 consolidation to 10, 5 to `split_fraction`; the cash buys
-    # 8 at the open and 2 go to `insufficient_cash`: that last event is the session's reason.
+def test_one_reason_keeps_every_quantity_event() -> None:
+    # #918 Decisions, 5: a buy of 105 rebased by a 1-for-10 consolidation to 10, 5 to
+    # `split_fraction`; the cash buys 8 at the open and 2 go to `insufficient_cash`. Both
+    # rows stay, adding to the 7 cancelled; the last is the session's reason, the reports'.
     e = o.OrderEvent
     rebased = (Phase.SESSION_START, e(0, "order_rebased", "split_fraction", 5, Status.ACCEPTED))
     bought = (Phase.OPEN, e(0, "fill", None, 8, Status.PARTIALLY_FILLED))
     short = (Phase.OPEN, e(0, "qty_cancelled", "insufficient_cash", 2, Status.FILLED))
-    assert one_reason([rebased, bought, short]) == (bought, short)
+    kept = one_reason([rebased, bought, short])
+    assert kept == (rebased, bought, short)
+    assert sum(ev.qty for _, ev in kept if ev.reason) == 7
+    # A consolidation that takes an order of 5 to 0: its rebase (5) and its end (0) both stay.
+    to_zero = [
+        (Phase.SESSION_START, e(3, "order_rebased", "split_fraction", 5, Status.ACCEPTED)),
+        (Phase.SESSION_START, e(3, "CANCELLED", "split_fraction", 0, Status.CANCELLED)),
+    ]
+    assert one_reason(to_zero) == tuple(to_zero)
+    # An exit order resized smaller is such an event too (5.6.2): a `blocked` one is dropped.
+    resized = (Phase.SESSION_START, e(4, "exit_resized", "exit_resized", 30, Status.ACCEPTED))
+    blocked = (Phase.OPEN, e(4, "blocked", "halted", 70, Status.ACCEPTED))
+    assert one_reason([resized, blocked]) == (resized,)
     # #914's note: a rebase with no reason, then 50 of a sell blocked as `not_sellable`: the
     # rebase moved no quantity out, so the `blocked` event is the reason, and both are kept.
     plain = (Phase.SESSION_START, e(1, "order_rebased", None, 0, Status.ACCEPTED))
     sellable = (Phase.OPEN, e(1, "fill", None, 100, Status.PARTIALLY_FILLED))
     over = (Phase.OPEN, e(1, "blocked", "not_sellable", 50, Status.PARTIALLY_FILLED))
     assert one_reason([plain, sellable, over]) == (plain, sellable, over)
-    # A halted order of 100 that a new decision replaces: the `CANCELLED` event alone.
+    # A halted order of 100 that a new decision replaces: its `CANCELLED` event, no `blocked`.
     halted = (Phase.OPEN, e(2, "blocked", "halted", 100, Status.ACCEPTED))
     replaced = (Phase.DECISION, e(2, "CANCELLED", "replaced", 100, Status.CANCELLED))
     assert one_reason([halted, rebased, replaced]) == (rebased, replaced)
