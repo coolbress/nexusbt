@@ -327,6 +327,19 @@ def test_a_late_share_event_that_would_leave_less_than_nothing_stops() -> None:
     with pytest.raises(NotImplementedError, match="late share event on a holding traded since"):
         walk(rows, days=(0, 1), traded={0: -80})
     assert int(walk(rows, days=(0, 1), traded={0: -50}).qty[0]) == 0
+    # Below 0 at a start between, and bought back since: the 80 could still not be sold. 50
+    # sold and 400 bought are 400.
+    later = [split("A", 0, 1, 2, late=1)]
+    with pytest.raises(NotImplementedError, match="late share event on a holding traded since"):
+        walk(later, traded={0: -80, 1: 400})
+    assert int(walk(later, traded={0: -50, 1: 400}).qty[0]) == 400
+    # More sold than could be sold: a 2-for-1 bonus issue of Friday has 100 of 200 locked,
+    # so the 1-for-2 leaves 50 sellable, and 80 were sold; with an on-time one beside it too.
+    bonus = event("N", "bonus_issue", 0, 2, 1, pay_date=CALENDAR[4])
+    for beside in ([], [split("B", 2, 2, 1)]):
+        locked = [bonus, split("A", 1, 1, 2, late=1), *beside]
+        with pytest.raises(NotImplementedError, match="holding traded since"):
+            walk(locked, traded={1: -80}, calendar=CALENDAR)
     # The same with a dividend gone ex in between, whose entitlement waits for the ratio.
     waits = split("A", 0, 1, 2, late=2, ts_announced=ANNOUNCED)
     with pytest.raises(NotImplementedError, match="short holding"):

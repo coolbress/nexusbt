@@ -329,8 +329,10 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             kept = _actions.kept_since(session, i, int(state.qty[i]), first, int(then[i]),
                                        (due.ts_effective, due.ratio),
                                        config.decimal_ratio)  # fmt: skip
+            low = _actions.lowest_trade(session, i, first, int(then[i]))
             state = _actions.convert_since(state, i, due.ratio, price, session.minor_unit,
-                                           session=session.session, then=kept)  # fmt: skip
+                                           session=session.session, then=kept,
+                                           low=low)  # fmt: skip
             ex_today[i] = state.qty[i]
         else:
             lock = config.bonus_shares_tradable is BonusSharesTradablePolicy.AT_PAY_DATE

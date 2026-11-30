@@ -220,16 +220,17 @@ def convert_holding(
 
 
 def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: float,
-                  minor_unit: int, *, session: int, then: int) -> AccountState:  # fmt: skip
+                  minor_unit: int, *, session: int, then: int,
+                  low: int = 0) -> AccountState:  # fmt: skip
     """An event applied late (#914 Decisions, 19): `then`, held at the effective session's
     start, is converted; what was traded since stays. A short, a cost to split, or more
-    sold since than the conversion leaves (#969 Decisions, 10) stops."""
+    sold since, now or by `low` at a start between, than the conversion leaves to sell
+    (#969 Decisions, 10) stops."""
+    traded = NotImplementedError("a late share event on a holding traded since: T3.5c")
     since = int(state.qty[i]) - then
-    # more sold since than the conversion leaves: a holding below 0
-    below = then >= 0 and _ratios.convert(then, ratio)[0] + since < 0
-    if since and (then < 0 or then + since < 0 or below or np.isfinite(state.avg_cost[i])
+    if since and (then < 0 or then + since < 0 or np.isfinite(state.avg_cost[i])
                   or np.isfinite(state.high_water_close[i])):  # fmt: skip
-        raise NotImplementedError("a late share event on a holding traded since: T3.5c")
+        raise traded
     if then == 0:  # nothing was held at the effective session: nothing to convert
         return state
     opened = int(state.opened_session[i])
@@ -237,6 +238,9 @@ def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: floa
     qty[i], sellable[i] = qty[i] - since, sellable[i] - since
     state, _ = convert_holding(dataclasses.replace(state, qty=qty, sellable_qty=sellable), i,
                                ratio, prev_close, minor_unit, session=session)  # fmt: skip
+    sold = min(since, low)  # a holding in the market could not have sold more
+    if sold < 0 < then and min(int(state.qty[i]), int(state.sellable_qty[i])) + sold < 0:
+        raise traded
     qty, sellable, first = state.qty.copy(), state.sellable_qty.copy(), state.opened_session.copy()
     qty[i], sellable[i] = qty[i] + since, sellable[i] + since
     first[i] = opened if qty[i] else first[i]
@@ -278,6 +282,16 @@ def counted_between(inputs: SessionInputs, i: int, first: int, ex: int) -> set[s
     return {r.chain_id for ready, r in _applied_shares(inputs, i, today=True)
             if since < ready <= at_ex and r.ts_effective and (
                 ready <= until or r.ts_effective <= until)}  # fmt: skip
+
+
+def lowest_trade(inputs: SessionInputs, i: int, first: int, then: int) -> int:
+    """The lowest net trade of instrument `i` since the effective session `first`, as a later
+    start shows it against `then`, 0 or below. 0 where another share event was applied
+    since: the starts are then not in `then`'s shares, and any trade stops (`kept_since`)."""
+    since = next(ts for n, ts, _ in inputs.held_at_starts if n == first - 1)
+    if any(ready > since for ready, _ in _applied_shares(inputs, i)):
+        return 0
+    return min([0] + [int(qty[i]) - then for n, _, qty in inputs.held_at_starts if n >= first])
 
 
 #: Share events as (when each took effect, its ratio).
