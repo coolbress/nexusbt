@@ -274,6 +274,8 @@ def test_simulate_equals_stepwise(tmp_path: Path) -> None:
         assert (repr(step.events), step.value_minor, step.mark.tobytes()) == (
             repr(done.events), done.value_minor, done.mark.tobytes())  # fmt: skip
         assert same(step.state, done.state)
+        assert all(same(x, y) for x, y in zip(step.after, done.after, strict=True))
+        assert (repr(step.mark_status), step.entries) == (repr(done.mark_status), done.entries)
     assert same(run.state, state)
     assert any(e.kind == "fill" for s in run.steps for _, e in s.events)
 
@@ -318,7 +320,8 @@ for step in run.steps:
         v = getattr(step.state, f.name)
         digest.update(repr(v.tolist() if hasattr(v, "tolist") else v).encode())
     digest.update(repr(step.events).encode())
-print(digest.hexdigest(), sorted(set(targets.table["instrument_id"].to_pylist())))
+fills = sum(e.kind == "fill" for step in run.steps for _, e in step.events)
+print(digest.hexdigest(), fills, sorted(set(targets.table["instrument_id"].to_pylist())))
 """
 
 
@@ -334,7 +337,9 @@ def test_simulate_is_the_same_in_two_fresh_processes(tmp_path: Path) -> None:
                               capture_output=True, text=True)  # fmt: skip
         out.append(done.stdout)
     assert out[0] == out[1]
-    assert out[0].split(" ", 1)[1].strip() == "['KR:T00001', 'KR:T00002']"  # hash order 2, 1, 3
+    _, fills, names = out[0].split(" ", 2)
+    assert int(fills) > 0  # the hashes cover trades, not an empty run
+    assert names.strip() == "['KR:T00001', 'KR:T00002']"  # hash order 2, 1, 3
 
 
 def test_simulate_rejects_a_gone_name_and_keeps_its_weight_in_cash() -> None:
@@ -347,12 +352,14 @@ def test_simulate_rejects_a_gone_name_and_keeps_its_weight_in_cash() -> None:
               "ts_effective": OPENS[0], "ts_announced": OPENS[0] - dt.timedelta(days=30),
               "ts_terms_available": OPENS[0] - dt.timedelta(days=30), "status": "effective",
               "revision_of": None, "cash_per_share": 110.0}  # fmt: skip
-    view = flat(("X", "Y"), [merger])
-    targets = decide(scores({DAYS[1]: {"X": 2.0, "Y": 1.0}}), DAYS[1:2])
-    run = simulate(targets, view, SimConfig(), AccountState.start(2, 1_000_000), None)
+    view = flat(("X", "Y", "Z"), [merger])
+    targets = decide(scores({DAYS[1]: {"X": 3.0, "Y": 2.0, "Z": 1.0}}), DAYS[1:2])
+    run = simulate(targets, view, SimConfig(), AccountState.start(3, 1_000_000), None)
     wednesday = [(p.name, e.order_seq, e.kind, e.reason) for p, e in run.steps[2].events]
     assert ("SESSION_START", 0, "REJECTED", "no_instrument") in wednesday
-    assert (run.state.qty.tolist(), run.state.cash_minor) == ([0, 5_000], 500_000)
+    # Z, third, is not picked in X's place: no order of Z, and nothing held.
+    assert (run.state.qty.tolist(), run.state.cash_minor) == ([0, 5_000, 0], 500_000)
+    assert 2 not in run.state.order_instrument_idx.tolist()
 
 
 def test_held_name_turning_nan_is_sold() -> None:
