@@ -180,7 +180,7 @@ def _turns_out(session: SessionInputs, split: Resolution, qty: int, then: int,
         if not counted or session.before is None or split.ts_effective is None:
             return _dividends.shares_after(qty, then, ratio)
         events = [(split.ts_effective, ratio)]
-        for s in (session.before.actions.chains[chain_id] for chain_id in counted):
+        for s in (session.before.actions.chains[chain_id] for chain_id in sorted(counted)):
             exact = _actions.exact_ratio(s, config.decimal_ratio)
             if s.ts_effective is None or exact is None:
                 return qty
