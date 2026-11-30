@@ -72,7 +72,8 @@ def not_built(inputs: SessionInputs, table: str, event: str, instrument_id: str,
 
 def _eventful(inputs: SessionInputs, i: int) -> bool:
     """A share event or a cash distribution of instrument `i` has effect by this start, its
-    terms published or not: what moves the units or the basis of `ref_price`."""
+    terms published or not, however long ago: one after `ref_date` moves the units or the
+    basis of `ref_price`, and which came after it is not read yet (#916's next change)."""
     now = inputs.actions
     if now is None:
         raise AssertionError("a held delisting without the resolver at the session's start")

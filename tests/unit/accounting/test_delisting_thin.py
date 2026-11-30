@@ -168,6 +168,12 @@ def test_orders_due_at_the_terminal_open_are_cancelled(side: Side) -> None:
     assert (bare.qty.tolist(), bare.receivable_amount_minor.tolist()) == ([0], [])
 
 
+def test_order_of_an_exit_a_corporate_action_handles_stops() -> None:
+    # `merged` or `delisted` for its order is not chosen.
+    with pytest.raises(NotImplementedError, match="an order of a name whose exit"):
+        run(holding(0, order=Side.BUY), MONDAY, exit_row(handled_by_event_id="M"))
+
+
 def test_exit_date_equal_to_the_last_trading_date() -> None:
     # x is the last trading date, Monday, `ref_price` its close: gone at Monday's start, so
     # the sell due at that open does not fill, traded bar or not. 100 x 50 x 0.6 = 3,000.
@@ -224,6 +230,8 @@ def test_a_buy_that_cash_cuts_stops_while_the_terminal_amount_is_due() -> None:
     assert both(4_000, observed()).state.qty.tolist() == [0, 80]
     with pytest.raises(NotImplementedError, match="a buy cut by cash with a terminal amount"):
         both(1_000, observed())
+    # A total loss: 0 is due, and the buy is cut the same either way.
+    assert both(1_000, observed(-1.0)).state.qty.tolist() == [0, 20]
     # Due later than x: the buy is cut to the cash, as any is.
     assert both(1_000, observed(pay_date=DAYS[3])).state.qty.tolist() == [0, 20]
 

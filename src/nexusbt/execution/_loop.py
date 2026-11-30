@@ -329,7 +329,11 @@ def _leave(state: AccountState, session: SessionInputs, config: SimConfig) -> Ma
     events: list[OrderEvent] = []
     for i, row in _delistings.leaving(session):
         live = np.isin(state.order_status, (Status.NEW, *_WAITING))
-        for order in np.flatnonzero(live & (state.order_instrument_idx == i)).tolist():
+        mine = np.flatnonzero(live & (state.order_instrument_idx == i)).tolist()
+        if mine and row.get("handled_by_event_id") is not None:  # a merger's: `merged`
+            raise NotImplementedError("an order of a name whose exit a corporate action handles:"
+                                      " T3.11")  # fmt: skip
+        for order in mine:
             state, event = o.cancel(state, order, "delisted")
             events.append(event)
         state = _delistings.settle(state, session, i, row, rule)
@@ -486,12 +490,15 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                     bought = qty.copy()
                     bought[buys] = _step.allocate(qty[buys], price[of[buys]], session.lot[of[buys]],
                                                   of[buys], state.cash_minor, unit)  # fmt: skip
-                    # after (c), only (d)'s terminal amount is still due: where cash cuts a
-                    # buy, whether that amount is cash by now would change the fill
+                    # after (c), only (d)'s terminal amount is still due: where it would
+                    # change a fill as cash by now, which 5.6.3 and 5.6.13 leave open, stop
                     unpaid = state.receivable_pay_session <= session.session
-                    if unpaid.any() and (bought < qty).any():
-                        raise NotImplementedError("a buy cut by cash with a terminal amount"
-                            " due: whether that pays for it is not decided")  # fmt: skip
+                    if more := int(state.receivable_amount_minor[unpaid].sum()):
+                        paid = _step.allocate(qty[buys], price[of[buys]], session.lot[of[buys]],
+                                              of[buys], state.cash_minor + more, unit)  # fmt: skip
+                        if (paid != bought[buys]).any():
+                            raise NotImplementedError("a buy cut by cash with a terminal amount"
+                                " due: whether that pays for it is not decided")  # fmt: skip
                 fills = int(bought[row])
             entry = int(_step.cash_amounts(side[[row]], np.array([fills]), price[[i]], unit)[0])
             left, short = _state.book(state.cash_minor, entry)
