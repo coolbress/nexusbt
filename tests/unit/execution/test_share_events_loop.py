@@ -247,6 +247,10 @@ def test_a_dividend_counting_another_events_shares_stops() -> None:
     assert entitled(walk(half, 101, calendar=CALENDAR))[:2] == (202, [202])
     with pytest.raises(NotImplementedError, match="a fraction or cash"):
         walk(half, 101, days=(0, 1, 2, 3), calendar=CALENDAR)
+    # With no other share event, a session missing from the starts after the split's day is
+    # not read: 100 entitled, and 200 x 500 for the report.
+    alone = walk([waits, paying()], without=1, calendar=CALENDAR)
+    assert entitled(alone) == (100, [100], [100_000])
     # One applied from the ex-date's start on is not in the dividend's shares: A effective
     # Friday, the dividend ex Monday, B on Tuesday: 200 entitled, 400 held.
     rows = [split("A", 0, 2, 1, late=2), split("B", 2, 2, 1), paying(1)]

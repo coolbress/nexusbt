@@ -251,9 +251,12 @@ def _booked_before(inputs: SessionInputs, i: int) -> list[tuple[dt.datetime, Res
 def applied_between(inputs: SessionInputs, i: int, first: int, last: int) -> set[str]:
     """The share events of instrument `i`, by chain id, applied at a start from session
     `first`'s to the one before `last`'s: the holding before (a) of `last` counts their
-    shares and that of `first` does not. `held_at_starts` holds the sessions before both."""
+    shares and that of `first` does not. None where `held_at_starts` has not the sessions
+    before both: a late event with another one since has already stopped there."""
     starts = {n: ts for n, ts, _ in inputs.held_at_starts}
-    since, until = starts[first - 1], starts[last - 1]
+    since, until = starts.get(first - 1), starts.get(last - 1)
+    if since is None or until is None:
+        return set()
     return {r.chain_id for ready, r in _booked_before(inputs, i) if since < ready <= until}
 
 
