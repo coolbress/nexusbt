@@ -1,7 +1,8 @@
 """Spec 8.3 P-BRIDGE (INV-06) on days without a trade (T3.22a, #917): X, in cents, is halted
 from the day after its last close, and share events and cash distributions take effect at
 random. Each day's bridge rows add to the change of `nav_economic`, valued by
-`accounting.value`, and `distributions` is what the events' own terms give."""
+`accounting.value`, which reads the loop's own stale price function; `distributions` is what
+the events' terms give, a split's fraction paid at the loop's price of the session before."""
 
 from __future__ import annotations
 

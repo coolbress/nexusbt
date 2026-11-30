@@ -111,8 +111,10 @@ def apply_session_start(
 def value(state: AccountState, marks: Marks, fx: FxView, *, asof: dt.datetime) -> Valuation:
     """The sleeve as known at `asof` (INV-01): each holding at its last close available by
     then, with `marks.actions` at the stale valuation price where that close is an earlier
-    session's, and the receivables whose amount was known by then. `fx` is read only where
-    sleeves are combined in the base currency, which is not here."""
+    session's, and the receivables whose amount was known by then. The caller gives the
+    resolver of the session valued: one started after `asof` stops, an older one is not told
+    apart. `fx` is read only where sleeves are combined in the base currency, which is not
+    here."""
     from nexusbt.accounting import _marks
 
     cutoff = (asof - _EPOCH) // dt.timedelta(microseconds=1)
@@ -147,10 +149,12 @@ def value(state: AccountState, marks: Marks, fx: FxView, *, asof: dt.datetime) -
 
 def bridge(prev: Valuation, cur: Valuation, events: Sequence[Event]) -> BridgeRows:
     """The day's bridge row of one sleeve (5.6.9, INV-06), from the valuation before to this
-    one. Each row is computed on its own, none as what the others leave, so that `total`
-    against the change of `nav_economic` is a check: `price_pnl`, the change in the holdings'
-    values, and `distributions`, the events' amounts. The row of another event comes with the
-    ticket that writes the daily table (T3.14a)."""
+    one: `price_pnl`, the change in the holdings' values, and `distributions`, the events'
+    amounts. Neither is what the other leaves of the change of `nav_economic`. The loop's
+    amount is the money its steps up to (b) book, taken together, so `total` against that
+    change catches money moved outside them, not a wrong amount within them (P-BRIDGE holds
+    `distributions` to the events' terms). The row of another event comes with the ticket
+    that writes the daily table (T3.14a)."""
     if other := sorted({e.kind for e in events if e.kind != "distributions"}):
         raise NotImplementedError(f"the bridge rows of events: {', '.join(other)}")
     return BridgeRows(price_pnl=int((cur.position_minor - prev.position_minor).sum()),
