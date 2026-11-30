@@ -197,22 +197,93 @@ def test_another_event_that_took_effect_first_and_a_dividend() -> None:
     rows = [split("B", 0, 2, 1, late=1), split("A", 1, 2, 1, late=2)]
     with pytest.raises(NotImplementedError, match="and a trade since"):
         walk(rows, days=(0, 1, 2, 3), traded={0: 50, 2: 50})
-    # A dividend gone ex after another event was applied counts that event's shares: P effective
-    # Friday and applied Monday, A effective Monday and late, 500 won a share ex Tuesday, its
-    # amount out later. A's resize would read P's 100 shares as traded, so it stops.
-    calendar = tuple(OPEN[n].date() for n in sorted(OPEN))
+
+
+CALENDAR = tuple(OPEN[n].date() for n in sorted(OPEN))
+ANNOUNCED = dt.datetime(2019, 12, 20, 7, tzinfo=dt.UTC)
+
+
+def paying(day: int = 2) -> dict[str, Any]:
+    """500 won a share, ex at `day`'s open, the amount out Tuesday noon, paid at session 4."""
     noon = OPEN[3] + dt.timedelta(hours=3)
-    paid = event("D", "cash_dividend", 2, 1, 1, ratio_num=None, ratio_den=None,
-                 cash_per_share=500.0, pay_date=calendar[4], ts_terms_available=noon)  # fmt: skip
-    rows = [split("P", 0, 2, 1, late=0), split("A", 1, 2, 1, late=2), paid]
-    with pytest.raises(NotImplementedError, match="dividend whose shares count another"):
-        walk(rows, days=(0, 1, 2, 3), calendar=calendar)
+    return event("D", "cash_dividend", day, 1, 1, ratio_num=None, ratio_den=None,
+                 cash_per_share=500.0, pay_date=CALENDAR[4], ts_terms_available=noon)  # fmt: skip
+
+
+def entitled(state: AccountState) -> tuple[int, list[int], list[int]]:
+    amounts = state.entitlement_amount_minor.tolist()
+    return int(state.qty[0]), state.entitlement_qty.tolist(), amounts
+
+
+@pytest.mark.parametrize("other", [split("P", 0, 2, 1, late=0), split("B", 1, 2, 1)])
+def test_a_dividend_counting_another_events_shares_is_computed(other: dict[str, Any]) -> None:
+    # #969 Decisions, 5: 100 shares, 500 won a share ex Tuesday (session 2), A's ratio late.
+    # The other 2-for-1 is in the 200 held at the ex-date: P, effective Friday and applied
+    # Monday, before A (effective Monday); or B, effective Monday, after A (effective Friday).
+    late = split("A", 1 if other["event_id"] == "P" else 0, 2, 1, late=2)
+    waiting = [other, late | {"ts_announced": ANNOUNCED}, paying()]
+    # While A waits, the amount after the fact, for the report alone, is 400 x 500.
+    at_ex = walk(waiting, calendar=CALENDAR)
+    assert entitled(at_ex) == (200, [200], [200_000])
+    # A applied: 200 x 2 = 400 shares entitled and held, announced before or not.
+    for rows in (waiting, [other, late, paying()]):
+        applied = walk(rows, days=(0, 1, 2, 3), calendar=CALENDAR)
+        assert entitled(applied) == (400, [400], [200_000])
+        assert walk(rows, days=(0, 1, 2, 3, 4), calendar=CALENDAR).cash_minor == 200_000
+
+
+@pytest.mark.parametrize(
+    ("rows", "shares", "won"),
+    [
+        # A 1-for-2 effective Friday, late; B 2-for-1 on Monday: 101, 50, 100.
+        ([split("A", 0, 1, 2, late=2), split("B", 1, 2, 1)], 202, 50_000),
+        # P 2-for-1 Friday before A, 1-for-2 effective Monday, late: 101, 202, 101.
+        ([split("P", 0, 2, 1, late=0), split("A", 1, 1, 2, late=2)], 202, 50_500),
+        # The other one's fraction on the account: A 2-for-1 Friday, late, B 1-for-2 on
+        # Monday: 50 held, and 101, 202, 101.
+        ([split("A", 0, 2, 1, late=2), split("B", 1, 1, 2)], 50, 50_500),
+    ],
+)
+def test_the_report_amount_with_a_fraction_is_in_effective_order(
+    rows: list[dict[str, Any]], shares: int, won: int
+) -> None:
+    # #969 Decisions, 8: while A's ratio is awaited, the amount after the fact counts whole
+    # shares event by event as they took effect; 101 shares, 500 won ex Tuesday.
+    announced = [r | {"ts_announced": ANNOUNCED} if r["event_id"] == "A" else r for r in rows]
+    state = walk([*announced, paying()], 101, calendar=CALENDAR)
+    assert entitled(state) == (shares, [shares], [won])
+
+
+def test_the_report_amount_after_a_trade_is_as_before() -> None:
+    # #969 Decisions, 8: 50 bought Monday, after P and A took effect: 101 by A alone is 50,
+    # and the other 151 of the 252 stay, 201 x 500.
+    rows = [split("P", 0, 2, 1, late=0), split("A", 1, 1, 2, late=2, ts_announced=ANNOUNCED)]
+    state = walk([*rows, paying()], 101, traded={1: 50}, calendar=CALENDAR)
+    assert entitled(state) == (252, [252], [100_500])
+
+
+def test_a_dividend_counting_another_events_shares_stops() -> None:
+    # A trade since still stops (#969 Decisions, 5): once A is applied after P; at the
+    # ex-date where B took effect after A, as before.
+    after_p = [split("P", 0, 2, 1, late=0), split("A", 1, 2, 1, late=2), paying()]
+    with pytest.raises(NotImplementedError, match="and a trade since"):
+        walk(after_p, days=(0, 1, 2, 3), traded={1: 50}, calendar=CALENDAR)
+    waits = split("A", 0, 2, 1, late=2) | {"ts_announced": ANNOUNCED}
+    with pytest.raises(NotImplementedError, match="after two share events"):
+        walk([waits, split("B", 1, 2, 1), paying()], traded={1: 50}, calendar=CALENDAR)
+    # A fraction: 101 shares, 1-for-2. The ex-date does not stop for it, as the ratio is not
+    # out; once it is, the run stops.
+    half = [after_p[0], split("A", 1, 1, 2, late=2, ts_announced=ANNOUNCED), paying()]
+    with pytest.raises(NotImplementedError, match="a fraction or cash"):
+        walk(half, 101, days=(0, 1, 2, 3), calendar=CALENDAR)
+    # With no other share event, a session missing from the starts after the split's day is
+    # not read: 100 entitled, and 200 x 500 for the report.
+    alone = walk([waits, paying()], without=1, calendar=CALENDAR)
+    assert entitled(alone) == (100, [100], [100_000])
     # One applied from the ex-date's start on is not in the dividend's shares: A effective
     # Friday, the dividend ex Monday, B on Tuesday: 200 entitled, 400 held.
-    paid = paid | {"ts_effective": OPEN[1]}
-    rows = [split("A", 0, 2, 1, late=2), split("B", 2, 2, 1), paid]
-    after = walk(rows, days=(0, 1, 2, 3), calendar=calendar)
-    assert (int(after.qty[0]), after.entitlement_qty.tolist()) == (400, [200])
+    rows = [split("A", 0, 2, 1, late=2), split("B", 2, 2, 1), paying(1)]
+    assert entitled(walk(rows, days=(0, 1, 2, 3), calendar=CALENDAR))[:2] == (400, [200])
 
 
 def test_pending_order_rebased_at_the_session_start() -> None:
