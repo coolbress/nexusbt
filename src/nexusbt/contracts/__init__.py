@@ -455,7 +455,10 @@ class SessionInputs:
     of the market block. `session` is its position in the market's calendar. `open_price` and
     `close_price` are the raw prices (NaN: none, as on a halted or missing bar). `mark` is the
     valuation price of `close_mark`: the raw close, or the stale valuation price where there is
-    none. `weight` is the final target of this session's decision, `None` without one.
+    none. With `last_close`, each instrument's last valid raw close of an earlier session (NaN:
+    none), and `last_close_open_us`, that session's `ts_open` in UTC microseconds, the loop
+    computes the valuation prices itself (5.6.3 (6)) and does not read `mark`.
+    `weight` is the final target of this session's decision, `None` without one.
     `obs_status` is each bar's state as the market block codes it (0 `traded`, 1 `no_trade`,
     2 `halted`, 3 `missing`, 4 a bar that states none, -1 no bar); `None` is every bar traded.
     `halted_full_day` is `tradability_daily`'s flag, `None` where the package has no such
@@ -502,6 +505,8 @@ class SessionInputs:
     # The resolver over the whole package (cutoff None), read for one thing: the amount after
     # the fact of an entitlement of unknown amount, which no decision reads (5.6.9).
     after_the_fact: ResolvedActions | None = None
+    last_close: npt.NDArray[np.float64] | None = None
+    last_close_open_us: npt.NDArray[np.int64] | None = None
 
 
 @dataclass(frozen=True, slots=True)
