@@ -25,6 +25,7 @@ from nexusbt.contracts import (
     AccountingDataError,
     ActionsAt,
     DecimalRatioPolicy,
+    DelistingPolicy,
     ExecutionAtPolicy,
     OrderTypePolicy,
     Phase,
@@ -32,7 +33,7 @@ from nexusbt.contracts import (
     SessionInputs,
 )
 from nexusbt.data import DataConfig, open_snapshot
-from nexusbt.execution import SimConfig, step_session
+from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._orders import Side, Status
 from nexusbt.testing.synth import make_snapshot
@@ -647,3 +648,63 @@ def test_G48_appreciation_without_trades() -> None:  # noqa: N802 - plan T3.3's 
     assert got.pop("fx") == 0  # of the base-currency aggregation: not a column of the case
     assert got == expected
     print(f"G-48 {got['session']}: bridge {rows.total} = NAV change, difference 0")
+
+
+def leaving_session(state: AccountState, n: int, days: tuple[dt.date, ...], close: float,
+                    row: dict[str, Any], config: SimConfig) -> StepResult:  # fmt: skip
+    """Session `n` of X in cents at `close`, no corporate action, with its delisting `row`."""
+    bar = np.array([close])
+    now, before = (actions_at_none(days[k]) for k in (n, n - 1))
+    inputs = SessionInputs(n, bar, bar, bar, np.ones(1, np.int64), 2, actions=now,
+                           before=before, instruments=("X",), calendar=days,
+                           delistings=(row,))  # fmt: skip
+    return step_session(state, None, inputs, config)
+
+
+def actions_at_none(day: dt.date) -> ActionsAt:
+    return ActionsAt(dt.datetime(day.year, day.month, day.day, tzinfo=dt.UTC), ResolvedActions({}))
+
+
+def test_G22_observed() -> None:  # noqa: N802 - plan T3.11a's name
+    """G-22's four observed rows, through the session loop: under every policy the terminal
+    amount of 100 shares is by `ret_observed`. The estimated rows are T3.11's."""
+    case = yaml.safe_load((CASES / "G-22.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    days = (dt.date(2024, 3, 7), dt.date(2024, 3, 8))
+    read = [r for r in case["expected"] if r["row"] == "observed"]
+    for expected in read:
+        row = given["rows"]["observed"] | {
+            "delisting_id": "G22", "instrument_id": "X", "exit_date": days[1],
+            "ref_date": days[0], "ref_price": given["ref_price"]}  # fmt: skip
+        config = SimConfig(delisting_policy=DelistingPolicy(expected["policy"]))
+        result = leaving_session(shares(given["qty"]), 1, days, given["ref_price"], row, config)
+        got = {"row": "observed", "policy": expected["policy"], "r": row["ret_observed"]}
+        assert expected == got | {"terminal_minor": owed(result.state)}
+        assert result.state.qty.tolist() == [0]
+    assert len(read) == 4
+
+
+def test_G121a_removal_at_the_terminal_session() -> None:  # noqa: N802 - plan T3.11a's name
+    """G-121 (a), both rows: Thursday's close marks the holding; at Friday's start it leaves
+    with no fill, and the NAV does not move. The case gives no pay date; the form of the
+    amount on Friday, which the case leaves null, is not asserted."""
+    case = yaml.safe_load((CASES / "G-121.yaml").read_text(encoding="utf-8"))
+    given = case["input"]["a"]
+    last, x = (dt.date.fromisoformat(given[k]) for k in ("last_trading_date", "exit_date"))
+    days = (dt.date(2024, 3, 6), last, x)
+    row = {"delisting_id": "G121a", "instrument_id": "X", "last_trading_date": last,
+           "exit_date": x, "ref_date": last, "ref_price": given["ref_price"],
+           "exit_value_status": "observed", "ret_observed": given["ret_observed"]}  # fmt: skip
+    state, got = shares(given["holding"]["qty"]), []
+    for n in (1, 2):
+        result = leaving_session(state, n, days, given["ref_price"], row, SimConfig())
+        state = result.state
+        held = int(position_values(state.qty, np.array([given["ref_price"]]), 2).sum())
+        got.append({"part": "a", "moment": f"{days[n]} close_mark", "qty": int(state.qty[0]),
+                    "holding_value_minor": held, "receivable_minor": owed(state),
+                    "fills": sum(e.kind == "fill" for _, e in result.events),
+                    "nav_minor": result.value_minor})  # fmt: skip
+    expected = [r for r in case["expected"] if r["part"] == "a"]
+    assert expected[1]["receivable_minor"] is None
+    got[1]["receivable_minor"] = None
+    assert (got, len(got)) == (expected, 2)
