@@ -260,8 +260,18 @@ def test_exclusive_observed_has_no_distribution_factor() -> None:
 
 
 def test_an_inclusive_amount_below_what_was_booked_is_not_cut() -> None:
-    # Basis (a): 10 x 15.13 x (1 - 0.5) = 75.65, less the 151.00 booked: -75.35, owed back.
-    assert left([liquidating()], ret_observed=-0.5) == {2: 15_100, 5: -7_535}
+    # #917 Decisions, 4: 10 x 15.13 x (1 - 0.5) = 75.65, less the 151.00 booked: -75.35, from
+    # cash at x, below 0. The account is 75.65, all cash once the 151.00 is paid at session 6.
+    rows = [liquidating()]
+    state, inputs, _ = before_exit(rows, ret_observed=-0.5, pay_date=None)
+    seen = []
+    for day in (3, 4, 5, 6):
+        today = dataclasses.replace(inputs, session=day, actions=at(day, rows),
+                                    before=at(day - 1, rows))  # fmt: skip
+        result = step_session(state, None, today, SimConfig())
+        state = result.state
+        seen.append((state.cash_minor, owed_by_kind(state), result.value_minor))
+    assert seen == [(-7_535, {2: 15_100}, 7_565)] * 3 + [(7_565, {}, 7_565)]
     with pytest.raises(NotImplementedError, match="a long holding's terminal amount"):
         left([liquidating()], ret_observed=-1.5)
 
@@ -274,10 +284,14 @@ def test_a_distribution_not_published_by_the_exit_stops() -> None:
             left([unpublished], ret_observed_includes_distributions=included)
     # Published at x's own start, it is booked there, (b), before the holding leaves, (d).
     assert left([liquidating(ts_terms_available=OPEN[3])]) == {2: 15_100, 5: 30}
-    # One ex by the last trading date is not subtracted: 151.30 whole, none of it waited for.
-    early = event("D", "cash_dividend", 1, 0.9, cash_per_share=None, ts_terms_available=None,
-                  pay_date=DAYS[6])  # fmt: skip
-    assert left([early], ref_date=DAYS[0])[5] == 15_130
+
+
+def test_a_distribution_between_ref_date_and_the_last_trading_date_stops() -> None:
+    # #917 Decisions, 5: `ref_price` from session 0, no close on the last trading date,
+    # session 1, and 15.10 ex that day: computed, 151.00 + 151.30 = 302.30.
+    early = event("D", "cash_dividend", 1, 0.002, cash_per_share=15.10, pay_date=DAYS[6])
+    with pytest.raises(NotImplementedError, match="and by its last trading date"):
+        left([early], ref_date=DAYS[0])
 
 
 @pytest.mark.parametrize(("rows", "exit_value", "what"), [
@@ -306,28 +320,3 @@ def test_a_distribution_without_the_holding_at_its_ex_date_stops() -> None:
     (row,) = inputs.delistings
     with pytest.raises(NotImplementedError, match="distribution's ex-date session"):
         held_path(short, 0, row, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)
-
-
-def test_stale_marks_from_the_last_trading_date_to_the_exit() -> None:
-    # G-121 (c), cents: A, B and C, one share each at 100.00; C has no bar from day 4 and
-    # leaves on day 6 at 100.00 x (1 - 0.5). Sessions 3 to 6 are the case's days 3 to 6.
-    ids = ("A", "B", "C")
-    exit_row = {"delisting_id": "L", "instrument_id": "C", "last_trading_date": DAYS[3],
-                "exit_date": DAYS[6], "ref_date": DAYS[3], "ref_price": 100.0,
-                "exit_value_status": "observed", "ret_observed": -0.5}  # fmt: skip
-    one = np.ones(3, np.int64)
-    state = dataclasses.replace(AccountState.start(3, 0), qty=one, sellable_qty=one)
-    worth = []
-    for day in (3, 4, 5, 6):
-        bar = np.array([100.0, 100.0, 100.0 if day == 3 else NAN])
-        last_open = np.full(3, micros(OPEN[min(day - 1, 3)]))
-        inputs = SessionInputs(day, bar, bar, np.full(3, NAN), np.ones(3, np.int64), 2,
-                               actions=at(day, []), before=at(day - 1, []), instruments=ids,
-                               calendar=DAYS, delistings=(exit_row,),
-                               last_close=np.full(3, 100.0),
-                               last_close_open_us=last_open)  # fmt: skip
-        result = step_session(state, None, inputs, SimConfig())
-        state = result.state
-        assert not np.isnan(result.mark[state.qty != 0]).any()
-        worth.append(result.value_minor)
-    assert worth == [30_000, 30_000, 30_000, 25_000]

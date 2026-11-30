@@ -96,7 +96,8 @@ def held_path(inputs: SessionInputs, i: int, row: Mapping[str, Any],
     From after the session of `ref_date` until before x: `unit_factor`, 1 over the share
     events' exact ratios, and `cash_factor`, the distributions' price factors, the stale
     price's (5.6.3 (6)), NaN where one has none. `booked`: the distributions after
-    `last_trading_date`; one whose amount is not public by now stops (#917 Decisions, 3). For
+    `last_trading_date`; one whose amount is not public by now stops (#917 Decisions, 3), as
+    do one ex by that date (5) and one ex at x (6). For
     a name with a share event or a distribution, reading which those are takes the sessions'
     starts. It stops on what these or this ticket do not cover, and on a share event still
     waiting for its terms, however long ago it took effect."""
@@ -140,15 +141,16 @@ def held_path(inputs: SessionInputs, i: int, row: Mapping[str, Any],
             event = "distribution" if r.kind in _actions.CASH_KINDS else "share event"
             raise NotImplementedError(f"a {event} that takes effect in a terminal session")
         if r.kind in _actions.CASH_KINDS:
-            factor = r.effects.price_factor
-            if not (r.terms_pending or r.affects == "none"):  # as the stale price reads them
-                factors.append(math.nan if factor is None else factor)
-            if effective <= ended:  # not after `last_trading_date`: nothing to subtract
-                continue
+            if effective <= ended:  # no basis says `ret_observed` holds it (#917 Decisions, 5)
+                raise NotImplementedError("a cash distribution after a delisting's reference date"
+                                          " and by its last trading date")  # fmt: skip
             if r.terms_pending:
                 raise NotImplementedError("a distribution after a delisting's last trading date"
                                           " whose amount is not published by its terminal"
                                           " session")  # fmt: skip
+            factor = r.effects.price_factor
+            if r.affects != "none":  # in no cumulative factor, as the stale price reads it (5.3.3)
+                factors.append(math.nan if factor is None else factor)
             distributed.append(effective)
             booked += _booked(inputs, i, r, effective)
             continue

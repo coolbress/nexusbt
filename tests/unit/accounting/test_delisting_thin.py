@@ -241,7 +241,8 @@ CASH_BACK = {"kind": "capital_reduction", "cash_per_share": 1.0}
     (observed(ref_date=DAYS[0]), [split(MONDAY)], (0,), "takes effect in a terminal session"),
     (observed(), [split(ts_terms_available=LATE)], (), "waiting for its terms"),
     (observed(ref_date=DAYS[0]), [split()], (), "without the start of its reference session"),
-    (observed(ref_date=DAYS[0]), [dividend(MONDAY)], (0,), "a distribution that takes effect in"),
+    (observed(ref_date=DAYS[0]), [dividend()], (0,), "distribution after a delisting"),
+    (observed(), [dividend(MONDAY)], (), "a distribution that takes effect in"),  # ex at x
     (observed(ref_date=DAYS[0]), [split() | CASH_BACK], (0,), "with cash or without an exact"),
     # A dividend ex on Friday, after a last trading date of Thursday: not counted twice.
     (observed(last_trading_date=DAYS[0]), [dividend()], (), "ref_date is after its last"),
