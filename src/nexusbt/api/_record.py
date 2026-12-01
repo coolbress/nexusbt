@@ -105,11 +105,14 @@ def manifest_fields(
     """The fields of 5.9.2 a backtest of one market adds to a run's. Its one sleeve holds all
     the capital, whatever the universe of `[defaults]`. The scenarios of 5.6 are not run, and
     the manifest says what they wait for (20). The package's own policy names stay under
-    `snapshot`, as given: the engine's share a name with them (30)."""
+    `snapshot`, as given: the engine's share a name with them (30). `corporate_actions` is
+    written only for a `decimal_ratio` of "literal", which 3.11 has recorded there (32)."""
     sleeves = {market: 1.0}
+    literal = sim["decimal_ratio"] == "literal"
     engine = {"fill_model": sim["fill_model"], "settlement": sim["settlement"],
               "cost_model": None, "cost_table_sha256": None, "delisting": None,
-              "dividends": None, "corporate_actions": None}  # fmt: skip
+              "dividends": None,
+              "corporate_actions": {"decimal_ratio": "literal"} if literal else None}  # fmt: skip
     unmade = ("segments_touched", "decision_contexts_hash", "candidate_key", "observation_id",
               "cohort_sha256", "study_id", "trial_counts")  # fmt: skip
     return {

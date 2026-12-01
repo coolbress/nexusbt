@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from nexusbt.api import _record
+from nexusbt.api._knobs import loop_knobs
 from nexusbt.artifacts import RunStore
 from nexusbt.config import Config, _load_layers
 from nexusbt.config._places import Place
@@ -92,6 +93,22 @@ def test_sim_config_holds_every_knob_with_the_settings_rate_and_tie_break(
     text = '[portfolio]\ntiebreak = "id"\n[account]\ncash_rate_bps = {KR = 365, US = 5}\n'
     set_ = _record.sim_config(SimConfig(), configured(tmp_path, text), "KR")
     assert (set_["tiebreak"], set_["cash_rate_bps"]) == ("id", 365)
+
+
+@pytest.mark.parametrize(
+    ("ratio", "written"),
+    [("literal", {"decimal_ratio": "literal"}), ("exclude_instrument", None),
+     ("require_exact", None)],
+)  # fmt: skip
+def test_a_literal_decimal_ratio_is_recorded_in_the_policies(
+    tmp_path: Path, ratio: str, written: object
+) -> None:
+    """#919 Decisions, 32; 3.11: "literal is recorded in the manifest
+    `policies.corporate_actions`"."""
+    config = configured(tmp_path, f'[corporate_actions]\ndecimal_ratio = "{ratio}"\n')
+    sim = _record.sim_config(loop_knobs(config, "KR"), config, "KR")
+    got = _record.manifest_fields(config, sim, "KR", {}, None)
+    assert got["policies"]["corporate_actions"] == written
 
 
 @pytest.mark.parametrize("table", ["/home/someone/private/costs.csv", "my-table"])
