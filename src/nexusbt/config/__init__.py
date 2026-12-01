@@ -71,6 +71,29 @@ class _Hidden:
 _HIDDEN = _Hidden()  # a secret key's value, never echoed in an error
 _NONE: Any = object()  # no value to show (a key's value may itself be None)
 _NO_CODE: Mapping[str, Any] = MappingProxyType({})  # no `overrides`: every value from the file
+#: The settings an argument gives, by its place, each with the argument's name as 3.7 and
+#: 3.8 write it. An error names the argument where its place is the one the manifest records
+#: for the value. The `costs=`, `execution=` and `sizing=` objects are not here: nothing
+#: reads them yet.
+_ARGUMENTS: Mapping[Place, Mapping[str, str]] = {
+    Place.STRATEGY: {"portfolio.tiebreak": "tiebreak"},
+    Place.BACKTEST: {
+        "defaults.capital": "capital", "defaults.base_ccy": "base_ccy",
+        "defaults.clock": "clock", "defaults.preset": "preset", "defaults.start": "start",
+        "defaults.end": "end", "split.default_segment": "segment",
+        "sleeves.weights": "sleeves", "delisting.policy": "delisting",
+        "data.path": "snapshot",
+    },
+}  # fmt: skip
+
+
+class _Code(dict[str, Any]):
+    """What code and the command line gave, table → key → value; `names` holds, by
+    `table.key`, the argument an error names where its place has one."""
+
+    def __init__(self, given: Mapping[str, Any] = _NO_CODE, at: Place | None = None) -> None:
+        super().__init__(given)
+        self.names: dict[str, str] = dict(_ARGUMENTS.get(at, {})) if at else {}
 
 
 class _RejectedError(Exception):
@@ -89,16 +112,20 @@ def _raise(
 ) -> NoReturn:
     """E16 or E18 at `where`, layer config (6.6): `[table] key = value` names `at` (default
     `where`) and `value`; a value not given is not shown, a secret's as `<hidden>`. A key that
-    `code` (the `overrides` in effect) writes is named as the 6.6 `argument overrides=…`."""
+    `code` (what code and the command line gave) writes is named as 6.6's `argument
+    {name}={value}` where its place has an argument for it, else as `argument overrides=…`."""
     found = re.match(r"\[([^\]]+)\] ?(\w*)", at or where)
     table, key = found.groups() if found else ("", "")
     given = code.get(table)
-    if table in code and (not key or (isinstance(given, Mapping) and key in given)):
-        source, tail = "overrides", "argument overrides="
+    named = getattr(code, "names", {}).get(f"{table}.{key}")
+    if not (table in code and (not key or (isinstance(given, Mapping) and key in given))):
+        source, tail, equals = f"nexusbt.toml {where}", f"nexusbt.toml {at or where}", " = "
+    elif named:
+        source, tail, equals = f"argument {named}", f"argument {named}", "="
     else:
-        source, tail = "nexusbt.toml", "nexusbt.toml "
-    layer = f"config — {tail}{at or where}" + f" = {value!r}" * (value is not _NONE)
-    where = f"{source} {where}"
+        source, tail, equals = f"overrides {where}", f"argument overrides={at or where}", " = "
+    layer = f"config — {tail}" + f"{equals}{value!r}" * (value is not _NONE)
+    where = source
     raise error(what=what, where=where, why=why, fix=fix, more="spec 3.11", layer=layer)
 
 
@@ -642,20 +669,23 @@ def _load_layers(
         for key in keys
     }
     layers = [(Place.STRATEGY, strategy or {}), *run]
-    code: dict[str, Any] = {}  # what code and the command line gave, which errors name
+    code = _Code()  # what code and the command line gave, which errors name
     at_run: dict[str, tuple[Place, Any]] = {}  # one height, whichever of its places gave it
     for at, layer in layers:
-        _merge(values, layer, m, layer)
+        mine = _Code(layer, at)
+        _merge(values, layer, m, mine)
         for table, keys in layer.items():
             said = {k: x for k, x in (keys or {}).items() if x is not None}
             if said:
                 code.setdefault(table, {}).update(said)
             for key in said:
                 dotted, found = f"{table}.{key}", (at, copy.deepcopy(values[table][key]))
+                first = found if at is Place.STRATEGY else at_run.setdefault(dotted, found)
+                if first is found:  # errors name the place `given` records: "" is no argument
+                    code.names[dotted] = mine.names.get(dotted, "")
                 if at is Place.STRATEGY:
                     places.setdefault(dotted, []).append(found)
                     continue
-                first = at_run.setdefault(dotted, found)
                 if first is found:
                     continue
                 if not same(dotted, first[1], found[1], m, DEFAULTS.get(table, {}).get(key)):
