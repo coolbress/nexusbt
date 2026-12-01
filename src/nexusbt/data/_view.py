@@ -124,6 +124,36 @@ def _closes_before(snapshot: Snapshot, market: str, dates: np.ndarray,
     return close, session
 
 
+def _names(snapshot: Snapshot, market: str, ids: tuple[str, ...]) -> tuple[
+    pa.Table | None, str, dict[str, Any], np.ndarray, tuple[str, ...]
+]:  # fmt: skip
+    """What the view takes from `instruments` and the market's pack for the columns `ids`,
+    refusing what they show to be unusable: their rows, the producer's name, the pack's
+    `[pack]` table, and their lots with the `assumptions` sentence."""
+    manifest, info = snapshot._manifest, snapshot.markets[market]
+    instruments = _rows(manifest, "instruments")
+    mine = None if instruments is None else instruments.filter(
+        pc.is_in(instruments[ID], pa.array(ids)))  # fmt: skip
+    producer = manifest.data.get("producer")
+    named = str(producer.get("name", "-")) if isinstance(producer, dict) else "-"
+    rules = load_pack((info.rules or market).split("@")[0])
+    pack = rules["pack"]
+    if "minor_unit" not in pack:  # the generic pack's comes from the snapshot's markets
+        raise NotImplementedError(f"market {market} under the generic pack: its minor unit")
+    lot, said = _lots(mine, ids, market, rules.get("orders", {}).get("lot_size"),
+                      (snapshot.id, named))  # fmt: skip
+    return mine, named, pack, lot, said
+
+
+def check_lots(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -> None:
+    """What `market_view` of the same period would refuse from `instruments` and the pack,
+    a lot that cannot be used (E13), with no bar read: for a run to call before it starts
+    (#919 Decisions, 37). A bar that cannot be read stays the view's, in a started run."""
+    calendar = snapshot.calendar(market)
+    begin, last = calendar.align(start, end)
+    _names(snapshot, market, snapshot.block_columns(market, calendar.dates[begin : last + 1]))
+
+
 def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -> MarketView:
     """`market`'s sessions from `start` to `end` of a snapshot opened for `backtest` (4.3:
     raw bars with `obs_status`, `corporate_actions`, `delistings`)."""
@@ -133,24 +163,14 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -
     calendar = snapshot.calendar(market)
     begin, last = calendar.align(start, end)
     block = snapshot.market_block(market, ("open", "close"), calendar.dates[begin : last + 1])
-    instruments = _rows(manifest, "instruments")
-    mine = None if instruments is None else instruments.filter(
-        pc.is_in(instruments[ID], pa.array(block.instrument_ids)))  # fmt: skip
+    ids = block.instrument_ids
+    mine, named, pack, lot, said = _names(snapshot, market, ids)
     events = _rows(manifest, "corporate_actions")
     if events is not None and mine is not None:
         events = events.filter(pc.is_in(events[ID], mine[ID]))
     exits = _rows(manifest, "delistings")
     rows = () if exits is None else tuple(
         r for r in exits.to_pylist() if r[ID] in block.instrument_ids)  # fmt: skip
-    producer = manifest.data.get("producer")
-    named = str(producer.get("name", "-")) if isinstance(producer, dict) else "-"
-    rules = load_pack((info.rules or market).split("@")[0])
-    pack = rules["pack"]
-    if "minor_unit" not in pack:  # the generic pack's comes from the snapshot's markets
-        raise NotImplementedError(f"market {market} under the generic pack: its minor unit")
-    ids = block.instrument_ids
-    lot, said = _lots(mine, ids, market, rules.get("orders", {}).get("lot_size"),
-                      (snapshot.id, named))  # fmt: skip
     halts = _halts(_rows(manifest, "tradability_daily"), ids, block.dates)
     before, at = _closes_before(snapshot, market, calendar.dates[:begin], ids)
     return MarketView(

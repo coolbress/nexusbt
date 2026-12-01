@@ -7,6 +7,9 @@ import datetime as dt
 import json
 import math
 import shutil
+import sqlite3
+import warnings
+from contextlib import closing
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -17,6 +20,7 @@ import pyarrow.parquet as pq
 import pytest
 import yaml
 
+import nexusbt as nx
 import nexusbt.accounting._marks as mk
 import nexusbt.contracts as c
 import nexusbt.execution as execution
@@ -28,6 +32,8 @@ from nexusbt.accounting._marks import micros
 from nexusbt.accounting._ratios import cash_in_lieu, convert, event_ratio
 from nexusbt.accounting._shares import floor_lot
 from nexusbt.accounting._state import position_values, round_minor
+from nexusbt.api import Run
+from nexusbt.config.packs import load_pack
 from nexusbt.contracts import (
     AccountingDataError,
     ActionsAt,
@@ -1028,3 +1034,107 @@ def test_G121c_missing_bars_then_delisting() -> None:  # noqa: N802 - plan T3.12
     assert all(np.isfinite(s.mark[s.state.qty != 0]).all() for s in run.steps)
     assert [int(s.mark_status[2]) for s in run.steps[3:5] if s.mark_status is not None] == [
         mk.MarkStatus.STALE] * 2  # fmt: skip
+
+
+def one_name(root: Path, price: int) -> Path:
+    """A KR package of one instrument whose every price is `price`, with no corporate
+    action: the first week of 2019 is nothing but the lot's arithmetic."""
+    make_snapshot(root, preset="small", markets=("KR",), n_kr=1,
+                  start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    for dataset in data["datasets"]:
+        if dataset["name"] not in ("bars_1d", "corporate_actions"):
+            continue
+        for f in dataset["files"]:
+            table = pq.read_table(part := root / f["path"])
+            for name in {"open", "high", "low", "close"} & set(table.column_names):
+                flat = pa.array([price] * table.num_rows, table.schema.field(name).type)
+                table = table.set_column(table.schema.get_field_index(name), name, flat)
+            if dataset["name"] == "corporate_actions":
+                table = table.slice(0, 0)
+            pq.write_table(table, part)
+            f.update(bytes=part.stat().st_size, rows=table.num_rows)
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+    return root
+
+
+def with_lot(source: Path, at: Path, lot: int | None) -> Path:
+    """A copy of `source` whose instrument has `lot` as its `lot_size`, rehashed."""
+    shutil.copytree(source, at)
+    data = json.loads((at / "tds.json").read_text(encoding="utf-8"))
+    (files,) = [d["files"] for d in data["datasets"] if d["name"] == "instruments"]
+    for f in files:
+        table = pq.read_table(part := at / f["path"])
+        k = table.schema.get_field_index("lot_size")
+        given = pa.array([lot] * table.num_rows, table.schema.field(k).type)
+        pq.write_table(table.set_column(k, "lot_size", given), part)
+        f.update(bytes=part.stat().st_size)
+    (at / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(at)
+    return at
+
+
+def test_G133_lot_from_pack_or_E13(  # noqa: N802 - plan T3.13c's name
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G-133 (a) to (d) through `nx.backtest` of one instrument, the whole of the capital on
+    it. The manifest's `assumptions` is read (#919 Decisions, 1); the run saves no
+    quantity, so the session loop's result is read as it goes by."""
+    case = yaml.safe_load((CASES / "G-133.yaml").read_text(encoding="utf-8"))
+    given, name = case["input"], case["input"]["instrument_id"]
+    source = one_name(tmp_path / "source", given["price"])
+    family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
+    (tmp_path / "nexusbt.toml").write_text(family, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
+    looped: list[tuple[list[int], execution.SimResult]] = []  # the loop's lots, its result
+
+    def watched(*asked: Any) -> execution.SimResult:
+        looped.append((asked[1].lot.tolist(), execution.simulate(*asked)))
+        return looped[-1][1]
+
+    monkeypatch.setattr("nexusbt.api._run.simulate", watched)
+    pack = load_pack("KR")
+    assert pack["orders"]["lot_size"] == given["parts"]["a"]["pack_lot_size"]
+    strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
+                           rebalance=nx.daily(), portfolio=nx.top(1))  # fmt: skip
+
+    def recorded() -> list[int]:  # the index's run rows and pins
+        with closing(sqlite3.connect(tmp_path / "runs" / "index.sqlite")) as db:
+            asked = ("SELECT COUNT(*) FROM runs", "SELECT COUNT(*) FROM pins")
+            return [db.execute(q).fetchone()[0] for q in asked]
+
+    def backtest(root: Path) -> Run:
+        with warnings.catch_warnings():  # the package has no data root: E30, `retention`
+            warnings.filterwarnings("ignore", message="DataProfileWarning")
+            warnings.filterwarnings("ignore", message=".*no entry file")
+            return nx.backtest(strategy, snapshot=str(root), capital=given["target_value_minor"],
+                               start="2019-01-07", end="2019-01-11")  # fmt: skip
+
+    wanted, got = {r["part"]: r for r in case["expected"]}, []
+    for part, inputs in given["parts"].items():
+        root = with_lot(source, tmp_path / part, inputs["lot_size"])
+        own = dict(pack)
+        if inputs["pack_lot_size"] is None:  # (c): a test's own pack, without the lot
+            own["orders"] = {k: v for k, v in pack["orders"].items() if k != "lot_size"}
+        monkeypatch.setattr("nexusbt.data._view.load_pack", lambda _, own=own: own)
+        looped.clear()
+        row: dict[str, Any] = {"part": part, "shares": None, "error": None, "assumptions": None}
+        if wanted[part]["error"] is not None:
+            row["lot"] = inputs["lot_size"]  # none was taken: the row's is the one given
+            before = recorded()  # (a) and (b) have run: the index is there
+            with pytest.raises(AccountingDataError, match=name) as refused:  # naming it
+                backtest(root)
+            assert not looped  # before any session
+            assert recorded() == before  # before the run: no row, no pin (Decisions, 37)
+            row["error"] = refused.value.code
+        else:
+            run = backtest(root)
+            (((row["lot"],), result),) = looped
+            (row["shares"],) = result.state.qty.tolist()
+            assert run.manifest is not None
+            said = [s for s in run.manifest["assumptions"] if s.startswith("lot ")]
+            row["assumptions"] = "; ".join(said) or None
+        got.append(row)
+    assert got == case["expected"]

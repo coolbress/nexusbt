@@ -1,9 +1,11 @@
 """The thin backtest of one market, run and sealed (3.8, 5.6, 5.9; T3.13c, #919): after
-`prepare` has refused what the settings and arguments refuse, the run starts, then the
-targets, the session loop, the metrics and the sealed files. A graph the data cannot give,
-and data that cannot be read, stop a started run, which is aborted: the index keeps its row,
-`aborted`, and releases its pin; an empty root pin stays. The decisions named are #919's.
-`compute` is imported by what runs it."""
+`prepare` has refused what the settings and arguments refuse, and `check_lots` a lot that
+cannot be used, the run starts, then the targets, the session loop, the metrics and the
+sealed files. A graph the data cannot give, and a bar or a later read that fails, stop a
+started run, which is aborted: the index keeps its row, `aborted`, and releases its pin; an
+empty root pin stays. An `instruments` table that cannot be read can fail before the start,
+at `check_lots`, leaving no run. The decisions named are #919's. `compute` is imported by
+what runs it."""
 
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ from nexusbt.contracts import ID_COLUMN, CollateralWarning, PinsPolicy
 from nexusbt.data import (
     DataConfig,
     _snapshot_folder,
+    check_lots,
     dropped_rows,
     market_view,
     table_value_hash,
@@ -71,6 +74,7 @@ def run_backtest(
 
     got = prepare(strategy, given, params)
     config, opened, market, grid = got.config, got.snapshot, got.market, got.grid
+    check_lots(opened, market, grid.start, grid.end)  # E13 before the run (Decisions, 37)
     file = getattr(sys.modules.get("__main__"), "__file__", None)
     entry = Path(file) if file else None
     store = RunStore(Path(config.values["runs"]["dir"]),
