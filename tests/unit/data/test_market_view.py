@@ -4,12 +4,14 @@ loop's runner reads it; each value is checked against the package's own rows."""
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
 import pytest
 
+from nexusbt.contracts import AccountingDataError
 from nexusbt.data import CapabilityRequest, DataConfig, _view, market_view, open_snapshot
 from nexusbt.testing.synth import make_snapshot, read
 
@@ -82,19 +84,28 @@ def test_market_view_reads_the_package(tmp_path: Path) -> None:
     assert all(r.event_id is None for r in early.values())
 
 
+def test_lot_from_the_pack_where_the_instrument_has_none() -> None:
+    def lots(sizes: Sequence[float | None], pack: int | None) -> tuple[list[int], tuple[str, ...]]:
+        table = pa.table({"instrument_id": ["A", "B"][: len(sizes)], "lot_size": sizes})
+        found, said = _view._lots(table, ("A", "B"), "KR", pack, ("snap", "synth"))
+        return found.tolist(), said
+
+    assert lots([10.0, 5.0], 1) == ([10, 5], ())
+    # a null lot, or no row at all, takes the pack's, and the run says for how many
+    for sizes in ([10.0, None], [10.0]):
+        assert lots(sizes, 1) == ([10, 1], ("lot 1 from the KR pack (1 instruments)",))
+    assert lots([None, None], 100)[1] == ("lot 100 from the KR pack (2 instruments)",)
+    bare = pa.table({"instrument_id": ["A", "B"]})  # no `lot_size` column: every lot is null
+    found, said = _view._lots(bare, ("A", "B"), "KR", 1, ("snap", "synth"))
+    assert (found.tolist(), said) == ([1, 1], ("lot 1 from the KR pack (2 instruments)",))
+    with pytest.raises(AccountingDataError, match="lot_size unknown for 1 instruments in KR: B"):
+        lots([10.0, None], None)
+    for wrong in (0.0, 2.5, -10.0, np.nan, np.inf):  # E13 even with a pack lot to take
+        with pytest.raises(AccountingDataError, match="not a positive whole number for 1"):
+            lots([10.0, wrong], 1)
+
+
 def test_market_view_stops_where_it_would_choose(tmp_path: Path) -> None:
-    # A null lot takes the pack's lot with an assumptions line and a 0 is E13 (G-133): T3.13c
-    # builds it, so the view stops rather than read either as 1.
-    ids = ("A", "B")
-    for lots in ([10.0, None], [10.0, 0.0], [10.0, 2.5], [10.0, -10.0], [10.0, np.nan],
-                 [10.0, np.inf]):  # fmt: skip
-        table = pa.table({"instrument_id": list(ids), "lot_size": lots})
-        with pytest.raises(NotImplementedError, match=r"E13, T3\.13c"):
-            _view._lots(table, ids)
-    with pytest.raises(NotImplementedError, match=r"E13, T3\.13c"):  # B has no row
-        _view._lots(pa.table({"instrument_id": ["A"], "lot_size": [10.0]}), ids)
-    assert _view._lots(pa.table({"instrument_id": ["A"], "lot_size": [10.0]}), ("A",)).tolist() == [
-        10]  # fmt: skip
     # A market under the generic pack (`allow_untested`): its minor unit has no source yet.
     root = make_snapshot(tmp_path, preset="tiny", markets=("ZZ",))
     snapshot = open_snapshot(DataConfig(path=root, allow_untested=True), required=BACKTEST)

@@ -522,7 +522,8 @@ class MarketView:
     per session, and their columns are `instruments`. `open_price` and `close_price` are the
     raw bars (NaN without a price), `obs_status` the block's codes (`SessionInputs`), and
     `halted_full_day` `tradability_daily`'s flag, `None` without that table. `lot` is each
-    instrument's `lot_size`, `minor_unit` and `currency` the market's. `actions(ts)` is the
+    instrument's `lot_size`, or the pack's where that is null (`assumptions` then says so,
+    5.6.1), `minor_unit` and `currency` the market's. `actions(ts)` is the
     resolver over the market's corporate actions at instant `ts`, `None` the whole package;
     `delistings` its TDS 5.13 rows, a column's value by its name. `close_before` is each
     instrument's last valid raw close (above 0) of a session before `first`, and
@@ -546,6 +547,7 @@ class MarketView:
     delistings: tuple[Mapping[str, Any], ...] = ()
     close_before: npt.NDArray[np.float64] | None = None
     close_before_session: npt.NDArray[np.int64] | None = None
+    assumptions: tuple[str, ...] = ()  # the manifest's sentences about what the view took
 
 
 class EventSink(Protocol): ...

@@ -192,7 +192,8 @@ PACK_SCHEMA: dict[str, dict[str, tuple[bool, Ok]]] = {
     "costs": {"provisional_bps": (False, _bps), "min_half_spread_bps": (True, _num(0)),
               "table_market_groups": (False, _table)},
     "tradability": {"unknown_status_before": (True, _match(r"(\d{4}-\d\d-\d\d)?"))},
-    "grid": {"tick_table": (False, _table), "base_unit": (False, _num(1e-12))},
+    "orders": {"lot_size": (True, _num(1, int_=True))},
+    "grid":{"tick_table": (False, _table), "base_unit": (False, _num(1e-12))},
     "rounding": dict.fromkeys(COMPONENTS, (True, _rounding)),
     "shorting": {
         "allowed": (True, _is(bool)), "ban_table": (False, _table),
@@ -201,7 +202,7 @@ PACK_SCHEMA: dict[str, dict[str, tuple[bool, Ok]]] = {
         "day_count": (True, _num(1, int_=True)),
     },
 }  # fmt: skip
-OPTIONAL_SECTIONS = {"price_limits", "tradability"}
+OPTIONAL_SECTIONS = {"price_limits", "tradability", "orders"}  # no [orders]: no pack lot
 
 
 def load_pack(market: str, root: Traversable | None = None) -> dict[str, Any]:
