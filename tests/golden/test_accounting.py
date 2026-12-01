@@ -964,16 +964,17 @@ def test_G121b_terminal_cash_funds_the_next_open() -> None:  # noqa: N802 - plan
     """G-121 (b), case 2: X, 100 held, leaves on Friday 2024-03-08 (x) for 5,000.00 paid on
     Wednesday 03-13; Tuesday's decision buys 80 Y at 50.00 (0.8 of the 5,000.00 owed). At
     Wednesday's start cash is 5,000.00 and the receivable 0, and the buy fills at its open.
-    Through `simulate` and session by session, the same rows."""
+    Through `simulate` and session by session, the same rows; Thursday 03-14 ends the run, so
+    that Wednesday is a whole session, by `step_session`."""
     case = yaml.safe_load((CASES / "G-121.yaml").read_text(encoding="utf-8"))
     given = case["input"]["b"]
-    days = tuple(dt.date(2024, 3, d) for d in (6, 7, 8, 11, 12, 13))
+    days = tuple(dt.date(2024, 3, d) for d in (6, 7, 8, 11, 12, 13, 14))
     x, pay = (dt.date.fromisoformat(given[k]) for k in ("x", "pay_date"))
     price = given["buy"]["open_of_2024_03_13"]
     amount = given["terminal_amount_minor"] / 100 / price  # ref 50.00 on 100 shares, ret 0
     known = dt.datetime(2024, 3, 7, 12, tzinfo=dt.UTC)  # before x's start
     row = exit_row("X", days[1], x, price, 0.0, known, pay)
-    closes = [[price, price], [price, price], *([[math.nan, price]] * 4)]
+    closes = [[price, price], [price, price], *([[math.nan, price]] * 5)]
     view = week_view(days, ("X", "Y"), closes, (row,))
     decided = dt.date.fromisoformat(given["buy"]["decision_session"])
     weight = given["buy"]["qty"] * price * 100 / given["terminal_amount_minor"]
@@ -1022,5 +1023,8 @@ def test_G121c_missing_bars_then_delisting() -> None:  # noqa: N802 - plan T3.12
             for n in (3, 4, 5, 6)]  # fmt: skip
     rows.append({"part": "c", "moment": "end of run", "run_completed": len(run.steps) == 6})
     assert rows == [r for r in case["expected"] if r["part"] == "c"]
+    # `value_minor` is whole minor units, so the NaN the case means is a held name's price:
+    # every held name has a finite valuation price on every day.
+    assert all(np.isfinite(s.mark[s.state.qty != 0]).all() for s in run.steps)
     assert [int(s.mark_status[2]) for s in run.steps[3:5] if s.mark_status is not None] == [
         mk.MarkStatus.STALE] * 2  # fmt: skip

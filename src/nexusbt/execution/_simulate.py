@@ -47,12 +47,13 @@ class SimResult:
 
     @property
     def unpaid_receivables(self) -> list[dict[str, Any]]:
-        """The receivables not yet paid: instrument, amount in minor units, pay session."""
+        """The receivables not yet paid: instrument, amount in minor units, pay session. A
+        payable, a negative row of the same table, is not one."""
         s = self.state
         return [{ID: self.instruments[s.receivable_instrument_idx[k]],
                  "amount_minor": int(s.receivable_amount_minor[k]),
                  "pay_session": int(s.receivable_pay_session[k])}
-                for k in range(len(s.receivable_amount_minor))]  # fmt: skip
+                for k in np.flatnonzero(s.receivable_amount_minor > 0).tolist()]  # fmt: skip
 
 
 def _day(decision_id: str) -> dt.date:
