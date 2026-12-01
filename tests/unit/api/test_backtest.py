@@ -453,3 +453,61 @@ def test_nx_backtest_reruns_to_the_same_outputs(flat: Path, project: Path) -> No
     before = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
     levels = (before["data"]["check_level"], again.manifest["data"]["check_level"])
     assert levels == ("manifest", "schema")  # a rerun reads higher, and says so
+
+
+def called(root: Path, **given: Any) -> Any:
+    """`nx.backtest` of `strategy()` over a week, as a person calls it."""
+    week: dict[str, Any] = {"snapshot": str(root), "start": "2019-01-07", "end": "2019-01-11"}
+    with warnings.catch_warnings():  # the package has no data root: E30, `retention`
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        return nx.backtest(strategy(), **week | given)
+
+
+def test_what_backtest_does_not_take_yet(flat: Path, project: Path) -> None:
+    anything: Any = "momentum"
+    with pytest.raises(NotImplementedError) as other:
+        nx.backtest(anything, snapshot=str(flat))
+    assert str(other.value) == "backtest of a str"
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        opened = nx.open(str(flat))
+    with pytest.raises(NotImplementedError) as held:
+        called(flat, snapshot=opened)
+    assert str(held.value) == "backtest does not take an opened Snapshot yet: give its path"
+    assert not (project / "runs").exists()
+
+
+def test_no_cash_interest_is_booked_whatever_the_rate(flat: Path, project: Path) -> None:
+    """G-119 (c) and the issue's case 2: flat prices at 365 bp. The NAV stays the capital;
+    the rate is the Sharpe's `rf_t` alone."""
+    toml = project / "nexusbt.toml"
+    toml.write_text(toml.read_text() + "[account]\ncash_rate_bps = 365\n", encoding="utf-8")
+
+    def figures(start: str, end: str) -> dict[str, tuple[float | None, str | None]]:
+        got = called(flat, capital=1_000_000, start=start, end=end)
+        return {r["metric"]: (r["value"], r["status"]) for r in got.metrics.to_pylist()}
+
+    # 6 valuation dates, 5 returns, 11 to 14 January a weekend between them
+    weekend = figures("2019-01-09", "2019-01-16")
+    assert weekend["period_return"] == weekend["volatility"] == (0.0, None)
+    # r - rf is 0 less 1, 1, 3, 1, 1 times 0.0365 / 365: mean -1.4 and sample variance 0.8
+    assert weekend["sharpe"][0] == pytest.approx(-1.4 / 0.8**0.5 * 252**0.5)
+    # no weekend inside: the excess is one number each day
+    assert figures("2019-01-07", "2019-01-11")["sharpe"] == (None, "zero variance")
+
+
+def test_manifest_records_immediate_settlement(flat: Path, project: Path) -> None:
+    manifest = called(flat).manifest
+    assert manifest["policies"]["settlement"] == "immediate"
+    assert manifest["sim_config"]["settlement"] == "immediate"
+    assert "immediate settlement research model" in manifest["assumptions"]
+
+
+def test_manifest_lists_rows_not_checked_at_the_default_level(flat: Path, project: Path) -> None:
+    """4.4: at the default `[data] verify = "manifest"` no row is checked, and the manifest
+    names what was not."""
+    data = called(flat).manifest["data"]
+    assert (data["check_level"], data["verified_stamp"]) == ("manifest", None)
+    assert {"TDS-S001", "TDS-D001", "TDS-V001"} <= set(data["unchecked"])
+    assert {p["result"] for p in data["profiles"].values()} == {"not_checked"}
