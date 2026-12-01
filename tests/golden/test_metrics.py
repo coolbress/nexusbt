@@ -8,14 +8,24 @@ it.
 from __future__ import annotations
 
 import datetime as dt
+import math
 from collections.abc import Collection, Mapping, Sequence
 from itertools import accumulate
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import pyarrow as pa
 import pytest
 import yaml
 
+import nexusbt as nx
+import nexusbt.contracts as c
+from nexusbt.accounting import AccountState
+from nexusbt.api._backtest import Series
+from nexusbt.api._backtest import series as run_series
+from nexusbt.execution import SimConfig, simulate
+from nexusbt.portfolio import build_targets
 from nexusbt.research._metrics import ANNUAL, Metrics, Value, excess_rate, metrics, turnover
 
 pytestmark = pytest.mark.golden
@@ -76,6 +86,35 @@ def with_deviation(count: int, std: float) -> list[float]:
     return [mean + step, mean - step] * pairs + [mean] * (count % 2)
 
 
+#: The XKRX sessions from 2020-01-02, G-119 (f)'s "day 1": day 10 is 2020-01-15.
+DAYS_OF_F = tuple(dt.date(2020, 1, d) for d in (2, 3, 6, 7, 8, 9, 10, 13, 14, 15, 16, 17, 20, 21))
+
+
+def a_run(given: Mapping[str, Any], scored: Mapping[dt.date, Mapping[str, float]],
+          capital: int) -> Series:  # fmt: skip
+    """The series of a run over G-119 (f)'s sessions, two names at 100 every day, `scored`
+    each decision's scores."""
+    assert (DAYS_OF_F[0], DAYS_OF_F[9]) == (day(given["data_from"]), day(given["first_decision"]))
+    opens = tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in DAYS_OF_F)
+    closes = {d: o + dt.timedelta(hours=7) for d, o in zip(DAYS_OF_F, opens, strict=True)}
+    rows = [{"market": "KR", "session_date": d, "decision_ts": closes[d], "instrument_id": n,
+             "score": s} for d, named in scored.items() for n, s in named.items()]  # fmt: skip
+    days = tuple(scored)
+    grid = c.DecisionGrid("KR", "XKRX", "KR_close", days[0], days[-1], days,
+                          tuple(closes[d] for d in days))  # fmt: skip
+    targets, _ = build_targets(c.FactorFrame(pa.Table.from_pylist(rows)), nx.top(2), grid)
+    prices = np.full((len(DAYS_OF_F), 2), 100.0)
+    view = c.MarketView(
+        market="KR", snapshot_id="s", producer="p", currency="KRW", minor_unit=0,
+        calendar=DAYS_OF_F, ts_open=opens, first=0, instruments=("A", "B"),
+        lot=np.ones(2, np.int64), open_price=prices, close_price=prices,
+        obs_status=np.zeros((len(DAYS_OF_F), 2), np.int8), halted_full_day=None,
+        actions=lambda ts: c.ResolvedActions({}),
+    )  # fmt: skip
+    start = AccountState.start(2, capital)
+    return run_series(simulate(targets, view, SimConfig(), start, None), targets, view)
+
+
 def test_mdd_includes_inception_nav() -> None:
     """G-61 (a): the first-day loss counts, since NAV_0 is among the peaks. A peak taken from
     the first return would read 0."""
@@ -94,8 +133,8 @@ def test_mdd_includes_inception_nav() -> None:
 
 
 def test_G119_thin_metrics() -> None:  # noqa: N802 - plan T3.13c's name
-    """G-119 (a) to (e). (f), where a run's series starts, and the manifest's record of the
-    252 in (a) need the run: a later pull request of #919."""
+    """G-119, every row. The manifest's record of the 252 in (a) is the saved run's, a later
+    pull request of #919."""
     case = load("G-119")
     given = case["input"]
     a = series(given["a"]["nav"])
@@ -157,8 +196,24 @@ def test_G119_thin_metrics() -> None:  # noqa: N802 - plan T3.13c's name
         now = [after.get(n, 0.0) for n in names]
         got["e", name] = turnover(was, before.get("cash", 0.0), now, after.get("cash", 0.0))
 
-    of_the_run = "nav_0_session first_return_session cagr_days_counted_from variant_returns_kept"
-    compare(case, got, left=[("f", metric) for metric in of_the_run.split()])
+    f = given["f"]
+    first = day(f["first_decision"])
+    capital = 1_000_000
+    bought = a_run(f, {first: {"A": 2.0, "B": 1.0}}, capital)
+    assert bought.nav[0] == capital  # NAV_0 is the initial funding, at the first decision
+    assert bought.dates[1] == day(f["first_fill_open"])
+    # the first decision's scores all NaN, at it and the next two sessions: nothing ordered
+    nothing = {d: {"A": math.nan, "B": math.nan} for d in DAYS_OF_F[9:12]}
+    waited = a_run(f, nothing | {DAYS_OF_F[12]: {"A": 2.0, "B": 1.0}}, capital)
+    found = metrics(bought.dates, bought.nav, [0.0] * (len(bought.nav) - 1), bought.turnovers)
+    kept = metrics(waited.dates, waited.nav, [0.0] * (len(waited.nav) - 1), waited.turnovers)
+    got |= {
+        ("f", "nav_0_session"): bought.dates[0].isoformat(),
+        ("f", "first_return_session"): bought.dates[1].isoformat(),
+        ("f", "cagr_days_counted_from"): found.first.isoformat(),
+        ("f", "variant_returns_kept"): list(kept.returns[:3]),
+    }
+    compare(case, got)
 
 
 def test_G123_under_one_year_not_annualised() -> None:  # noqa: N802 - plan T3.13c's name

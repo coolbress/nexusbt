@@ -17,7 +17,7 @@ import pyarrow.parquet as pq
 
 from nexusbt.config.packs import load_pack
 from nexusbt.contracts import ID_COLUMN as ID
-from nexusbt.contracts import MarketView, ResolvedActions
+from nexusbt.contracts import AccountingDataError, MarketView, ResolvedActions
 from nexusbt.data._datasets import dataset
 from nexusbt_tds.actions import resolve
 
@@ -63,17 +63,42 @@ def _halts(table: pa.Table | None, ids: tuple[str, ...],
     return halted
 
 
-def _lots(table: pa.Table | None, ids: tuple[str, ...]) -> np.ndarray:
-    """Each instrument's `lot_size`, a whole number of shares. A null one takes the pack's lot
-    with an `assumptions` line, and a 0 is E13 (4.7, G-133): T3.13c's, so it stops here."""
+def _lots(table: pa.Table | None, ids: tuple[str, ...], market: str, pack_lot: int | None,
+          source: tuple[str, str]) -> tuple[np.ndarray, tuple[str, ...]]:  # fmt: skip
+    """Each instrument's lot (5.6.1, G-133): its `lot_size`, or where that is null the market
+    pack's `[orders] lot_size`, with the `assumptions` sentence that says so. E13 before the
+    run where neither gives one, and for a `lot_size` that is no positive whole number: a lot
+    of 1 is never assumed. `source`: the snapshot's id and the producer's name, for E13."""
     given: Mapping[str, Any] = {}
     if table is not None:
         given = dict(zip(table[ID].to_pylist(), table["lot_size"].to_pylist(), strict=True))
     lots = [given.get(i) for i in ids]
-    if any(lot is None or not math.isfinite(lot) or lot < 1 or lot != int(lot) for lot in lots):
-        raise NotImplementedError("a lot_size that is null, or no positive whole number:"
-                                  " the pack's lot or E13, T3.13c")  # fmt: skip
-    return np.array(lots, np.int64)
+    pairs = list(zip(ids, lots, strict=True))
+    bad = [i for i, x in pairs
+           if x is not None and not (math.isfinite(x) and x >= 1 and x == int(x))]  # fmt: skip
+    if bad:
+        raise _no_lot(f"lot_size is not a positive whole number for {len(bad)} instruments in"
+                      f" {market}", bad, "give each a positive whole instruments.lot_size, or"
+                      " leave it null for the pack's lot", source)  # fmt: skip
+    null = [i for i, x in pairs if x is None]
+    if null and pack_lot is None:
+        what = f"lot_size unknown for {len(null)} instruments in {market}"
+        raise _no_lot(what, null, "give instruments.lot_size or the pack's [orders] lot_size",
+                      source)  # fmt: skip
+    said = (f"lot {pack_lot} from the {market} pack ({len(null)} instruments)",) if null else ()
+    return np.array([pack_lot if lot is None else lot for lot in lots], np.int64), said
+
+
+def _no_lot(what: str, ids: list[str], fix: str, source: tuple[str, str]) -> AccountingDataError:
+    snapshot, producer = source
+    return AccountingDataError(
+        what=f"{what}: {', '.join(ids)}",
+        where=f"snapshot {snapshot} instruments",
+        why="quantities are whole lots, and a lot of 1 is never assumed (5.6.1)",
+        fix=fix,
+        more="spec 5.6.1 and 6.6 E13",
+        layer=f"data — snapshot {snapshot} / instruments / column lot_size / producer {producer}",
+    )
 
 
 def _closes_before(snapshot: Snapshot, market: str, dates: np.ndarray,
@@ -117,19 +142,22 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -
     rows = () if exits is None else tuple(
         r for r in exits.to_pylist() if r[ID] in block.instrument_ids)  # fmt: skip
     producer = manifest.data.get("producer")
-    pack = load_pack((info.rules or market).split("@")[0])["pack"]
+    named = str(producer.get("name", "-")) if isinstance(producer, dict) else "-"
+    rules = load_pack((info.rules or market).split("@")[0])
+    pack = rules["pack"]
     if "minor_unit" not in pack:  # the generic pack's comes from the snapshot's markets
         raise NotImplementedError(f"market {market} under the generic pack: its minor unit")
     ids = block.instrument_ids
+    lot, said = _lots(mine, ids, market, rules.get("orders", {}).get("lot_size"),
+                      (snapshot.id, named))  # fmt: skip
     halts = _halts(_rows(manifest, "tradability_daily"), ids, block.dates)
     before, at = _closes_before(snapshot, market, calendar.dates[:begin], ids)
     return MarketView(
-        market=market, snapshot_id=snapshot.id,
-        producer=str(producer.get("name", "-")) if isinstance(producer, dict) else "-",
+        market=market, snapshot_id=snapshot.id, producer=named,
         currency=info.currency, minor_unit=int(pack["minor_unit"]),
         calendar=tuple(calendar.dates.astype("datetime64[D]").tolist()),
         ts_open=tuple(_utc(t) for t in calendar.ts_open), first=begin, instruments=ids,
-        lot=_lots(mine, ids), open_price=block.values["open"],
+        lot=lot, assumptions=said, open_price=block.values["open"],
         close_price=block.values["close"], obs_status=block.obs_status,
         halted_full_day=halts, actions=_resolver(events), delistings=rows,
         close_before=before, close_before_session=at,

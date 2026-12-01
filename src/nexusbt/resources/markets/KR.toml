@@ -19,6 +19,9 @@ table_market_groups = "costs/venue_groups_v1.csv"
 [tradability]
 unknown_status_before = ""
 
+[orders]
+lot_size = 1   # one share, where `instruments.lot_size` is null [seed, verified = false, #874]
+
 [grid]
 tick_table = "ticks/kr_tick_table_v1.csv"
 base_unit = 1   # 1 won [R3-02]
