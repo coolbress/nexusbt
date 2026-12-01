@@ -82,6 +82,7 @@ class Run:
     path: Path | None = None
     manifest: Mapping[str, Any] | None = None
     comparison: str | None = None  # `rerun` only: its outputs against the reproduced run's
+    metrics: pa.Table | None = None  # 6.3a's table, one row a metric (`backtest`)
 @dataclass(frozen=True, slots=True)
 class Orders: ...
 @dataclass(frozen=True, slots=True)
@@ -334,6 +335,16 @@ def _save_pipeline(
     return _seal("pipeline", named, tables, opened, cfg, params, dropped=dropped)
 
 
+def _capture(txn: RunTxn, entry: Path | None) -> None:
+    """5.9.3: the entry file and the project's modules imported so far, into `source/`."""
+    files = {n: getattr(m, "__file__", None) for n, m in list(sys.modules.items())}
+    modules = {n: Path(f) for n, f in files.items() if isinstance(f, str) and _project_file(f)}
+    # a rerun's project is its `source/`, so the new run keeps the same paths (5.9.3)
+    project = _rerun.project()
+    txn.capture_sources(modules.values(), project=project, entry=entry,
+                        outside=_rerun.outside(modules, project))  # fmt: skip
+
+
 def _seal(
     kind: str, named: dict[str, Any], tables: Mapping[str, tuple[pa.Table, Sequence[str]]],
     opened: Snapshot, cfg: Config, params: dict[str, Any],
@@ -363,12 +374,7 @@ def _seal(
     try:
         for name, (table, key) in tables.items():
             txn.write_table(name, table, value_sha256=table_value_hash(table, key))
-        files = {n: getattr(m, "__file__", None) for n, m in list(sys.modules.items())}
-        modules = {n: Path(f) for n, f in files.items() if isinstance(f, str) and _project_file(f)}
-        # a rerun's project is its `source/`, so the new run keeps the same paths (5.9.3)
-        project = _rerun.project()
-        txn.capture_sources(modules.values(), project=project, entry=entry,
-                            outside=_rerun.outside(modules, project))  # fmt: skip
+        _capture(txn, entry)
         used = params["markets"] or opened.markets
         calendars = {m: opened.calendar(m) for m in opened.markets if m in used}
         markets = {m: {"calendar_id": i.calendar_id, "currency": i.currency,

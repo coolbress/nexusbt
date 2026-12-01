@@ -3,6 +3,7 @@ named are #919's."""
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import shutil
@@ -167,21 +168,38 @@ def test_a_market_with_no_rules_pack_never_runs_under_another_markets(
 
 
 @nx.factor(window=2, inputs=[nx.Price.close])
-def last_close(today: Any, assets: Any, out: Any, close: Any) -> None:
-    out[:] = close[-1]
+def last_close(close: Any) -> Any:
+    return close[-1]
+
+
+@nx.factor(window=2, inputs=[nx.Price.close])
+def scaled(close: Any, k: int = 1) -> Any:
+    return close[-1] * k
+
+
+@nx.filter(window=2, inputs=[nx.Price.close])
+def priced(close: Any) -> Any:
+    return close[-1] > 0
 
 
 @pytest.mark.parametrize(
-    ("signal", "count", "waits"),
-    [(nx.Price.close.latest, 0, None),
+    ("signal", "among", "count", "waits"),
+    [(nx.Price.close.latest, None, 0, None),
      # one function in two terms is one, found under another term too
-     (last_close + last_close.rank() + 1, 1, "T6.9")],
+     (last_close + last_close.rank() + 1, None, 1, "T6.9"),
+     # bound with two values, it is one function still
+     (scaled(k=2) + scaled(k=3), None, 1, "T6.9"),
+     # one the universe alone calls, beside one of the signal's
+     (nx.Price.close.latest, priced, 1, "T6.9"), (last_close, priced, 2, "T6.9")],
 )  # fmt: skip
 def test_the_run_says_its_user_functions_were_not_probed(
-    package: Path, project: Path, signal: Any, count: int, waits: str | None
+    package: Path, project: Path, signal: Any, among: Any, count: int, waits: str | None
 ) -> None:
     """#919 Decisions, 34: in `checks` of the manifest, and in `assumptions`."""
-    got = prepare(daily(signal), week(package), {})
+    strategy = daily(signal)
+    if among is not None:
+        strategy = dataclasses.replace(strategy, universe=nx.universe("KR") & among)
+    got = prepare(strategy, week(package), {})
     assert got.user_functions == count
     probe = {"run": False, "user_functions": count, "waits_for": waits}
     assert got.fields["checks"] == {"truncation_probe": probe}
