@@ -6,7 +6,8 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import numpy as np
 import pyarrow.compute as pc
@@ -60,12 +61,15 @@ def test_the_runs_market_and_what_the_thin_backtest_does_not_do(
     # no universe node: [defaults] universe, "all" the snapshot's markets
     priced = strategy(universe=nx.Price.close.latest > 0)
     assert _inputs.market_of(priced, snapshot, config) == "KR"
-    abroad = configured(tmp_path, markets={"US": "USD"} | KR)
+    # 3.6: a market the snapshot does not have is E16 with the markets present
+    with pytest.raises(ConfigError, match="unknown market 'US'; snapshot markets: KR"):
+        _inputs.market_of(strategy(universe=nx.universe("US")), snapshot, config)
+    both = cast(Snapshot, SimpleNamespace(markets={"US": None, "KR": None}))
     with pytest.raises(NotImplementedError, match="several markets: KR, US"):
-        _inputs.market_of(strategy(universe=nx.universe("KR+US")), snapshot, abroad)
-    # one market is market_local whatever the clock, here KR_close (5.1.3)
-    assert abroad.values["defaults"]["clock"] == "KR_close"
-    assert _inputs.market_of(strategy(universe=nx.universe("US")), snapshot, abroad) == "US"
+        _inputs.market_of(strategy(universe=nx.universe("KR+US")), both, config)
+    # one market is market_local whatever the clock, here US_close (5.1.3)
+    abroad = configured(tmp_path, '[defaults]\nclock = "US_close"\n', markets={"US": "USD"} | KR)
+    assert _inputs.market_of(strategy(), both, abroad) == "KR"
     assert _inputs.strategy_layer(strategy()) == {}
     by_id = strategy(portfolio=nx.top(2, tiebreak="id"))
     assert _inputs.strategy_layer(by_id) == {"portfolio": {"tiebreak": "id"}}
@@ -99,17 +103,54 @@ def test_the_period_is_the_settings_inside_the_segment(
     assert len(said) == 1
 
 
+def bounds(tmp_path: Path, snapshot: Snapshot, text: str,
+           asked: Mapping[str, Any] | None = None) -> tuple[str, str]:  # fmt: skip
+    calendar = snapshot.calendar("KR")
+    days = calendar.dates.astype("datetime64[D]")
+    first, last = _inputs.period(configured(tmp_path, text, asked), calendar)
+    return str(days[first]), str(days[last])
+
+
+def test_a_segments_bound_that_is_no_session_warns_of_nothing(
+    tmp_path: Path, snapshot: Snapshot, recwarn: pytest.WarningsRecorder
+) -> None:
+    """2020-02-01 and 2020-03-29 are no sessions: the segment's, not the person's given days."""
+    text = (
+        '[split]\nsegments = {train = ["2020-02-01", "2020-03-29"]}\n'
+        '[defaults]\nstart = "2020-01-02"\nend = "2020-05-29"\n'
+    )
+    assert bounds(tmp_path, snapshot, text) == ("2020-02-03", "2020-03-27")
+    assert not recwarn.list
+
+
+def test_all_is_the_union_of_the_segments(tmp_path: Path, snapshot: Snapshot) -> None:
+    one = '[split]\ndefault_segment = "all"\nsegments = {a = ["2020-02-03", "2020-03-31"]'
+    assert bounds(tmp_path, snapshot, one + "}\n") == ("2020-02-03", "2020-03-31")
+    with pytest.raises(ConfigError, match="end 2020-05-29 is outside the segment all"):
+        bounds(tmp_path, snapshot, one + "}\n", {"defaults": {"end": "2020-05-29"}})
+    joined = one + ', b = ["2020-04-01", "2020-05-29"]}\n'
+    assert bounds(tmp_path, snapshot, joined) == ("2020-02-03", "2020-05-29")
+    gap = one + ', b = ["2020-05-04", "2020-05-29"]}\n'
+    with pytest.raises(NotImplementedError, match="a gap between the segments"):
+        bounds(tmp_path, snapshot, gap)
+    for word in ("latest", "start"):  # as both bounds, which the settings take
+        with pytest.raises(NotImplementedError, match='a start = "latest" or an end'):
+            bounds(tmp_path, snapshot, "", {"defaults": {"start": word, "end": word}})
+
+
 def test_a_period_with_no_decision_is_refused(tmp_path: Path, snapshot: Snapshot) -> None:
     calendar = snapshot.calendar("KR")
     asked = {"defaults": {"start": "2020-01-06", "end": "2020-01-17"}}
     rows = _inputs.period(configured(tmp_path, asked=asked), calendar)
     with pytest.raises(ConfigError) as refused:  # Decision 27's words
-        _inputs.decisions(strategy(), calendar, "KR", rows, "KR_close")
+        _inputs.decisions(strategy(), snapshot, "KR", rows)
     text = str(refused.value)
     assert "no decision of the schedule from 2020-01-06 to 2020-01-17 in KR" in text
     assert "a run starts at its first decision (5.6.9)" in text
     assert "choose a longer period or a schedule that decides in it" in text
-    daily = _inputs.decisions(strategy(rebalance=nx.daily()), calendar, "KR", rows, "KR_close")
+    daily = _inputs.decisions(strategy(rebalance=nx.daily()), snapshot, "KR", rows)
+    assert (daily.calendar_id, daily.clock) == (calendar.calendar_id, "KR_close") == (
+        "XKRX", "KR_close")  # fmt: skip
     assert (daily.start, daily.end, len(daily.session_dates)) == (
         dt.date(2020, 1, 6), dt.date(2020, 1, 17), 10)  # fmt: skip
 
@@ -119,7 +160,7 @@ def decide(tmp_path: Path, snapshot: Snapshot, s: nx.Strategy, text: str = "",
     config = configured(tmp_path, text, strategy=_inputs.strategy_layer(s))
     calendar = snapshot.calendar("KR")
     rows = _inputs.period(config, calendar)
-    grid = _inputs.decisions(s, calendar, "KR", rows, "KR_close")
+    grid = _inputs.decisions(s, snapshot, "KR", rows)
     found, _ = _inputs.targets(s, snapshot, config, grid, params or {}, schema_registry)
     return found, grid
 
@@ -146,7 +187,8 @@ def test_targets_take_the_params_and_the_projects_tie_break(
     assert picked(mine) == picked(found)
     size = nx.param(2, name="n")
     sized = strategy(portfolio=nx.top(size))
-    assert len(picked(decide(tmp_path, snapshot, sized, params={"n": 3})[0])) == 3
+    three = {"n": np.int64(3)}  # NumPy's whole numbers are whole numbers
+    assert len(picked(decide(tmp_path, snapshot, sized, params=three)[0])) == 3
     for params, said in (({"m": 3}, "m is not a parameter of"), ({"n": -1}, "n = -1 is not")):
         with pytest.raises(ConfigError, match=said):
             decide(tmp_path, snapshot, sized, params=params)

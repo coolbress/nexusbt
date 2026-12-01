@@ -5,8 +5,8 @@ backtest does not do stops here; its E18s come with the refusals' pull request."
 from __future__ import annotations
 
 import dataclasses
-import datetime as dt
 from collections.abc import Callable, Mapping
+from numbers import Integral
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -15,6 +15,7 @@ from nexusbt import pipeline
 from nexusbt.api import _pipeline
 from nexusbt.config._places import Place
 from nexusbt.contracts import ConfigError, DecisionGrid, FactorFrame, Param
+from nexusbt.data import decision_grid
 from nexusbt.portfolio import build_targets
 
 if TYPE_CHECKING:
@@ -39,6 +40,7 @@ def market_of(strategy: Strategy, snapshot: Snapshot, config: Config) -> str:
     """The one market the strategy's `universe=` names (3.7), `[defaults] universe`'s where it
     names none. A strategy of one market is `market_local` whatever the clock (5.1.3)."""
     nodes = _pipeline._nodes([strategy.universe])
+    _pipeline._known_markets(nodes, snapshot)
     named = [m for t in nodes if t.op == "universe" for m in dict(t.params)["markets"]]
     named = named or config.values["defaults"]["universe"].split("+")
     markets = sorted(snapshot.markets) if "all" in named else sorted(set(named))
@@ -49,14 +51,20 @@ def market_of(strategy: Strategy, snapshot: Snapshot, config: Config) -> str:
 
 def period(config: Config, calendar: Calendar) -> tuple[int, int]:
     """The rows of the first and last session of the run: `[defaults] start` and `end` inside
-    the segment (3.8). A `start` or `end` the command line or `backtest()` gave only narrows
-    the segment: outside it is E16."""
+    the segment (3.8), `all` the union of the segments (6.1). A `start` or `end` the command
+    line or `backtest()` gave only narrows the segment: outside it is E16."""
     values = config.values
-    name = values["split"]["default_segment"]
-    low, high = ("start", "latest") if name == "all" else values["split"]["segments"][name]
+    asked = values["defaults"]
+    if asked["start"] == "latest" or asked["end"] == "start":
+        raise NotImplementedError('a start = "latest" or an end = "start"')
+    name, segments = values["split"]["default_segment"], values["split"]["segments"]
+    parts = list(segments.values()) if name == "all" else [segments[name]]
+    lows, highs = [p[0] for p in parts], [p[1] for p in parts]
+    low = "start" if "start" in lows else min(lows)
+    high = "latest" if "latest" in highs else max(highs)
     for key in ("start", "end"):
         places = config.given.get(f"defaults.{key}", ())
-        day = values["defaults"][key]
+        day = asked[key]
         outside = day not in ("start", "latest") and not (
             (low == "start" or day >= low) and (high == "latest" or day <= high)
         )
@@ -68,42 +76,49 @@ def period(config: Config, calendar: Calendar) -> tuple[int, int]:
                 more="spec 3.8", layer=f"config — argument {key}={day}",
             )  # fmt: skip
     dates = calendar.dates.astype("datetime64[D]")
-    lows = [d for d in (values["defaults"]["start"], low) if d not in ("start", "latest")]
-    highs = [d for d in (values["defaults"]["end"], high) if d not in ("start", "latest")]
+    lows = [d for d in (asked["start"], low) if d not in ("start", "latest")]
+    highs = [d for d in (asked["end"], high) if d not in ("start", "latest")]
     first = max(lows, default=str(dates[0]))
     last = min(highs, default=str(dates[-1]))
     row = int(np.searchsorted(dates, np.datetime64(first), "left"))
     end_row = int(np.searchsorted(dates, np.datetime64(last), "right")) - 1
     if row > end_row:
         return calendar.align(first, last)  # raises: E16, no session in the period
-    # A day a person gave is aligned with its E9 notice (5.1.6); a default's is its session
-    if "defaults.start" not in config.given:
+    covered = np.zeros(len(dates), bool)
+    for part_low, part_high in parts:
+        inside = np.ones(len(dates), bool)
+        if part_low not in ("start", "latest"):
+            inside &= dates >= np.datetime64(part_low)
+        if part_high not in ("start", "latest"):
+            inside &= dates <= np.datetime64(part_high)
+        covered |= inside
+    if not covered[row : end_row + 1].all():
+        raise NotImplementedError("a period across a gap between the segments of 'all'")
+    # The day that bounds the run, where a person gave it, is aligned with its E9 notice
+    # (5.1.6); a segment's or a default's bound is taken as its session
+    if "defaults.start" not in config.given or asked["start"] != first:
         first = str(dates[row])
-    if "defaults.end" not in config.given:
+    if "defaults.end" not in config.given or asked["end"] != last:
         last = str(dates[end_row])
     return calendar.align(first, last)
 
 
-def decisions(strategy: Strategy, calendar: Calendar, market: str,
-              rows: tuple[int, int], clock: str) -> DecisionGrid:  # fmt: skip
-    """The schedule's decisions from `rows[0]` to `rows[1]`; none is E16 before the run, and
-    no run is recorded (#919 Decisions, 27)."""
-    first, last = rows
-    found = strategy.rebalance.rows(calendar)
-    found = found[(found >= first) & (found <= last)]
-    days = calendar.dates.astype("datetime64[D]").tolist()
-    if not found.size:
-        start, end = days[first], days[last]
+def decisions(
+    strategy: Strategy, snapshot: Snapshot, market: str, rows: tuple[int, int]
+) -> DecisionGrid:
+    """The schedule's decisions from `rows[0]` to `rows[1]` on the market's own calendar
+    (5.1.3); none is E16 before the run, and no run is recorded (#919 Decisions, 27)."""
+    days = snapshot.calendar(market).dates.astype("datetime64[D]").tolist()
+    start, end = days[rows[0]], days[rows[1]]
+    grid = decision_grid(snapshot, strategy.rebalance, start, end, clock=f"{market}_close")
+    if not grid.session_dates:
         raise ConfigError(
             what=f"no decision of the schedule from {start} to {end} in {market}",
             where="arguments start and end", why="a run starts at its first decision (5.6.9)",
             fix="choose a longer period or a schedule that decides in it",
             more="spec 5.6.9", layer=f"config — argument start={start}",
         )  # fmt: skip
-    ready = calendar.ready[found].astype("datetime64[us]").tolist()
-    return DecisionGrid(market, calendar.market, clock, days[first], days[last],
-                        tuple(days[r] for r in found),
-                        tuple(t.replace(tzinfo=dt.UTC) for t in ready))  # fmt: skip
+    return grid
 
 
 def _size(strategy: Strategy, params: Mapping[str, Any]) -> int:
@@ -111,7 +126,7 @@ def _size(strategy: Strategy, params: Mapping[str, Any]) -> int:
     parameter of the strategy is E16 (3.7)."""
     known = strategy.params
     for name, value in params.items():
-        right = name in known and isinstance(value, int) and not isinstance(value, bool)
+        right = name in known and isinstance(value, Integral) and not isinstance(value, bool)
         if not right or value < 0:
             have = ", ".join(sorted(known)) or "none"
             what = f"{name} is not a parameter of {strategy.name}"
@@ -127,8 +142,7 @@ def _size(strategy: Strategy, params: Mapping[str, Any]) -> int:
     if not isinstance(n, Param):
         return n
     name = next(k for k, p in known.items() if p is n)
-    size: int = params.get(name, n.default)
-    return size
+    return int(params.get(name, n.default))
 
 
 def targets(strategy: Strategy, snapshot: Snapshot, config: Config, grid: DecisionGrid,
