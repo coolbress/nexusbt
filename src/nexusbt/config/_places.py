@@ -1,0 +1,93 @@
+"""The places a setting comes from (3.11), and what a run's manifest records of them (5.9.2;
+#919 Decisions, 8 to 12)."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from enum import StrEnum
+from typing import Any
+
+
+class Place(StrEnum):
+    """3.11's words, but for `preset`: `realistic` chooses no value, and `zipline`'s values
+    come with its ticket (T3.15a)."""
+
+    CLI = "CLI"
+    BACKTEST = "backtest()"
+    STRATEGY = "strategy"
+    FILE = "nexusbt.toml"
+    DEFAULT = "default"
+
+
+#: The keys 3.11 gives a path or a folder to.
+PATHS = frozenset({
+    "data.root", "data.path", "runs.dir", "live.book_dir", "live.orders_dir",
+    "costs.table", "costs.provisional_table",
+})  # fmt: skip
+LOCAL, FOLDER = "<local path>", "<folder name>"
+
+
+def _takes_a_name_or_a_path(key: str) -> bool:
+    """A snapshot's id, or a benchmark's instrument, symbol or series: a path can be written
+    in either (the code joins `[data] snapshot` to the root)."""
+    return key == "data.snapshot" or key.startswith("benchmarks.")
+
+
+def plain(value: Any) -> Any:
+    """A policy member as its 3.11 string, inside lists and tables too."""
+    if isinstance(value, dict):
+        return {k: plain(x) for k, x in value.items()}
+    if isinstance(value, list):
+        return [plain(x) for x in value]
+    return str(value) if isinstance(value, StrEnum) else value
+
+
+def _json(value: Any) -> Any:
+    """`value` as JSON holds it. What `plain` leaves that is not one: a default the same in
+    every market, read as its number, and the rules pack's default, as "<rules pack>"."""
+    value = plain(value)
+    if value is None or isinstance(value, dict | list | bool | int | float | str):
+        return value
+    return getattr(value, "value", repr(value))
+
+
+def _shared(key: str, value: Any, place: Place, default: Any) -> Any:
+    """`value` as the manifest, which a person may hand to someone else, writes it (5.9.2):
+    nothing that shows this machine's paths, account or folders."""
+    if key == "project.name" and place is Place.DEFAULT:
+        return FOLDER
+    if key in PATHS and value not in (default, None, ""):
+        return LOCAL
+    if _takes_a_name_or_a_path(key) and isinstance(value, str) and re.search(r"[/\\]|^~", value):
+        return LOCAL
+    return _json(value)
+
+
+def record(
+    values: Mapping[str, Mapping[str, Any]],
+    given: Mapping[str, tuple[tuple[Place, Any], ...]],
+    defaults: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """The manifest's `config`, every setting's applied value and its place, and
+    `config_overrides`, each value a closer place replaced with a different one, the closest
+    first. `given`: per `table.key`, the places that gave it from the farthest, each with its
+    value as validated. Values are compared before they are masked."""
+    config: dict[str, Any] = {}
+    overrides = []
+    for table, keys in values.items():
+        for name, value in keys.items():
+            key = f"{table}.{name}"
+            places = given.get(key, ())
+            place = places[-1][0] if places else Place.DEFAULT
+            default = defaults.get(table, {}).get(name)
+            entry = {"value": _shared(key, value, place, default), "place": str(place)}
+            config[key] = entry
+            replaced = [
+                {"value": _shared(key, was, at, default), "place": str(at)}
+                for at, was in reversed(places[:-1])
+                if was != places[-1][1]
+            ]
+            if replaced:
+                overrides.append({"key": key, **entry, "replaced": replaced})
+    return {"config": config, "config_overrides": overrides}
