@@ -170,10 +170,12 @@ def test_an_error_names_the_place_that_gave_the_value(toml: Any) -> None:
     with pytest.raises(ConfigError) as refused:
         load_config(overrides=bad)
     assert refused.value.layer == told[0]
-    # the nearer place names it: the command line's end over the strategy's
-    dates = {"defaults": {"start": "2021-01-01", "end": "2022-01-01"}}
-    nearer = layer(None, (CLI, {"defaults": {"end": "2020-01-01"}}), strategy=dates)
-    assert nearer[1] == "overrides [defaults] end"
+    # one value from both places of the run: the one the manifest records names it, the first
+    end = {"defaults": {"end": "2020-01-01"}}
+    late = {"defaults": {"start": "2021-01-01"}}
+    for places, where in (((CLI, BACKTEST), "overrides [defaults] end"),
+                          ((BACKTEST, CLI), "argument end")):  # fmt: skip
+        assert layer(None, *((p, end) for p in places), strategy=late)[1] == where
     # the file's own key stays the file's, also beside an argument for the other key
     path = toml('[defaults]\nend = "2020-01-01"\n')
     other = layer(path, (BACKTEST, {"defaults": {"start": "2021-01-01"}}))

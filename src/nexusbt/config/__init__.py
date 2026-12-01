@@ -72,7 +72,8 @@ _HIDDEN = _Hidden()  # a secret key's value, never echoed in an error
 _NONE: Any = object()  # no value to show (a key's value may itself be None)
 _NO_CODE: Mapping[str, Any] = MappingProxyType({})  # no `overrides`: every value from the file
 #: The settings an argument gives, by its place, each with the argument's name as 3.7 and
-#: 3.8 write it. A value of one of these places is named by its argument in an error.
+#: 3.8 write it. A value of one of these places is named by its argument in an error. The
+#: `costs=`, `execution=` and `sizing=` objects are not here: nothing reads them yet.
 _ARGUMENTS: Mapping[Place, Mapping[str, str]] = {
     Place.STRATEGY: {"portfolio.tiebreak": "tiebreak"},
     Place.BACKTEST: {
@@ -678,14 +679,12 @@ def _load_layers(
                 code.setdefault(table, {}).update(said)
             for key in said:
                 dotted, found = f"{table}.{key}", (at, copy.deepcopy(values[table][key]))
-                if dotted in mine.names:  # the nearest giving names it
-                    code.names[dotted] = mine.names[dotted]
-                else:
-                    code.names.pop(dotted, None)
+                first = found if at is Place.STRATEGY else at_run.setdefault(dotted, found)
+                if first is found:  # errors name the place `given` records: "" is no argument
+                    code.names[dotted] = mine.names.get(dotted, "")
                 if at is Place.STRATEGY:
                     places.setdefault(dotted, []).append(found)
                     continue
-                first = at_run.setdefault(dotted, found)
                 if first is found:
                     continue
                 if not same(dotted, first[1], found[1], m, DEFAULTS.get(table, {}).get(key)):
