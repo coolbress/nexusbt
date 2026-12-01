@@ -412,12 +412,15 @@ def _merge(
 ) -> None:
     for table, keys in given.items():
         schema = SCHEMA[_known(table, SCHEMA, "[", code=code)]
+        if keys is None:  # not given, once its name is known to be one of 3.11's
+            continue
         for key, value in _apply(f"[{table}]", is_(dict), keys, m, code).items():
             where = f"[{table}] {key}"
             if "*" in schema:
                 _apply(where, _market, key, m, code)
             name = "*" if "*" in schema else _known(key, schema, f"[{table}] ", value, code)
-            values[table][key] = _apply(where, schema[name][1], _iso(value), m, code)
+            if value is not None:  # None is not given, in every place (3.11)
+                values[table][key] = _apply(where, schema[name][1], _iso(value), m, code)
 
 
 @dataclass(frozen=True, slots=True)
@@ -597,21 +600,6 @@ def load_config(
     return _load_layers(path, run=[(Place.CLI, overrides or {})], markets=markets)
 
 
-def _set(layer: Mapping[str, Any]) -> dict[str, Any]:
-    """`layer` without what it does not give: None is not given, in every place (3.11). A
-    name that is no table or key of 3.11 stays, None or not, to be refused."""
-
-    def given(table: str, key: str, value: Any) -> bool:
-        keys = SCHEMA.get(table, {})
-        return value is not None or not (key in keys or "*" in keys)
-
-    return {
-        t: {k: x for k, x in v.items() if given(t, k, x)} if isinstance(v, Mapping) else v
-        for t, v in layer.items()
-        if v is not None or t not in SCHEMA
-    }
-
-
 def _twice(key: str, first: tuple[Place, Any], second: tuple[Place, Any]) -> NoReturn:
     (at, was), (then, now) = first, second
     table, name = key.split(".", 1)
@@ -651,14 +639,16 @@ def _load_layers(
         for table, keys in given.items()
         for key in keys
     }
-    layers = [(Place.STRATEGY, _set(strategy or {})), *((at, _set(x)) for at, x in run)]
+    layers = [(Place.STRATEGY, strategy or {}), *run]
     code: dict[str, Any] = {}  # what code and the command line gave, which errors name
     at_run: dict[str, tuple[Place, Any]] = {}  # one height, whichever of its places gave it
     for at, layer in layers:
         _merge(values, layer, m, layer)
         for table, keys in layer.items():
-            code.setdefault(table, {}).update(keys)
-            for key in keys:
+            said = {k: x for k, x in (keys or {}).items() if x is not None}
+            if said:
+                code.setdefault(table, {}).update(said)
+            for key in said:
                 dotted, found = f"{table}.{key}", (at, copy.deepcopy(values[table][key]))
                 if at is Place.STRATEGY:
                     places.setdefault(dotted, []).append(found)

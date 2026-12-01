@@ -155,9 +155,16 @@ def test_none_means_not_given(toml: Any) -> None:
     assert one.values["defaults"]["capital"] == 5
     # a market's key given None is not given either; a misspelt name is refused even so
     assert replaced(load_config(None, {"benchmarks": {"KR": None}}, markets=KR)) == {}
-    for misspelt in ({"execution": {"att": None}}, {"exeuction": None}):
-        with pytest.raises(ConfigError, match="is not a key"):
-            load_config(None, misspelt)
+    for misspelt, said in (
+        ({"execution": {"att": None}}, "is not a key"),
+        ({"exeuction": None}, "is not a key"),
+        ({"benchmarks": {"KRR": None}}, "unknown market KRR"),
+        ({"rounding": {"XX": None}}, "unknown market XX"),
+    ):
+        with pytest.raises(ConfigError, match=said):
+            load_config(None, misspelt, markets=KR)
+    # None is nothing written: a margin-only key left None on a cash account is no E16
+    load_config(None, {"account": {"initial_margin": None}})
 
 
 def test_same_key_twice_at_one_height_E16(toml: Any) -> None:  # noqa: N802 - plan T3.13c's name
