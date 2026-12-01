@@ -109,10 +109,12 @@ def period(config: Config, calendar: Calendar) -> tuple[int, int]:
 
 
 def decisions(
-    strategy: Strategy, snapshot: Snapshot, market: str, rows: tuple[int, int]
+    strategy: Strategy, snapshot: Snapshot, config: Config, market: str, rows: tuple[int, int]
 ) -> DecisionGrid:
     """The schedule's decisions from `rows[0]` to `rows[1]` on the market's own calendar
-    (5.1.3); none is E16 before the run, and no run is recorded (#919 Decisions, 27)."""
+    (5.1.3); none is E16 before the run, and no run is recorded (#919 Decisions, 27). The
+    grid's `clock`, and so each `decision_id`, is the settings' resolved one, as the manifest
+    fixes it, also where it names another market's close (29)."""
     days = snapshot.calendar(market).dates.astype("datetime64[D]").tolist()
     start, end = days[rows[0]], days[rows[1]]
     grid = decision_grid(snapshot, strategy.rebalance, start, end, clock=f"{market}_close")
@@ -123,7 +125,7 @@ def decisions(
             fix="choose a longer period or a schedule that decides in it",
             more="spec 5.6.9", layer=f"config — argument start={start}",
         )  # fmt: skip
-    return grid
+    return dataclasses.replace(grid, clock=config.values["defaults"]["clock"])
 
 
 def _size(strategy: Strategy, params: Mapping[str, Any]) -> int:
