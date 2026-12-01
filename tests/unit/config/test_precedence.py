@@ -4,6 +4,7 @@ printed line, is T3.13d's. The decisions named are #919's."""
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ from typing import Any
 import pytest
 
 from nexusbt.config import DEFAULTS, Config, _load_layers, _manifest_settings, load_config
-from nexusbt.config._places import Place
+from nexusbt.config._places import BY_MARKET, Place
 from nexusbt.contracts import ConfigError
 
 pytestmark = pytest.mark.unit
@@ -116,6 +117,11 @@ def test_manifest_masks_what_would_show_this_machine(
     assert shown["config"]["project.name"] == {"value": "mine", "place": "CLI"}
     assert "someone" not in json.dumps(shown)
 
+    # Decision 13: a data file's name too, and a code with a slash, which cannot be told apart
+    for series in ("someone_series.csv", "SOMEONE.PARQUET", "BRK/B", "..\\someone"):
+        written = _manifest_settings(run(None, (CLI, {"benchmarks": {"KR": series}})))
+        assert written["config"]["benchmarks.KR"]["value"] == "<local path>", series
+
     plain = {"data": {"snapshot": "20261027-143144"}, "benchmarks": {"KR": "KR:T00001"}}
     kept = _manifest_settings(run(None, (CLI, plain)))["config"]
     assert kept["data.snapshot"]["value"] == "20261027-143144"
@@ -194,6 +200,32 @@ def test_same_key_twice_at_one_height_E16(toml: Any) -> None:  # noqa: N802 - pl
     found = _manifest_settings(again)
     assert found["config"]["defaults.capital"] == {"value": 100_000_000, "place": "backtest()"}
     assert found["config_overrides"] == []
+    # Decision 14: a number for every market and a table by market, compared market by market
+    keys = (("account", "cash_rate_bps"), ("account", "debit_rate_bps"),
+            ("execution", "min_trade_value"))  # fmt: skip
+    spec = (Path(__file__).parents[3] / "docs/spec/engine-spec-v3.4.md").read_text("utf-8")
+    assert BY_MARKET == {  # the keys 3.11's table types so
+        f"{t}.{k}" for t, k in re.findall(r"\| `\[(\w+)\] (\w+)` \| float or \{MARKET", spec)
+    } == {f"{t}.{k}" for t, k in keys}  # fmt: skip
+    for table, key in keys:
+        number: dict[str, dict[str, object]] = {table: {key: 5}}
+        by_market = {table: {key: {"KR": 5}}}
+        margin = 'type = "margin"\n' if key == "debit_rate_bps" else ""  # its one account
+        if margin:
+            number[table]["type"] = "margin"
+        path = toml(f"[{table}]\n{margin}{key} = 5\n")
+        assert replaced(run(path, (BACKTEST, by_market))) == {}
+        one = run(None, (CLI, number), (BACKTEST, by_market))  # no E16, as first written
+        shown = _manifest_settings(one)["config"][f"{table}.{key}"]
+        assert shown == {"value": 5, "place": "CLI"}
+        assert one.values[table][key] == 5
+        # with a second market the table leaves it at the default, 0: another value
+        two = {"KR": "KRW", "US": "USD"}
+        other = _load_layers(path, run=[(BACKTEST, by_market)], markets=two)
+        assert replaced(other) == {f"{table}.{key}": [(5, "nexusbt.toml")]}
+        with pytest.raises(ConfigError, match="is given twice, differently"):
+            _load_layers(None, run=[(CLI, number), (BACKTEST, by_market)], markets=two)
+
     # three places, the farthest already the applied value: only the one between was replaced
     back = run(
         toml("[defaults]\ncapital = 100\n"),

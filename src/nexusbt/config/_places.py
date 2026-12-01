@@ -26,12 +26,30 @@ PATHS = frozenset({
     "costs.table", "costs.provisional_table",
 })  # fmt: skip
 LOCAL, FOLDER = "<local path>", "<folder name>"
+#: The keys 3.11 takes as one number for every market or as a table by market.
+BY_MARKET = frozenset({
+    "account.cash_rate_bps", "account.debit_rate_bps", "execution.min_trade_value",
+})  # fmt: skip
+#: What shows a path where an id or a name is read too: a separator, `~`, a data file's end.
+_A_PATH = re.compile(r"[/\\]|^~|\.(csv|parquet)$", re.IGNORECASE)
 
 
 def _takes_a_name_or_a_path(key: str) -> bool:
     """A snapshot's id, or a benchmark's instrument, symbol or series: a path can be written
     in either (the code joins `[data] snapshot` to the root)."""
     return key == "data.snapshot" or key.startswith("benchmarks.")
+
+
+def same(key: str, one: Any, other: Any, markets: tuple[str, ...], default: Any) -> bool:
+    """Whether two givings of `key` are one value, as validated. A key written as one number
+    or as a table by market is compared market by market, a market the table leaves out at
+    the key's default (#919 Decisions, 10 and 14)."""
+    if key in BY_MARKET and markets:
+        one, other = (
+            {m: v.get(m, default) if isinstance(v, dict) else v for m in markets}
+            for v in (one, other)
+        )
+    return bool(one == other)
 
 
 def plain(value: Any) -> Any:
@@ -59,7 +77,7 @@ def _shared(key: str, value: Any, place: Place, default: Any) -> Any:
         return FOLDER
     if key in PATHS and value not in (default, None, ""):
         return LOCAL
-    if _takes_a_name_or_a_path(key) and isinstance(value, str) and re.search(r"[/\\]|^~", value):
+    if _takes_a_name_or_a_path(key) and isinstance(value, str) and _A_PATH.search(value):
         return LOCAL
     return _json(value)
 
@@ -68,6 +86,7 @@ def record(
     values: Mapping[str, Mapping[str, Any]],
     given: Mapping[str, tuple[tuple[Place, Any], ...]],
     defaults: Mapping[str, Mapping[str, Any]],
+    markets: tuple[str, ...],
 ) -> dict[str, Any]:
     """The manifest's `config`, every setting's applied value and its place, and
     `config_overrides`, each value a closer place replaced with a different one, the closest
@@ -86,7 +105,7 @@ def record(
             replaced = [
                 {"value": _shared(key, was, at, default), "place": str(at)}
                 for at, was in reversed(places[:-1])
-                if was != places[-1][1]
+                if not same(key, was, places[-1][1], markets, default)
             ]
             if replaced:
                 overrides.append({"key": key, **entry, "replaced": replaced})

@@ -15,7 +15,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NoReturn
 
-from nexusbt.config._places import Place, plain, record
+from nexusbt.config._places import Place, plain, record, same
 from nexusbt.contracts import (
     AccountTypePolicy,
     BandEntriesPolicy,
@@ -450,7 +450,7 @@ def _manifest_settings(config: Config) -> dict[str, Any]:
             for market in config.markets:
                 values[table].setdefault(market, keys["*"][0])
                 defaults[table][market] = keys["*"][0]
-    return record(values, config.given, defaults)
+    return record(values, config.given, defaults, config.markets)
 
 
 def _data_root(root: str | None, package: str | None, code: Mapping[str, Any]) -> str | None:
@@ -654,8 +654,11 @@ def _load_layers(
                     places.setdefault(dotted, []).append(found)
                     continue
                 first = at_run.setdefault(dotted, found)
-                if first[1] != found[1]:
+                if first is found:
+                    continue
+                if not same(dotted, first[1], found[1], m, DEFAULTS.get(table, {}).get(key)):
                     _twice(dotted, first, found)
+                values[table][key] = copy.deepcopy(first[1])  # as written at the place recorded
     for dotted, found in at_run.items():
         places.setdefault(dotted, []).append(found)
     written = {k for src in (given, code) for k in src.get("account", {})} & _MARGIN_ONLY
