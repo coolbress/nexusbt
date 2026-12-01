@@ -67,7 +67,7 @@ def test_the_runs_market_and_what_the_thin_backtest_does_not_do(
     both = cast(Snapshot, SimpleNamespace(markets={"US": None, "KR": None}))
     with pytest.raises(NotImplementedError, match="several markets: KR, US"):
         _inputs.market_of(strategy(universe=nx.universe("KR+US")), both, config)
-    # one market is market_local whatever the clock, here US_close (5.1.3)
+    # one market of a snapshot of two, beside a clock of the other: no refusal (5.1.3)
     abroad = configured(tmp_path, '[defaults]\nclock = "US_close"\n', markets={"US": "USD"} | KR)
     assert _inputs.market_of(strategy(), both, abroad) == "KR"
     assert _inputs.strategy_layer(strategy()) == {}
@@ -133,6 +133,15 @@ def test_all_is_the_union_of_the_segments(tmp_path: Path, snapshot: Snapshot) ->
     gap = one + ', b = ["2020-05-04", "2020-05-29"]}\n'
     with pytest.raises(NotImplementedError, match="a gap between the segments"):
         bounds(tmp_path, snapshot, gap)
+    # a bound inside the gap leaves one piece to run; as an argument it is outside the segment
+    later = gap + '[defaults]\nstart = "2020-04-01"\n'
+    assert bounds(tmp_path, snapshot, later) == ("2020-05-04", "2020-05-29")
+    with pytest.raises(ConfigError, match="no KR session in the segment all"):
+        bounds(tmp_path, snapshot, later + 'end = "2020-04-15"\n')
+    with pytest.raises(ConfigError, match="start 2020-05-02 is outside the segment all"):
+        bounds(tmp_path, snapshot, gap, {"defaults": {"start": "2020-05-02"}})
+    with pytest.raises(NotImplementedError, match='a start = "latest" or an end'):
+        bounds(tmp_path, snapshot, one + ', b = ["latest", "latest"]}\n')
     for word in ("latest", "start"):  # as both bounds, which the settings take
         with pytest.raises(NotImplementedError, match='a start = "latest" or an end'):
             bounds(tmp_path, snapshot, "", {"defaults": {"start": word, "end": word}})

@@ -50,40 +50,36 @@ def market_of(strategy: Strategy, snapshot: Snapshot, config: Config) -> str:
 
 
 def period(config: Config, calendar: Calendar) -> tuple[int, int]:
-    """The rows of the first and last session of the run: `[defaults] start` and `end` inside
-    the segment (3.8), `all` the union of the segments (6.1). A `start` or `end` the command
-    line or `backtest()` gave only narrows the segment: outside it is E16."""
+    """The rows of the first and last session of the run: `[defaults] start` and `end` met
+    with the segment (3.8), `all` the union of the segments (6.1). A `start` or `end` the
+    command line or `backtest()` gave only narrows the segment: outside it is E16."""
     values = config.values
     asked = values["defaults"]
-    if asked["start"] == "latest" or asked["end"] == "start":
-        raise NotImplementedError('a start = "latest" or an end = "start"')
     name, segments = values["split"]["default_segment"], values["split"]["segments"]
     parts = list(segments.values()) if name == "all" else [segments[name]]
-    lows, highs = [p[0] for p in parts], [p[1] for p in parts]
-    low = "start" if "start" in lows else min(lows)
-    high = "latest" if "latest" in highs else max(highs)
+    reversed_word = any(low == "latest" or high == "start" for low, high in parts)
+    if reversed_word or asked["start"] == "latest" or asked["end"] == "start":
+        raise NotImplementedError('a start = "latest" or an end = "start"')
+    said = " and ".join(f"{low} to {high}" for low, high in parts)
     for key in ("start", "end"):
         places = config.given.get(f"defaults.{key}", ())
         day = asked[key]
-        outside = day not in ("start", "latest") and not (
+        outside = day not in ("start", "latest") and not any(
             (low == "start" or day >= low) and (high == "latest" or day <= high)
+            for low, high in parts
         )
         if places and places[-1][0] in (Place.CLI, Place.BACKTEST) and outside:
             raise ConfigError(
-                what=f"{key} {day} is outside the segment {name}, {low} to {high}",
+                what=f"{key} {day} is outside the segment {name}, {said}",
                 where=f"argument {key}", why="start and end only narrow the segment (3.8)",
                 fix="choose a day inside the segment, or another segment",
                 more="spec 3.8", layer=f"config — argument {key}={day}",
             )  # fmt: skip
     dates = calendar.dates.astype("datetime64[D]")
-    lows = [d for d in (asked["start"], low) if d not in ("start", "latest")]
-    highs = [d for d in (asked["end"], high) if d not in ("start", "latest")]
-    first = max(lows, default=str(dates[0]))
-    last = min(highs, default=str(dates[-1]))
+    first = str(dates[0]) if asked["start"] == "start" else asked["start"]
+    last = str(dates[-1]) if asked["end"] == "latest" else asked["end"]
     row = int(np.searchsorted(dates, np.datetime64(first), "left"))
     end_row = int(np.searchsorted(dates, np.datetime64(last), "right")) - 1
-    if row > end_row:
-        return calendar.align(first, last)  # raises: E16, no session in the period
     covered = np.zeros(len(dates), bool)
     for part_low, part_high in parts:
         inside = np.ones(len(dates), bool)
@@ -92,14 +88,23 @@ def period(config: Config, calendar: Calendar) -> tuple[int, int]:
         if part_high not in ("start", "latest"):
             inside &= dates <= np.datetime64(part_high)
         covered |= inside
-    if not covered[row : end_row + 1].all():
+    run = row + np.flatnonzero(covered[row : end_row + 1])
+    if not run.size:
+        raise ConfigError(
+            what=f"no {calendar.market} session in the segment {name}, {said}, from"
+            f" {first} to {last}",
+            where="arguments start and end", why="a run needs one session or more (5.1.6)",
+            fix="choose a period inside the segment, or another segment",
+            more="spec 5.1.6", layer=f"config — argument start={first}",
+        )  # fmt: skip
+    if run[-1] - run[0] + 1 != run.size:
         raise NotImplementedError("a period across a gap between the segments of 'all'")
-    # The day that bounds the run, where a person gave it, is aligned with its E9 notice
-    # (5.1.6); a segment's or a default's bound is taken as its session
-    if "defaults.start" not in config.given or asked["start"] != first:
-        first = str(dates[row])
-    if "defaults.end" not in config.given or asked["end"] != last:
-        last = str(dates[end_row])
+    # A person's day that bounds the run is aligned with its E9 notice (5.1.6); where the
+    # segment or a default bounds it, its session is taken as it is
+    if "defaults.start" not in config.given or run[0] != row:
+        first = str(dates[run[0]])
+    if "defaults.end" not in config.given or run[-1] != end_row:
+        last = str(dates[run[-1]])
     return calendar.align(first, last)
 
 
