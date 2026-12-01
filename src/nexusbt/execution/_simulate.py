@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from nexusbt.contracts import ID_COLUMN as ID
+from nexusbt.contracts import Phase
 from nexusbt.execution._feed import Feed
-from nexusbt.execution._loop import StepResult, step_session
+from nexusbt.execution._loop import Partial, StepResult, finish, run_phases, step_session
+from nexusbt.execution._orders import Side, Status
 
 if TYPE_CHECKING:
     import numpy.typing as npt
@@ -24,12 +26,33 @@ if TYPE_CHECKING:
 @dataclasses.dataclass(frozen=True, slots=True)
 class SimResult:
     """The run: the state after its last session, and each session's `StepResult`, in order,
-    with its calendar position. The end of the run's report (5.6.14) is T3.12's last pull
-    request's."""
+    with its calendar position. The end of the run (5.6.14): what is left, `final_open_orders`
+    and `unpaid_receivables`, which `metrics.json` holds; no forced liquidation."""
 
     state: AccountState
     sessions: tuple[int, ...]
     steps: tuple[StepResult, ...]
+    instruments: tuple[str, ...] = ()
+
+    @property
+    def final_open_orders(self) -> list[dict[str, Any]]:
+        """The orders that can still fill: their sequence, instrument, side, status and
+        remaining quantity, in the order table's order."""
+        s = self.state
+        return [{"order_seq": int(s.order_seq[k]), ID: self.instruments[s.order_instrument_idx[k]],
+                 "side": Side(int(s.order_side[k])).name.lower(),
+                 "status": Status(int(s.order_status[k])).name,
+                 "remaining_qty": int(s.order_remaining_qty[k])}
+                for k in np.flatnonzero(s.order_remaining_qty > 0).tolist()]  # fmt: skip
+
+    @property
+    def unpaid_receivables(self) -> list[dict[str, Any]]:
+        """The receivables not yet paid: instrument, amount in minor units, pay session."""
+        s = self.state
+        return [{ID: self.instruments[s.receivable_instrument_idx[k]],
+                 "amount_minor": int(s.receivable_amount_minor[k]),
+                 "pay_session": int(s.receivable_pay_session[k])}
+                for k in range(len(s.receivable_amount_minor))]  # fmt: skip
 
 
 def _day(decision_id: str) -> dt.date:
@@ -60,15 +83,21 @@ def weights(targets: TargetFrame, market: MarketView) -> dict[int, npt.NDArray[n
 
 def simulate(targets: TargetFrame, market: MarketView, config: SimConfig,
              initial: AccountState, sink: EventSink) -> SimResult:  # fmt: skip
-    """Every session of `market` from its first, `initial` the account at the run's start.
+    """Every session of `market` from its first, `initial` the account at the run's start. The
+    last session stops after `close_mark`, its decision not run (5.6.14, #918 Decisions, 9).
     `sink` receives nothing yet: the events' files are T3.14a's (#921)."""
     feed, state = Feed(market), initial
     decided = weights(targets, market)
     sessions = range(market.first, market.first + len(market.open_price))
     steps = []
     for t in sessions:
-        result = step_session(state, feed.inputs(t, state, decided.get(t)), config)
+        if t < sessions[-1]:
+            result = step_session(state, feed.inputs(t, state, decided.get(t)), config)
+        else:  # no decision: its weights are not read, nor priced
+            inputs = feed.inputs(t, state)
+            valued = run_phases(Partial(state), inputs, config, Phase.CLOSE_MARK)
+            result = finish(valued, inputs, Phase.CLOSE_MARK)
         feed.seen(result)
         steps.append(result)
         state = result.state
-    return SimResult(state, tuple(sessions), tuple(steps))
+    return SimResult(state, tuple(sessions), tuple(steps), market.instruments)

@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 import pytest
 import yaml
 
+import nexusbt.contracts as c
+import nexusbt.execution as execution
 from nexusbt.accounting import AccountState
 from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
 from nexusbt.execution import SimConfig, _step, step_session
 from nexusbt.execution._orders import Status
+from nexusbt_tds.actions import resolve
+
+OBS = {"traded": 0, "no_trade": 1, "halted": 2, "missing": 3}
 
 pytestmark = pytest.mark.golden
 
@@ -249,3 +256,64 @@ def test_G120_gap_up_shortfall() -> None:  # noqa: N802 - plan T3.5d's name
     assert set(state.order_status.tolist()) == {Status.CANCELLED}
     # By hand: 100 each, 95 bought and 5 cancelled each, 997,500 spent, 2,500 won left.
     assert (state.qty.tolist(), state.cash_minor) == ([95] * 10, 2_500)
+
+
+def test_G30() -> None:  # noqa: N802 - plan T3.12's name
+    """G-30 through `simulate` (5.6.14): the run stops after the last session's `close_mark`;
+    the sell blocked by the halt is left open, its `blocked` event carrying the 48 that carry
+    over (#914 Decisions, 21), and the dividend is left a receivable. The case gives no bar for
+    2020-01-06; the test gives it 9,500, which no expected value reads."""
+    case = yaml.safe_load((CASES / "G-30.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    name, event = given["holding"]["instrument_id"], given["event"]
+    days = tuple(dt.date(2020, 1, d) for d in (2, 3, 6, 7, 8, 9, 10, 13, 14, 15))  # XKRX
+    opens = tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in days)
+    known = dt.datetime.fromisoformat(event["ts_announced"])
+    dividend = {"event_id": "G30", "instrument_id": name, "kind": event["kind"],
+                "ts_effective": opens[days.index(dt.date.fromisoformat(event["ex_date"]))],
+                "ts_announced": known, "ts_terms_available": known, "status": event["status"],
+                "revision_of": None, "cash_per_share": float(event["cash_per_share"]),
+                "pay_date": dt.date.fromisoformat(event["pay_date"]), "pay_date_status": None,
+                "ratio_num": None, "ratio_den": None, "currency": None,
+                "gross_or_net": event["gross_or_net"]}  # fmt: skip
+    bars = {dt.date.fromisoformat(b["session_date"]): b for b in given["bars"]}
+    closes = [9_500.0, *(np.nan if bars[d]["close"] is None else float(bars[d]["close"])
+                         for d in days[3:5])]  # fmt: skip
+    status = [0, *(OBS[bars[d]["obs_status"]] for d in days[3:5])]
+    table = pa.Table.from_pylist([dividend])
+    view = c.MarketView(
+        market="KR", snapshot_id="G-30", producer="-", currency="KRW", minor_unit=0,
+        calendar=days, ts_open=opens, first=2, instruments=(name,), lot=np.ones(1, np.int64),
+        open_price=np.array([[c] for c in closes]), close_price=np.array([[c] for c in closes]),
+        obs_status=np.array([[s] for s in status], np.int8), halted_full_day=None,
+        actions=lambda ts: c.ResolvedActions(resolve(table, ts).chains),
+        close_before=np.array([9_500.0]), close_before_session=np.array([1]),
+    )  # fmt: skip
+    decision = dt.date.fromisoformat(given["targets"][0]["decision"])
+    decision_id = f"KR:{decision:%Y%m%d}:KR_close"
+    targets = c.TargetFrame(
+        pa.table({"decision_id": [decision_id], "session_date": [decision],
+                  "instrument_id": [name], "final_weight": [given["targets"][0]["weight"]]}),
+        pa.table({"decision_id": [decision_id], "n_tied_at_cutoff": pa.array([0], pa.int32())}),
+    )  # fmt: skip
+    start = replace(AccountState.start(1, given["cash_minor"]),
+                    qty=np.array([given["holding"]["qty"]]),
+                    sellable_qty=np.array([given["holding"]["qty"]]))  # fmt: skip
+    config = SimConfig(at=ExecutionAtPolicy(given["execution"]["at"]),
+                       tif=given["execution"]["tif"])  # fmt: skip
+    run = execution.simulate(targets, view, config, start, None)
+    assert view.calendar[run.sessions[-1]].isoformat() == given["last_session"]
+    [left] = run.final_open_orders
+    [owed] = run.unpaid_receivables
+    got = {"final_qty": int(run.state.qty[0]), "final_cash_minor": run.state.cash_minor,
+           "final_nav_minor": run.steps[-1].value_minor,
+           "final_open_orders": len(run.final_open_orders), "open_order_side": left["side"],
+           "open_order_remaining_qty": left["remaining_qty"],
+           "unpaid_receivables_minor": owed["amount_minor"],
+           "forced_liquidation_fills": sum(e.kind == "fill" for s in run.steps
+                                           for _, e in s.events)}  # fmt: skip
+    assert got == {row["metric"]: row["value"] for row in case["expected"]}
+    assert len(got) == len(case["expected"])
+    last = [(p.name, e.kind, e.reason, e.qty) for p, e in run.steps[-1].events]
+    assert ("OPEN", "blocked", "halted", 48) in last  # carried over, the order's remainder
+    assert view.calendar[owed["pay_session"]] == dividend["pay_date"]  # after the run
