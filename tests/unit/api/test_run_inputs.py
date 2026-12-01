@@ -152,16 +152,37 @@ def test_a_period_with_no_decision_is_refused(tmp_path: Path, snapshot: Snapshot
     asked = {"defaults": {"start": "2020-01-06", "end": "2020-01-17"}}
     rows = _inputs.period(configured(tmp_path, asked=asked), calendar)
     with pytest.raises(ConfigError) as refused:  # Decision 27's words
-        _inputs.decisions(strategy(), snapshot, "KR", rows)
+        _inputs.decisions(strategy(), snapshot, configured(tmp_path), "KR", rows)
     text = str(refused.value)
     assert "no decision of the schedule from 2020-01-06 to 2020-01-17 in KR" in text
     assert "a run starts at its first decision (5.6.9)" in text
     assert "choose a longer period or a schedule that decides in it" in text
-    daily = _inputs.decisions(strategy(rebalance=nx.daily()), snapshot, "KR", rows)
+    every = strategy(rebalance=nx.daily())
+    daily = _inputs.decisions(every, snapshot, configured(tmp_path), "KR", rows)
     assert (daily.calendar_id, daily.clock) == (calendar.calendar_id, "KR_close") == (
         "XKRX", "KR_close")  # fmt: skip
     assert (daily.start, daily.end, len(daily.session_dates)) == (
         dt.date(2020, 1, 6), dt.date(2020, 1, 17), 10)  # fmt: skip
+
+
+def test_the_decision_id_carries_the_settings_clock(tmp_path: Path) -> None:
+    """Decision 29's example: US alone on a snapshot of KR and US, the clock at its default,
+    `KR_close`. The calendar and the time are US's; the id's name is the setting's."""
+    root = make_snapshot(
+        tmp_path / "two", preset="small", markets=("KR", "US"), n_kr=3, n_us=3,
+        start=dt.date(2020, 1, 1), end=dt.date(2020, 3, 31),
+    )  # fmt: skip
+    both = open_data(DataConfig(path=root), required=CapabilityRequest(frozenset({"backtest"})))
+    config = configured(tmp_path, markets={"US": "USD"} | KR)
+    s = strategy(universe=nx.universe("US"))
+    assert _inputs.market_of(s, both, config) == "US"
+    calendar = both.calendar("US")
+    grid = _inputs.decisions(s, both, config, "US", _inputs.period(config, calendar))
+    assert (grid.market, grid.calendar_id, grid.clock) == ("US", calendar.calendar_id, "KR_close")
+    ready = calendar.ready[s.rebalance.rows(calendar)].tolist()
+    assert [t.replace(tzinfo=None) for t in grid.decision_ts] == ready[: len(grid.decision_ts)]
+    found, _ = _inputs.targets(s, both, config, grid, {}, schema_registry)
+    assert found.coverage["decision_id"].to_pylist()[0] == "US:20200131:KR_close"
 
 
 def decide(tmp_path: Path, snapshot: Snapshot, s: nx.Strategy, text: str = "",
@@ -169,7 +190,7 @@ def decide(tmp_path: Path, snapshot: Snapshot, s: nx.Strategy, text: str = "",
     config = configured(tmp_path, text, strategy=_inputs.strategy_layer(s))
     calendar = snapshot.calendar("KR")
     rows = _inputs.period(config, calendar)
-    grid = _inputs.decisions(s, snapshot, "KR", rows)
+    grid = _inputs.decisions(s, snapshot, config, "KR", rows)
     found, _ = _inputs.targets(s, snapshot, config, grid, params or {}, schema_registry)
     return found, grid
 
