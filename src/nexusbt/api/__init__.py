@@ -655,7 +655,7 @@ def _begin_run(
                       snapshot_semantic_hash=snapshot.semantic_hash, **begin)  # fmt: skip
     try:
         txn.set_manifest({"retention": _root_pin(snapshot, cfg, txn.run_id)})
-    except BaseException:  # an E30 raised as an error, an interrupt: the run never started
+    except BaseException:  # past `begin`: an E30 raised as an error, an interrupt
         txn.abort()
         _unpin(store, snapshot.id, txn.run_id)
         raise
@@ -683,10 +683,12 @@ def _root_pin(snapshot: Snapshot, cfg: DataConfig, run_id: str) -> str:
 
 
 def _unpin(store: RunStore, snapshot_id: str, run_id: str) -> None:
-    """An aborted run holds its snapshot no longer: its pin in the index, the record of the
-    pins (4.2), gets its release time and stays as a row. The empty root pin is left: its
-    name is the run id alone, which a run of another `runs/` folder on the same data root
-    can share, so removing it could take that run's. A pin too many keeps a snapshot."""
+    """Releases an aborted run's pin in the index, the record of the pins (4.2): it gets its
+    release time and stays as a row. Called for a start that fails and for a backtest
+    aborted after its start; a screen or pipeline run aborted after its start keeps its pin.
+    The empty root pin is left: its name is the run id alone, which a run of another `runs/`
+    folder on the same data root can share, so removing it could take that run's. A pin too
+    many keeps a snapshot."""
     store._index.release(snapshot_id, run_id)
 
 
