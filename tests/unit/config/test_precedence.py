@@ -170,6 +170,10 @@ def test_same_key_twice_at_one_height_E16(toml: Any) -> None:  # noqa: N802 - pl
         assert replaced(other) == {f"{table}.{key}": [(5, "nexusbt.toml")]}
         with pytest.raises(ConfigError, match="is given twice, differently"):
             _load_layers(None, run=[(CLI, number), (BACKTEST, by_market)], markets=two)
+        # a market left out is that default: the same as writing 0 there
+        spelt = {table: number[table] | {key: {"KR": 5, "US": 0}}}
+        both = _load_layers(None, run=[(CLI, spelt), (CLI, by_market)], markets=two)
+        assert both.values[table][key] == {"KR": 5, "US": 0}  # as first written
 
     # three places, the farthest already the applied value: only the one between was replaced
     back = run(
