@@ -5,6 +5,7 @@ the run does not compute is `null`, `diagnostics` an empty list, never "none" (1
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import json
 import math
 import re
@@ -17,12 +18,12 @@ import pyarrow as pa
 from nexusbt.api._knobs import KNOBS
 from nexusbt.config import _manifest_settings
 from nexusbt.config._places import LOCAL, Place, _shared
-from nexusbt.contracts import ConfigError
+from nexusbt.contracts import ID_COLUMN, ConfigError
 from nexusbt.research._metrics import ANNUAL
 
 if TYPE_CHECKING:
     from nexusbt.config import Config
-    from nexusbt.execution import SimConfig
+    from nexusbt.execution import SimConfig, SimResult
     from nexusbt.research._metrics import Metrics
 
 #: The six of 5.7, the Sharpe with its standard error (#919 Decisions, 5).
@@ -67,6 +68,17 @@ def metrics_document(found: Metrics, assumptions: Sequence[str]) -> dict[str, An
                   "assumptions": list(assumptions)}  # fmt: skip
     return {"metrics": figures, "evaluation_context": context, "diagnostics": [],
             "provenance": provenance}  # fmt: skip
+
+
+def end_of_run(done: SimResult, calendar: Sequence[dt.date]) -> dict[str, Any]:
+    """5.6.14's listing, at the top level of `metrics.json` (17): what is still open or owed
+    at the run's end. A receivable's pay session is written as its date in `calendar`, the
+    market's, `null` where it lies past it."""
+    owed = [{ID_COLUMN: row[ID_COLUMN], "amount_minor": row["amount_minor"],
+             "pay_date": calendar[t].isoformat() if t < len(calendar) else None}
+            for row in done.unpaid_receivables for t in [row["pay_session"]]]  # fmt: skip
+    return {"final_open_orders": done.final_open_orders, "unpaid_receivables": owed,
+            "pending_entitlements": done.pending_entitlements}  # fmt: skip
 
 
 def _shown(key: str, value: Any, default: Any = None) -> Any:

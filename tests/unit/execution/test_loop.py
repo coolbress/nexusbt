@@ -10,6 +10,8 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -503,15 +505,54 @@ def test_the_last_session_stops_after_its_valuation() -> None:
         [Side.SELL], [100])  # fmt: skip
 
 
-def test_unpaid_receivables_leave_out_a_payable() -> None:
-    # 5.6.14: a receivable of 5,000 on X still owed at the end is listed; a payable of 300 on
-    # Y (a negative row of the same table) is not a receivable.
-    state = replace(AccountState.start(2, 0), receivable_kind=np.zeros(2, np.int8),
-                    receivable_instrument_idx=np.array([0, 1], np.int32),
-                    receivable_amount_minor=np.array([5_000, -300]),
-                    receivable_pay_session=np.array([7, 8], np.int32),
-                    receivable_estimated=np.zeros(2, np.bool_),
-                    receivable_ts_known=np.zeros(2, np.int64))  # fmt: skip
-    end = sim.SimResult(state, (), (), ("X", "Y"))
+@pytest.mark.parametrize(
+    ("kind", "affects", "listed"),
+    [*((k, "split_and_total", True) for k in
+       ("split", "reverse_split", "capital_reduction", "stock_dividend", "bonus_issue",
+        "spinoff", "stock_merger", "mixed_merger", "other", "exchange_offer")),
+     *((k, "total_only", False) for k in
+       ("cash_dividend", "special_dividend", "return_of_capital", "rights_issue",
+        "cash_merger", "name_change", "par_change")),
+     ("split", "none", False)],
+)  # fmt: skip
+def test_the_kinds_of_waiting_event_the_end_of_the_run_lists(
+    kind: str, affects: str, listed: bool
+) -> None:
+    """#919 Decisions, 40: an event waiting for its terms on 100 shares of X held through
+    its effective session, the second of three; a cash distribution has rows of its own."""
+    days = [dt.datetime(2024, 1, d, tzinfo=dt.UTC) for d in (2, 3, 4)]
+    chain: Any = SimpleNamespace(effective=True, terms_pending=True, affects=affects,
+                                 ts_effective=days[1], kind=kind, instrument_id="X")  # fmt: skip
+    market: Any = SimpleNamespace(ts_open=tuple(days), instruments=("X",))
+    held = replace(AccountState.start(1, 0), qty=np.array([100]))
+    steps: Any = (SimpleNamespace(state=held),) * 3
+    got = sim._waiting(market, {"E1": chain}, range(3), held, steps)
+    row = {"instrument_id": "X", "kind": kind, "qty": 100, "amount_minor": None}
+    assert got == ((row,) if listed else ())
+
+
+def test_the_end_of_the_run_lists_what_is_still_owed() -> None:
+    # 5.6.14 and #919 Decisions, 2: a receivable of 5,000 on X; a payable of 300 on Y, a row
+    # of negative amount; a receivable of 0, a row too (Decisions, 39); an entitlement on Y
+    # of 100 shares, whose amount found after the fact, 900, is not written; and a share
+    # event still waiting, as the run's end found it.
+    state = replace(AccountState.start(2, 0), receivable_kind=np.zeros(3, np.int8),
+                    receivable_instrument_idx=np.array([0, 1, 0], np.int32),
+                    receivable_amount_minor=np.array([5_000, -300, 0]),
+                    receivable_pay_session=np.array([7, 8, 8], np.int32),
+                    receivable_estimated=np.zeros(3, np.bool_),
+                    receivable_ts_known=np.zeros(3, np.int64),
+                    entitlement_event_chain_id=pa.array(["E1"]),
+                    entitlement_instrument_idx=np.array([1], np.int32),
+                    entitlement_qty=np.array([100]),
+                    entitlement_ts_terms_expected=np.array([-1]),
+                    entitlement_amount_minor=np.array([900]))  # fmt: skip
+    split = {"instrument_id": "X", "kind": "split", "qty": 7, "amount_minor": None}
+    end = sim.SimResult(state, (), (), ("X", "Y"), {"E1": "cash_dividend"}, (split,))
     assert end.unpaid_receivables == [
-        {"instrument_id": "X", "amount_minor": 5_000, "pay_session": 7}]  # fmt: skip
+        {"instrument_id": "X", "amount_minor": 5_000, "pay_session": 7},
+        {"instrument_id": "Y", "amount_minor": -300, "pay_session": 8},
+        {"instrument_id": "X", "amount_minor": 0, "pay_session": 8}]  # fmt: skip
+    assert end.pending_entitlements == [
+        {"instrument_id": "Y", "kind": "cash_dividend", "qty": 100, "amount_minor": None},
+        split]  # fmt: skip
