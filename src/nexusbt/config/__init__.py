@@ -15,6 +15,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NoReturn
 
+from nexusbt.config._places import Place, plain, record, same
 from nexusbt.contracts import (
     AccountTypePolicy,
     BandEntriesPolicy,
@@ -411,12 +412,15 @@ def _merge(
 ) -> None:
     for table, keys in given.items():
         schema = SCHEMA[_known(table, SCHEMA, "[", code=code)]
+        if keys is None:  # not given, once its name is known to be one of 3.11's
+            continue
         for key, value in _apply(f"[{table}]", is_(dict), keys, m, code).items():
             where = f"[{table}] {key}"
             if "*" in schema:
                 _apply(where, _market, key, m, code)
             name = "*" if "*" in schema else _known(key, schema, f"[{table}] ", value, code)
-            values[table][key] = _apply(where, schema[name][1], _iso(value), m, code)
+            if value is not None:  # None is not given, in every place (3.11)
+                values[table][key] = _apply(where, schema[name][1], _iso(value), m, code)
 
 
 @dataclass(frozen=True, slots=True)
@@ -426,20 +430,27 @@ class Config:
     values: Mapping[str, Mapping[str, Any]]
     markets: tuple[str, ...] = ()
     resolved: Mapping[str, Any] = field(default_factory=dict)  # clock, base_ccy, sleeves (5.1.3)
+    #: Per `table.key` given anywhere, each height that gave it, farthest first: its place (the
+    #: first of the run's two where both gave it) and the value.
+    given: Mapping[str, tuple[tuple[Place, Any], ...]] = field(default_factory=dict)
 
     def __str__(self) -> str:
         return "\n".join(
-            f"[{t}] {k} = {_plain(v)!r}" for t, kv in self.values.items() for k, v in kv.items()
+            f"[{t}] {k} = {plain(v)!r}" for t, kv in self.values.items() for k, v in kv.items()
         )
 
 
-def _plain(value: Any) -> Any:
-    """A policy member as its 3.11 string, inside lists and tables too, for printing."""
-    if isinstance(value, dict):
-        return {k: _plain(x) for k, x in value.items()}
-    if isinstance(value, list):
-        return [_plain(x) for x in value]
-    return str(value) if isinstance(value, StrEnum) else value
+def _manifest_settings(config: Config) -> dict[str, Any]:
+    """The manifest's `config` and `config_overrides` (5.9.2), with a key per market for the
+    tables whose keys are markets."""
+    values = {t: dict(kv) for t, kv in config.values.items()}
+    defaults = {t: dict(kv) for t, kv in DEFAULTS.items()}
+    for table, keys in SCHEMA.items():
+        if "*" in keys:
+            for market in config.markets:
+                values[table].setdefault(market, keys["*"][0])
+                defaults[table][market] = keys["*"][0]
+    return record(values, config.given, defaults, config.markets)
 
 
 def _data_root(root: str | None, package: str | None, code: Mapping[str, Any]) -> str | None:
@@ -584,18 +595,72 @@ def load_config(
     *,
     markets: Sequence[str] | Mapping[str, str] | None = None,
 ) -> Config:
-    """Defaults ← the file ← `overrides` (table → key → value); `markets`: names or name → ccy."""
+    """Defaults ← the file ← `overrides` (table → key → value); `markets`: names or name → ccy.
+    `overrides` is at the command line's place; a value of None is not given."""
+    return _load_layers(path, run=[(Place.CLI, overrides or {})], markets=markets)
+
+
+def _twice(key: str, first: tuple[Place, Any], second: tuple[Place, Any]) -> NoReturn:
+    (at, was), (then, now) = first, second
+    table, name = key.split(".", 1)
+    raise ConfigError(
+        what=f"[{table}] {name} is given twice, differently: {plain(was)!r} ({at}) and"
+        f" {plain(now)!r} ({then})",
+        where=f"argument {key}",
+        why="both places are as close to this run, so neither wins (3.11)",
+        fix="give it once",
+        more="spec 3.11",
+        layer=f"config — argument {key}",
+    )
+
+
+def _load_layers(
+    path: Path | None,
+    *,
+    strategy: Mapping[str, Any] | None = None,
+    run: Sequence[tuple[Place, Mapping[str, Any]]] = (),
+    markets: Sequence[str] | Mapping[str, str] | None = None,
+) -> Config:
+    """3.11's places, the one closer to the run winning: the defaults, the file, the
+    strategy's arguments, then `run`, the command line and `backtest()`'s arguments, which
+    are equally close: one key given there twice, differently, is E16. Each layer is table →
+    key → value."""
     m = tuple(sorted(markets or (), key=lambda x: x.encode()))
     given = tomllib.loads(path.read_text(encoding="utf-8")) if path else {}  # missing: an error
     _no_secrets(given)
     values = copy.deepcopy(DEFAULTS)  # each Config owns its lists and tables
-    code = {t: dict(v) for t, v in (overrides or {}).items()}
     _merge(values, given, m)  # checks the file's shape first
     if values["defaults"]["preset"] == "zipline":
         why = "zipline is for tests only (R-55)"
         what, fix = "[defaults] preset = 'zipline'", "pass it in test code"
         _raise(what, "[defaults] preset", fix, why, value="zipline")
-    _merge(values, code, m, code)
+    places = {
+        f"{table}.{key}": [(Place.FILE, copy.deepcopy(values[table][key]))]
+        for table, keys in given.items()
+        for key in keys
+    }
+    layers = [(Place.STRATEGY, strategy or {}), *run]
+    code: dict[str, Any] = {}  # what code and the command line gave, which errors name
+    at_run: dict[str, tuple[Place, Any]] = {}  # one height, whichever of its places gave it
+    for at, layer in layers:
+        _merge(values, layer, m, layer)
+        for table, keys in layer.items():
+            said = {k: x for k, x in (keys or {}).items() if x is not None}
+            if said:
+                code.setdefault(table, {}).update(said)
+            for key in said:
+                dotted, found = f"{table}.{key}", (at, copy.deepcopy(values[table][key]))
+                if at is Place.STRATEGY:
+                    places.setdefault(dotted, []).append(found)
+                    continue
+                first = at_run.setdefault(dotted, found)
+                if first is found:
+                    continue
+                if not same(dotted, first[1], found[1], m, DEFAULTS.get(table, {}).get(key)):
+                    _twice(dotted, first, found)
+                values[table][key] = copy.deepcopy(first[1])  # as written at the place recorded
+    for dotted, found in at_run.items():
+        places.setdefault(dotted, []).append(found)
     written = {k for src in (given, code) for k in src.get("account", {})} & _MARGIN_ONLY
     if written and values["account"]["type"] is AccountTypePolicy.CASH:
         what = f'margin settings need [account] type = "margin": {", ".join(sorted(written))}'
@@ -625,4 +690,4 @@ def load_config(
         "base_ccy": d["base_ccy"],
         "sleeves": _sleeves(values, m, code),
     }
-    return Config(values, m, resolved)
+    return Config(values, m, resolved, {k: tuple(v) for k, v in places.items()})
