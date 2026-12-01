@@ -141,9 +141,12 @@ def _refuse_non_finite(what: str, where: str, value: Any) -> None:
         )  # fmt: skip
 
 
-def assumptions(sim: Mapping[str, Any], data: Sequence[str]) -> list[str]:
+def assumptions(
+    sim: Mapping[str, Any], data: Sequence[str], *, user_functions: int = 0
+) -> list[str]:
     """The sentences true of this run (19); `data` are the open's, the calendar's and the
-    lots', each masked where it holds a path (33)."""
+    lots', each masked where it holds a path (33). With user functions, one says they were
+    not probed for look-ahead (34)."""
     said = ["immediate settlement research model",
             "intraday sale proceeds usable from close phase",
             "longs fully cash-funded; no margin loan"]  # fmt: skip
@@ -152,12 +155,15 @@ def assumptions(sim: Mapping[str, Any], data: Sequence[str]) -> list[str]:
     said += ["no fill cap", "no costs and no statutory charges included"]
     if rate := sim["cash_rate_bps"]:
         said.append(f"cash interest not booked; cash_rate_bps {rate:g} is the Sharpe's rf only")
+    if user_functions:
+        said.append("user functions were not probed for look-ahead: the truncation probe is"
+                    " not built yet (T6.9)")  # fmt: skip
     return [*said, *map(_line, data)]
 
 
 def manifest_fields(
     config: Config, sim: Mapping[str, Any], market: str, params: Mapping[str, Any],
-    snapshot_policies: Mapping[str, Any] | None,
+    snapshot_policies: Mapping[str, Any] | None, *, user_functions: int = 0,
 ) -> dict[str, Any]:  # fmt: skip
     """The fields of 5.9.2 a backtest of one market adds to a run's. Its one sleeve holds all
     the capital, whatever the universe of `[defaults]`. The scenarios of 5.6 are not run, and
@@ -191,6 +197,9 @@ def manifest_fields(
         "segment": config.values["split"]["default_segment"],
         "params": _shown("params", held),  # as one table: a name may be the path
         "scenarios": {"run": False, "waits_for": "T3.13b"},
+        "checks": {"truncation_probe": {  # 6.5's, whatever `config` says of it (34)
+            "run": False, "user_functions": user_functions,
+            "waits_for": "T6.9" if user_functions else None}},
         "policies": engine | {"snapshot": _shown("policies.snapshot", policies)},
         "sim_config": dict(sim), **_manifest_settings(config), **dict.fromkeys(unmade),
     }  # fmt: skip

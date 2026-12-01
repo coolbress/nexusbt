@@ -1,0 +1,179 @@
+"""What a backtest reads and refuses before its run starts, leaving none recorded (3.8, 3.11,
+4.4; T3.13c, #919): settings, market and snapshot, period, decisions, knobs, parameters, and
+the manifest's own fields. The decisions named are #919's."""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
+
+from nexusbt.accounting._state import round_minor
+from nexusbt.api import _inputs, _knobs, _pipeline, _record, _rerun
+from nexusbt.config import DEFAULTS, Each, _Code, _load_layers, _sleeves
+from nexusbt.config._places import Place, plain
+from nexusbt.config.packs import load_pack
+from nexusbt.contracts import SnapshotError
+from nexusbt.data import CapabilityRequest, DataConfig, _snapshot_markets
+from nexusbt.execution._knobs import refuse_unapplied
+
+if TYPE_CHECKING:
+    from nexusbt.api._strategy import Strategy
+    from nexusbt.config import Config
+    from nexusbt.contracts import DecisionGrid
+    from nexusbt.data import Snapshot
+    from nexusbt.execution import SimConfig
+
+
+#: The settings a thin backtest may be given at any value: those it applies, those the
+#: loop's own refusal reads (`KNOBS`, `rounding`), and those that reach no result of it.
+#: Any other setting given a value that is not its default stops the run: what is not
+#: listed is never ignored in silence.
+_TABLES = frozenset({
+    "defaults", "sleeves", "markets", "runs", "settlement", "rounding",  # read, or fixed
+    "evaluate", "gates", "report", "live", "validate", "ml", "preview", "compute",
+    "benchmarks", "fx",  # of what a thin backtest does not compute
+})  # fmt: skip
+_KEYS = frozenset({
+    "data.path", "data.root", "data.snapshot", "data.verify", "data.fallbacks", "data.pins",
+    "data.history_mode", "split.segments", "split.default_segment",
+    "portfolio.tiebreak", "account.cash_rate_bps", "account.cash_rate", "project.name",
+    "research.family_id", "delisting.scenarios", "execution.intraday_proceeds",
+}) | frozenset(_knobs.KNOBS)  # fmt: skip
+
+
+def _refuse_unread(config: Config) -> None:
+    changed = []
+    for key in config.given:
+        table, name = key.split(".", 1)
+        if table in _TABLES or key in _KEYS:
+            continue
+        default = DEFAULTS[table][name]
+        if isinstance(default, Each):  # "the same in every market"
+            default = dict.fromkeys(config.markets, default.value)
+        if plain(config.values[table][name]) != plain(default):
+            changed.append(key)
+    if changed:
+        names = ", ".join(sorted(changed))
+        raise NotImplementedError(f"backtest does not apply these settings yet: {names}")
+
+
+@dataclass(frozen=True, slots=True)
+class Prepared:
+    """A backtest of one market, ready to start: `capital` in minor units, `pack` the rules
+    pack the market runs under, `sim` and `fields` the manifest's, `user_functions` how many
+    the strategy's universe and signal call."""
+
+    config: Config
+    snapshot: Snapshot
+    market: str
+    pack: Mapping[str, Any]
+    capital: int
+    grid: DecisionGrid
+    knobs: SimConfig
+    sim: Mapping[str, Any]
+    fields: Mapping[str, Any]
+    user_functions: int
+
+
+def _user_functions(strategy: Strategy) -> int:
+    """Each function once, however many terms call it or what keyword values they bind."""
+    nodes = _pipeline._nodes([strategy.universe, strategy.signal])
+    return len({term.function for term in nodes if term.op == "user"})
+
+
+def _settings(
+    strategy: Strategy, given: Mapping[str, Mapping[str, Any]]
+) -> tuple[Config, Snapshot, str]:
+    """The settings of 3.11's places, the run's market, and the snapshot they name, opened
+    for `backtest` and for that market: E18 where it has no rules pack and
+    `[markets] allow_untested` is off (4.4 step 4), and a `decimal_ratio` reads its rows
+    alone. The file is the working folder's, in a rerun the one its `source/` keeps."""
+    here = Path("nexusbt.toml") if Path("nexusbt.toml").is_file() else None
+    path = _rerun.config_file() or here
+    layers: dict[str, Any] = {"strategy": _inputs.strategy_layer(strategy),
+                              "run": [(Place.BACKTEST, given)]}  # fmt: skip
+    config = _load_layers(path, **layers)
+    source = DataConfig.from_config(config)
+    try:  # the market names, from tds.json alone: the open below checks the package
+        declared = _snapshot_markets(config)
+    except SnapshotError as unread:
+        _rerun.not_opened(unread, source.path)
+        raise
+    market = ""
+    if declared:  # a package that declares none fails the open's check
+        config = _load_layers(path, markets=declared, **layers)
+        named = cast("Snapshot", SimpleNamespace(markets=declared))
+        market = _inputs.market_of(strategy, named, config)
+        source = dataclasses.replace(DataConfig.from_config(config), markets=(market,))
+    needed = CapabilityRequest(frozenset({"backtest"}))
+    exact = _rerun.ACTIVE is not None  # a rerun reads at least each file's sha256 (3.8)
+    opened = _rerun.open_data(source, sha256=exact, required=needed)
+    _rerun.check_snapshot(opened)
+    return config, opened, market
+
+
+def _sleeve(config: Config, market: str) -> None:
+    """3.11's rule for `[sleeves] weights` over the run's universe, its one market: E16
+    where the weights leave it nothing, as where they leave the universe's markets nothing."""
+    weights = config.values["sleeves"]["weights"]
+    if weights is None:
+        return
+    places = config.given.get("sleeves.weights", ())
+    place = places[-1][0] if places else Place.FILE
+    code = _Code() if place is Place.FILE else _Code({"sleeves": {"weights": weights}}, place)
+    universe = dict(config.values["defaults"], universe=market)
+    values = dict(config.values) | {"defaults": universe}
+    _sleeves(cast("dict[str, dict[str, Any]]", values), config.markets, code)
+
+
+def _pack(market: str, rules: str | None) -> dict[str, Any]:
+    """The rules pack the market runs under; the generic one has no minor unit yet."""
+    found = load_pack((rules or "generic").split("@")[0])
+    if "minor_unit" not in found["pack"]:
+        raise NotImplementedError(f"market {market} under the generic pack: its minor unit")
+    return found
+
+
+def _capital(config: Config, minor_unit: int) -> int:
+    """In minor units, rounded half up; past 2**53 a float no longer holds each of them."""
+    unrounded = config.values["defaults"]["capital"] * 10**minor_unit
+    if unrounded > 2**53:
+        raise NotImplementedError("a capital past 2**53 minor units")
+    amount = int(round_minor(unrounded))
+    if amount < 1:
+        raise NotImplementedError("a capital of less than one minor unit")
+    return amount
+
+
+def prepare(
+    strategy: Strategy, given: Mapping[str, Mapping[str, Any]], params: Mapping[str, Any]
+) -> Prepared:
+    """`given` are `backtest()`'s settings, table → key → value. A base currency other than
+    the market's stops: nothing converts yet."""
+    config, opened, market = _settings(strategy, given)
+    _refuse_unread(config)
+    _sleeve(config, market)
+    info = opened.markets[market]
+    pack = _pack(market, info.rules)
+    capital = _capital(config, int(pack["pack"]["minor_unit"]))
+    base, currency = config.resolved["base_ccy"], info.currency
+    if base != currency:
+        raise NotImplementedError(
+            f"a base currency other than the market's: base_ccy {base}, {market} trades in"
+            f" {currency}; set base_ccy='{currency}'"
+        )
+    rows = _inputs.period(config, opened.calendar(market))
+    grid = _inputs.decisions(strategy, opened, config, market, rows)
+    knobs = _knobs.loop_knobs(config, market)
+    refuse_unapplied(knobs)
+    _inputs._size(strategy, params)  # E16 for a name or a value that is no parameter's
+    resolved = {name: params.get(name, p.default) for name, p in strategy.params.items()}
+    sim = _record.sim_config(knobs, config, market)
+    policies = opened._manifest.data.get("policies")
+    probed = _user_functions(strategy)
+    fields = _record.manifest_fields(config, sim, market, resolved, policies, user_functions=probed)
+    return Prepared(config, opened, market, pack, capital, grid, knobs, sim, fields, probed)
