@@ -26,10 +26,10 @@ if TYPE_CHECKING:
     from nexusbt.execution import SimConfig
 
 
-#: The kinds of a waiting event the end of the run lists (#919 Decisions, 40): those that
-#: change the shares held or may bring cash or new shares, and the two whose effect the
-#: engine does not know. Not a cash distribution, which has rows of its own, and not a
-#: `rights_issue`, which under `rights = "lapse"` changes nothing and brings nothing.
+#: The kinds of a waiting event the end of the run lists, as #919 Decisions, 40 names them:
+#: the split-type ones, the spin-off and the share and mixed mergers, and the two whose
+#: effect the engine does not know. No other kind: not a cash distribution, which has rows
+#: of its own, nor a `rights_issue`, which under `rights = "lapse"` brings nothing.
 _LISTED = (*SPLIT_TYPE, "spinoff", "stock_merger", "mixed_merger", "other", "exchange_offer")
 
 

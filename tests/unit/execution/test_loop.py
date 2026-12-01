@@ -512,7 +512,7 @@ def test_the_last_session_stops_after_its_valuation() -> None:
         "spinoff", "stock_merger", "mixed_merger", "other", "exchange_offer")),
      *((k, "total_only", False) for k in
        ("cash_dividend", "special_dividend", "return_of_capital", "rights_issue",
-        "cash_merger", "name_change")),
+        "cash_merger", "name_change", "par_change")),
      ("split", "none", False)],
 )  # fmt: skip
 def test_the_kinds_of_waiting_event_the_end_of_the_run_lists(
