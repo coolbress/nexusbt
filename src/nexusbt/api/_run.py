@@ -1,8 +1,9 @@
 """The thin backtest of one market, run and sealed (3.8, 5.6, 5.9; T3.13c, #919): after
 `prepare` has refused what the settings and arguments refuse, the run starts, then the
 targets, the session loop, the metrics and the sealed files. A graph the data cannot give,
-and data that cannot be read, stop a started run, which is aborted. The decisions named are
-#919's. `compute` is imported by what runs it."""
+and data that cannot be read, stop a started run, which is aborted: the index keeps its row,
+`aborted`, and releases its pin; an empty root pin stays. The decisions named are #919's.
+`compute` is imported by what runs it."""
 
 from __future__ import annotations
 
@@ -75,7 +76,9 @@ def run_backtest(
     store = RunStore(Path(config.values["runs"]["dir"]),
                      family_id=config.values["research"]["family_id"])  # fmt: skip
     data = DataConfig(_snapshot_folder(opened), pins=PinsPolicy(config.values["data"]["pins"]))
-    asked = {"params": got.fields["params"], "start": grid.start.isoformat(),
+    # the values as given, not the manifest's masked ones: two paths are two runs, and
+    # `source/`, which keeps them, stays on this machine (5.9.3; the note from #1002)
+    asked = {"params": got.params, "start": grid.start.isoformat(),
              "end": grid.end.isoformat(),
              "capital": config.values["defaults"]["capital"]}  # fmt: skip
     h6 = run_h6(strategy.graph_hash, asked, got.sim, opened.semantic_hash)
@@ -90,9 +93,6 @@ def run_backtest(
         view = market_view(opened, market, grid.start, grid.end)
         start = AccountState.start(len(view.instruments), got.capital)
         result = simulate(found, view, got.knobs, start, None)
-        if result.state.ruined:
-            day = view.calendar[result.state.ruined_session]
-            warnings.warn(str(_ruined(market, day, opened.id)), stacklevel=3)
         valued = _backtest.series(result, found, view)
         rate, days = got.sim["cash_rate_bps"], got.pack["shorting"]["day_count"]
         measured = metrics(valued.dates, valued.nav, excess_rate(valued.dates, rate, days),
@@ -104,9 +104,12 @@ def run_backtest(
         txn.write_table("targets", table, value_sha256=table_value_hash(table, _TARGET_KEY))
         txn.write_json("metrics", _record.metrics_document(measured, said))
         api._capture(txn, entry)
+        level = str(config.values["data"]["verify"])
+        if _rerun.ACTIVE is not None and level == "manifest":
+            level = "schema"  # `open_snapshot(sha256=True)` reads at no lower level (3.8)
         kept = opened._recorded()["data"] | {
             "tds_version": opened._manifest.data.get("tds_version"),
-            "check_level": str(config.values["data"]["verify"]),
+            "check_level": level,
             "warnings": dict(opened.warnings), "verified_stamp": None,
         }  # fmt: skip
         if dropped:
@@ -123,11 +126,16 @@ def run_backtest(
                 "calendar_sources": calendar.sources}}),
             "data": _record.masked_text(kept), "assumptions": said,
         })  # fmt: skip
+        sealed = txn.seal()
     except BaseException:
         txn.abort()
+        if txn.aborted:  # not one already renamed: seal recovery's, which may still seal it
+            api._unpin(store, opened.id, txn.run_id)
         raise
-    sealed = txn.seal()
     _rerun.sealed(sealed.run_id)
+    if result.state.ruined:  # E38 of a run that is saved: a failed one has warned of nothing
+        day = view.calendar[result.state.ruined_session]
+        warnings.warn(str(_ruined(market, day, opened.id)), stacklevel=3)
     manifest = json.loads((sealed.path / "manifest.json").read_text(encoding="utf-8"))
     return api.Run(sealed.run_id, sealed.path, manifest,
                    metrics=_record.metric_table(measured, len(valued.dates)))  # fmt: skip

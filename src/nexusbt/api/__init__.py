@@ -10,6 +10,7 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
+import os
 import sys
 import warnings
 from collections.abc import Mapping, Sequence
@@ -75,8 +76,9 @@ class Book: ...
 class FactorReport: ...
 @dataclass(frozen=True, slots=True)
 class Run:
-    """3.8. `rerun` fills `run_id`, `path`, `manifest` and `comparison` (#250); the rest come
-    with T3.13a, None on a kind that computes no performance."""
+    """3.8. `backtest` fills `run_id`, `path`, `manifest` and `metrics`. `rerun` fills
+    `run_id`, `path`, `manifest` and `comparison` (#250), not `metrics` yet, of a backtest
+    too: its `metrics.json` holds them. The rest come with T3.13a."""
 
     run_id: str | None = None
     path: Path | None = None
@@ -189,7 +191,49 @@ def backtest(
     preview: bool = False,
     **common: Any,
 ) -> Run:
-    raise NotImplementedError
+    """3.8, the thin backtest of M1b: one market, long only, no costs, saved under
+    `[runs] dir`. What it does not do yet is `NotImplementedError`; a setting its session
+    loop does not apply is E18. The scenarios are not run, whether `scenarios` is True or
+    False, and the manifest says so (#919 Decisions, 20)."""
+    if not isinstance(strategy, Strategy):
+        raise NotImplementedError(f"backtest of a {type(strategy).__name__}")
+    snapshot = common.get("snapshot")
+    if isinstance(snapshot, _Snapshot):
+        raise NotImplementedError("backtest does not take an opened Snapshot yet: give its path")
+    # what would be read as not given, or as another thing, is refused: never in silence
+    if snapshot is not None and not (isinstance(snapshot, str | os.PathLike) and str(snapshot)):
+        raise TypeError(f"snapshot is the path of a package or a data root, not {snapshot!r}")
+    for name, table in (("params", params), ("sleeves", sleeves)):
+        if table is not None and not isinstance(table, Mapping):
+            raise TypeError(f"{name} is a mapping of names to values, not {table!r}")
+    unbuilt = {
+        "costs": costs, "offsets": offsets, "grid": grid, "save_signal": save_signal or None,
+        "method": None if method == "linear" else method,
+        "select": None if select == "net_sharpe" else select, "preview": preview or None,
+        "scenarios": None if isinstance(scenarios, bool) else scenarios,
+        "study": common.get("study"),
+        "purpose": None if common.get("purpose", "research") == "research" else common["purpose"],
+        "save": None if common.get("save", True) is True else common["save"],
+        "save_detail": common.get("save_detail") or None,
+    }  # fmt: skip
+    if refused := sorted(k for k, v in unbuilt.items() if v is not None):
+        raise NotImplementedError(f"backtest does not take {refused} yet")
+    if unknown := sorted(common.keys() - unbuilt.keys() - {"snapshot", "segment", "start", "end"}):
+        raise TypeError(f"backtest() got an unexpected keyword argument {unknown[0]!r}")
+    days = {k: v.isoformat() if type(v) is dt.date else v
+            for k in ("start", "end") for v in [common.get(k)]}  # fmt: skip
+    given: dict[str, dict[str, Any]] = {  # None is not given, in every place (3.11)
+        "defaults": {"capital": capital, "base_ccy": base_ccy, "clock": clock,
+                     "preset": None if preset == "realistic" else preset,  # chooses none (8)
+                     **days},
+        "sleeves": {"weights": None if sleeves is None else dict(sleeves)},
+        "delisting": {"policy": delisting},
+        "split": {"default_segment": common.get("segment")},
+        "data": {"path": None if snapshot is None else str(snapshot)},
+    }  # fmt: skip
+    from nexusbt.api._run import run_backtest  # the loop and `compute`: only a run needs them
+
+    return run_backtest(strategy, given, {} if params is None else params)
 
 
 def screen(
@@ -609,6 +653,17 @@ def _begin_run(
     only then can the producer's clean-up see it (4.2, R3-17)."""
     txn = store.begin(kind, name, study, snapshot_id=snapshot.id,
                       snapshot_semantic_hash=snapshot.semantic_hash, **begin)  # fmt: skip
+    try:
+        txn.set_manifest({"retention": _root_pin(snapshot, cfg, txn.run_id)})
+    except BaseException:  # past `begin`: an E30 raised as an error, an interrupt
+        txn.abort()
+        _unpin(store, snapshot.id, txn.run_id)
+        raise
+    return txn
+
+
+def _root_pin(snapshot: Snapshot, cfg: DataConfig, run_id: str) -> str:
+    """The run's `retention`, after writing its root pin where `[data] pins` asks one."""
     retention = "unmanaged"
     if cfg.pins is PinsPolicy.INDEX_ROOT:
         root = _data_root(Path(cfg.path))
@@ -617,15 +672,24 @@ def _begin_run(
                 raise FileNotFoundError("no data root: no LATEST beside the package")
             if snapshot.id in {"", ".", ".."} or Path(snapshot.id).name != snapshot.id:
                 raise ValueError(f"snapshot id {snapshot.id!r} is not one folder name")
-            pin = root / "PINS" / snapshot.id / txn.run_id
+            pin = root / "PINS" / snapshot.id / run_id
             pin.parent.mkdir(parents=True, exist_ok=True)
             pin.touch()
             retention = "managed"
         except (OSError, ValueError) as failed:
             reason = getattr(failed, "strerror", None) or str(failed)  # no local path (2.7)
-            warnings.warn(str(_unmanaged(snapshot.id, txn.run_id, reason)), stacklevel=2)
-    txn.set_manifest({"retention": retention})
-    return txn
+            warnings.warn(str(_unmanaged(snapshot.id, run_id, reason)), stacklevel=3)
+    return retention
+
+
+def _unpin(store: RunStore, snapshot_id: str, run_id: str) -> None:
+    """Releases an aborted run's pin in the index, the record of the pins (4.2): it gets its
+    release time and stays as a row. Called for a start that fails and for a backtest
+    aborted after its start; a screen or pipeline run aborted after its start keeps its pin.
+    The empty root pin is left: its name is the run id alone, which a run of another `runs/`
+    folder on the same data root can share, so removing it could take that run's. A pin too
+    many keeps a snapshot."""
+    store._index.release(snapshot_id, run_id)
 
 
 def _unmanaged(snapshot_id: str, run_id: str, reason: str) -> DataProfileWarning:

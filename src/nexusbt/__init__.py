@@ -19,6 +19,9 @@ from nexusbt.api import Screen as Screen
 # among the names below.
 from nexusbt.api import Strategy as Strategy
 
+# `backtest` of one market, long only (3.8), T3.13c (#919).
+from nexusbt.api import backtest as backtest
+
 # Functions (3.1): `config`, T0.5a (#53). `api` loads the subpackage `nexusbt.config` (2.4) first,
 # so the 3.1 function holds the name; `import nexusbt.config` still finds the module.
 from nexusbt.api import config as config
