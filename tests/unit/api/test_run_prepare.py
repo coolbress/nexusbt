@@ -16,6 +16,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import nexusbt as nx
+from nexusbt.api import _record
 from nexusbt.api._prepare import _KEYS, _TABLES, Prepared, _sleeve, prepare
 from nexusbt.config import SCHEMA, _load_layers
 from nexusbt.config._places import Place
@@ -42,17 +43,23 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def prepared(root: Path, params: Mapping[str, Any] | None = None, **settings: Any) -> Prepared:
-    """A daily top-2 backtest of a week; `settings` are keys of `[defaults]`."""
-    strategy = nx.Strategy(
-        universe=nx.universe("KR"), signal=nx.Price.close.latest,
+def daily(signal: Any = nx.Price.close.latest) -> nx.Strategy:
+    return nx.Strategy(
+        universe=nx.universe("KR"), signal=signal,
         rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
     )  # fmt: skip
+
+
+def week(root: Path, **settings: Any) -> dict[str, dict[str, Any]]:
+    """`backtest()`'s settings for a week; `settings` are keys of `[defaults]`."""
     days = {"start": "2019-01-07", "end": "2019-01-11"}
-    given = {"defaults": days | settings, "data": {"path": str(root)}}
+    return {"defaults": days | settings, "data": {"path": str(root)}}
+
+
+def prepared(root: Path, params: Mapping[str, Any] | None = None, **settings: Any) -> Prepared:
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore")  # a weekend's E9s before its E16
-        return prepare(strategy, given, params or {})
+        return prepare(daily(), week(root, **settings), params or {})
 
 
 def test_a_backtest_is_prepared_with_its_market_and_manifest_fields(
@@ -87,8 +94,7 @@ def test_what_the_settings_and_arguments_refuse(
         prepared(package, **given)
 
 
-#: Each setting a thin backtest neither applies nor leaves to the loop's refusal, with a
-#: value that is not its default.
+#: Each setting neither applied nor left to the loop's refusal, at a value not its default.
 UNAPPLIED = {
     "data.require_profiles": '[data]\nrequire_profiles = ["tds:none@9.9"]\n',
     "universe.exclude": '[universe]\nexclude = ["preferred"]\n',
@@ -102,7 +108,6 @@ UNAPPLIED = {
     "taxes.pay_month": "[taxes]\npay_month = 3\n",
     "taxes.groups": '[taxes.groups.home]\nmarkets = ["KR"]\ngains_rate = 0.22\n',
     "split.embargo_sessions": "[split]\nembargo_sessions = 5\n",
-    # 3.11 and 6.5: `backtest` runs these checks, and none is built yet
     "checks.auto_truncation_probe": "[checks]\nauto_truncation_probe = false\n",
     "checks.probes": "[checks]\nprobes = 64\n",
     "checks.seed": "[checks]\nseed = 7\n",
@@ -117,17 +122,10 @@ def test_a_setting_the_backtest_does_not_apply_stops_it(
 ) -> None:
     """A manifest would record it as applied. (`nx.universe` refuses some of these as the
     strategy is built; here the strategy is built first.)"""
-    strategy_settings = UNAPPLIED[key]
-    (project / "nexusbt.toml").write_text("", encoding="utf-8")
-    strategy = nx.Strategy(
-        universe=nx.universe("KR"), signal=nx.Price.close.latest,
-        rebalance=nx.daily(), portfolio=nx.top(2),
-    )  # fmt: skip
-    (project / "nexusbt.toml").write_text(strategy_settings, encoding="utf-8")
-    given = {"defaults": {"start": "2019-01-07", "end": "2019-01-11"},
-             "data": {"path": str(package)}}  # fmt: skip
+    strategy = daily()
+    (project / "nexusbt.toml").write_text(UNAPPLIED[key], encoding="utf-8")
     with pytest.raises(NotImplementedError, match=rf"settings yet: .*{key}"):
-        prepare(strategy, given, {})
+        prepare(strategy, week(package), {})
 
 
 def test_every_setting_is_applied_refused_or_listed_here() -> None:
@@ -166,6 +164,30 @@ def test_a_market_with_no_rules_pack_never_runs_under_another_markets(
     (project / "nexusbt.toml").write_text(allowed, encoding="utf-8")
     with pytest.raises(NotImplementedError, match="KR under the generic pack"):
         prepared(other)
+
+
+@nx.factor(window=2, inputs=[nx.Price.close])
+def last_close(today: Any, assets: Any, out: Any, close: Any) -> None:
+    out[:] = close[-1]
+
+
+@pytest.mark.parametrize(
+    ("signal", "count", "waits"),
+    [(nx.Price.close.latest, 0, None),
+     # one function in two terms is one, found under another term too
+     (last_close + last_close.rank() + 1, 1, "T6.9")],
+)  # fmt: skip
+def test_the_run_says_its_user_functions_were_not_probed(
+    package: Path, project: Path, signal: Any, count: int, waits: str | None
+) -> None:
+    """#919 Decisions, 34: in `checks` of the manifest, and in `assumptions`."""
+    got = prepare(daily(signal), week(package), {})
+    assert got.user_functions == count
+    probe = {"run": False, "user_functions": count, "waits_for": waits}
+    assert got.fields["checks"] == {"truncation_probe": probe}
+    said = _record.assumptions(got.sim, [], user_functions=got.user_functions)
+    line = "user functions were not probed for look-ahead: the truncation probe is not built"
+    assert [s for s in said if s.startswith(line)] == ([f"{line} yet (T6.9)"] if count else [])
 
 
 def test_sleeve_weights_that_leave_the_market_nothing_are_refused() -> None:

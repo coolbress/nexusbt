@@ -1,7 +1,6 @@
-"""What a backtest reads and refuses before its run starts (3.8, 3.11, 4.4; T3.13c, #919):
-the settings, the market and the snapshot opened for it, the period, the decisions, the
-loop's knobs and the parameters, and the manifest's own fields. What they refuse leaves no
-run recorded. The decisions named are #919's."""
+"""What a backtest reads and refuses before its run starts, leaving none recorded (3.8, 3.11,
+4.4; T3.13c, #919): settings, market and snapshot, period, decisions, knobs, parameters, and
+the manifest's own fields. The decisions named are #919's."""
 
 from __future__ import annotations
 
@@ -13,7 +12,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 from nexusbt.accounting._state import round_minor
-from nexusbt.api import _inputs, _knobs, _record, _rerun
+from nexusbt.api import _inputs, _knobs, _pipeline, _record, _rerun
 from nexusbt.config import DEFAULTS, Each, _Code, _load_layers, _sleeves
 from nexusbt.config._places import Place, plain
 from nexusbt.config.packs import load_pack
@@ -65,7 +64,8 @@ def _refuse_unread(config: Config) -> None:
 @dataclass(frozen=True, slots=True)
 class Prepared:
     """A backtest of one market, ready to start: `capital` in minor units, `pack` the rules
-    pack the market runs under, `sim` and `fields` the manifest's."""
+    pack the market runs under, `sim` and `fields` the manifest's, `user_functions` how many
+    the strategy's universe and signal call."""
 
     config: Config
     snapshot: Snapshot
@@ -76,6 +76,13 @@ class Prepared:
     knobs: SimConfig
     sim: Mapping[str, Any]
     fields: Mapping[str, Any]
+    user_functions: int
+
+
+def _user_functions(strategy: Strategy) -> int:
+    """Each function once, however many terms call it or what keyword values they bind."""
+    nodes = _pipeline._nodes([strategy.universe, strategy.signal])
+    return len({term.function for term in nodes if term.op == "user"})
 
 
 def _settings(
@@ -167,5 +174,6 @@ def prepare(
     resolved = {name: params.get(name, p.default) for name, p in strategy.params.items()}
     sim = _record.sim_config(knobs, config, market)
     policies = opened._manifest.data.get("policies")
-    fields = _record.manifest_fields(config, sim, market, resolved, policies)
-    return Prepared(config, opened, market, pack, capital, grid, knobs, sim, fields)
+    probed = _user_functions(strategy)
+    fields = _record.manifest_fields(config, sim, market, resolved, policies, user_functions=probed)
+    return Prepared(config, opened, market, pack, capital, grid, knobs, sim, fields, probed)
