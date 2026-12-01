@@ -5,7 +5,7 @@ Market orders at no cost: one fills at its phase's raw price, and not on a bar t
 `blocked` event and carries over. What a phase does not do yet raises `NotImplementedError`
 where a run would otherwise go on wrongly, or is named in its function: the fill's `avg_cost`,
 the other tradability rules (T3.5a), the volume cap (T3.5b), limit and stop orders (T3.6),
-costs, corporate actions and receivables, the ruin check.
+costs, corporate actions and receivables, and a sleeve with shorts' ruin (T4.15a).
 """
 
 from __future__ import annotations
@@ -596,15 +596,31 @@ def _intraday(state: AccountState, session: SessionInputs, config: SimConfig) ->
     return state, []
 
 
+def _ruin(state: AccountState, session: SessionInputs) -> Made:
+    """5.6.7's check of a long-only sleeve: ruined where its `decision_value` is 0 or less and
+    nothing is still owed to it, no receivable, one of 0 included (#919 Decisions, 26; a
+    payable is not owed to it), and no entitlement, of unknown amount too. Not undone. Its
+    rebalance orders still waiting are `CANCELLED(ruined)`. A sleeve with shorts: T4.15a."""
+    if state.ruined or value_minor(state, session) > 0:
+        return state, []
+    if (state.receivable_amount_minor >= 0).any() or len(state.entitlement_qty):
+        return state, []
+    events = []
+    for row in _rows(state, Status.NEW, *_WAITING):
+        state, event = o.end(state, row, Status.CANCELLED, "ruined")
+        events.append(event)
+    return dataclasses.replace(state, ruined=True, ruined_session=session.session), events
+
+
 def _close_mark(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
-    """The expiry (5.6.3 (6)): what remains of a day order is `EXPIRED`; a rebalance GTC order
-    is one session older and `EXPIRED` on reaching its `max_age_sessions`. The valuation is
-    `value_minor`; the trailing basis and the ruin check are not here."""
+    """The ruin check, then the expiry (5.6.3 (6)): what remains of a day order is `EXPIRED`;
+    a rebalance GTC order is one session older and `EXPIRED` on reaching its
+    `max_age_sessions`. The valuation is `value_minor`; the trailing basis is not here."""
+    state, events = _ruin(state, session)
     waiting = _rows(state, *_WAITING)
     age = state.order_age_sessions.copy()
     age[waiting] += state.order_tif[waiting] == Tif.GTC
     state = dataclasses.replace(state, order_age_sessions=age)
-    events = []
     for row in waiting:
         oldest = int(state.order_max_age_sessions[row])
         day = state.order_tif[row] == Tif.DAY
@@ -615,22 +631,29 @@ def _close_mark(state: AccountState, session: SessionInputs, config: SimConfig) 
 
 
 def _decision(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
-    """With a target: the remaining rebalance orders are `CANCELLED(replaced)`, and the order
-    intents of 5.6.7 join the table, sized with V and the valuation prices of this session."""
+    """With a target: the ruin check again, and a ruined sleeve's decision is skipped,
+    `order_suppressed(ruined)`; else the remaining rebalance orders are `CANCELLED(replaced)`,
+    and the order intents of 5.6.7 join the table, sized with V and the valuation prices of
+    this session. A V of 0 or less that is not ruin makes every target 0 (#919 Decisions,
+    24)."""
     if session.weight is None:
         return state, []
     market = config.order_type is OrderTypePolicy.MARKET and not config.information_lag_sessions
     if not market or (session.weight < 0).any():
         raise NotImplementedError("limit orders, an information lag and short targets")
+    state, events = _ruin(state, session)
+    if state.ruined:  # the decision's event, of no order
+        skipped = o.OrderEvent(o.NO_ORDER, "order_suppressed", "ruined", 0, Status.CANCELLED)
+        return state, [*events, skipped]
     value = value_minor(state, session)
-    if value <= 0:
-        raise NotImplementedError("a sleeve worth 0 or less at a decision: the ruin check")
-    events = []
     for row in _rows(state, Status.NEW, *_WAITING):
         state, event = o.end(state, row, Status.CANCELLED, "replaced")
         events.append(event)
-    target = target_shares(session.weight, value, session.mark, session.lot, session.minor_unit,
-                           config.cost_reserve_bps)  # fmt: skip
+    if value > 0:
+        target = target_shares(session.weight, value, session.mark, session.lot,
+                               session.minor_unit, config.cost_reserve_bps)  # fmt: skip
+    else:
+        target = np.zeros(len(state.qty), np.int64)
     oldest = -1 if config.max_age_sessions is None else config.max_age_sessions
     state = place(state, target, session.mark, session.session + 1, at=At[config.at.name],
                   tif=Tif[config.tif.upper()], max_age_sessions=oldest)  # fmt: skip

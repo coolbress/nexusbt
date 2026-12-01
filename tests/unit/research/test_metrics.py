@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
+import math
 from collections.abc import Sequence
 from itertools import accumulate
 
+import numpy as np
 import pytest
 
+from nexusbt.accounting import AccountState
+from nexusbt.accounting._actions import add_row
+from nexusbt.contracts import ActionsAt, ResolvedActions, SessionInputs
+from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.research._metrics import Metrics, excess_rate, metrics, turnover
 
 pytestmark = pytest.mark.unit
@@ -130,7 +137,64 @@ def test_sharpe_standard_error_under_independent_returns() -> None:
     )
 
 
-def test_a_nav_of_zero_stops() -> None:
-    """The ruin check is not built yet: no figure rather than a wrong one."""
-    with pytest.raises(NotImplementedError, match="come with the ruin check"):
-        metrics(days(2), [100_000, 0], [0.0], [])
+def held_a_hundred() -> AccountState:
+    """100 shares of A and no cash."""
+    shares = np.array([100])
+    return dataclasses.replace(AccountState.start(1, 0), qty=shares, sellable_qty=shares)
+
+
+def session_of_a(t: int, state: AccountState) -> StepResult:
+    """Session `t` of A at 10.00, in hundredths, which leaves at session 2 worth nothing
+    (`ret_observed` -1, no pay date)."""
+    row = {"delisting_id": "L", "instrument_id": "A", "last_trading_date": days(3)[1],
+           "exit_date": days(3)[2], "ref_date": days(3)[1], "ref_price": 10.0,
+           "exit_value_status": "observed", "ret_observed": -1.0,
+           "handled_by_event_id": None}  # fmt: skip
+    opens = [dt.datetime(2024, 1, 1 + n, tzinfo=dt.UTC) for n in range(5)]
+    now, before = (ActionsAt(opens[n], ResolvedActions({})) for n in (t, t - 1))
+    bar = np.array([10.0])
+    inputs = SessionInputs(t, bar, bar, bar, np.ones(1, np.int64), 2, None, actions=now,
+                           before=before, instruments=("A",), prev_mark=bar,
+                           calendar=tuple(days(5)), currency="KRW", delistings=(row,))  # fmt: skip
+    return step_session(state, inputs, SimConfig())
+
+
+def test_long_only_total_loss_is_ruin() -> None:
+    """G-134: a long-only sleeve that reaches 0 with nothing owed to it is ruined too."""
+    # (a) 100 A bought at 10.00 and no cash, A delisted at 0
+    held = session_of_a(1, held_a_hundred())
+    gone = session_of_a(2, held.state)
+    assert (held.value_minor, held.state.ruined) == (100_000, False)
+    assert (gone.value_minor, gone.state.ruined, gone.state.ruined_session) == (0, True, 2)
+    got = metrics(days(5, apart=100), [100_000, 100_000, 0, 0, 0], [0.0] * 4, [], ruined=True)
+    figures = (got.cagr, got.sharpe, got.sharpe_se, got.max_drawdown)
+    assert [(f.value, f.reason) for f in figures] == [(None, "ruin")] * 4  # no CAGR of -100%
+    # (c) the ruin session's return is -100%; the two after it, from 0, have none
+    assert got.returns == (0.0, -1.0)
+    assert got.period_return.value == -1.0
+    assert got.volatility.value == pytest.approx((0.5**0.5) * 252**0.5)  # of those two
+    under = metrics(days(5), [100_000, 100_000, 0, 0, 0], [0.0] * 4, [], ruined=True)
+    assert (under.cagr.reason, under.label) == ("ruin", "under one year: 2 sessions")
+
+    # (b) with an amount still unknown the sleeve is not ruined, and one owed nothing is. The
+    # case's terminal amount published later is T3.11's to run; a dividend's, published
+    # through `simulate` and then ruin, is in `tests/unit/api/test_backtest.py`
+    waiting = add_row(AccountState.start(1, 0), "entitlement", instrument_idx=0, qty=100,
+                      ts_terms_expected=-1, amount_minor=0)  # fmt: skip
+    bar = np.array([10.0])
+    plain = SessionInputs(3, bar, bar, bar, np.ones(1, np.int64), 2, None)  # no event read
+    assert step_session(waiting, plain, SimConfig()).state.ruined is False
+    assert step_session(AccountState.start(1, 0), plain, SimConfig()).state.ruined is True
+
+
+def test_a_nav_of_zero_without_ruin_has_no_return_after_it() -> None:
+    """#919 Decisions, 6 and 25: all in A, its amount never in the data. The series is
+    computed as it is, without the returns from 0."""
+    got = metrics(days(6), [100_000, 101_000, 0, 0, 0, 0], [0.0] * 5, [])
+    assert list(got.returns) == pytest.approx([0.01, -1.0])
+    assert (got.period_return.value, got.max_drawdown.value) == (-1.0, -1.0)
+    assert got.label == "under one year: 2 sessions"  # five sessions, two with a return
+    assert got.sharpe.value == pytest.approx(-0.495 / math.sqrt(0.51005) * math.sqrt(252))
+    longer = metrics(days(3, apart=365), [100_000, 0, 0], [0.0] * 2, [])
+    assert longer.cagr.value == -1.0
+    assert (longer.volatility.reason, longer.sharpe.reason) == ("fewer than 2 returns",) * 2
