@@ -299,6 +299,12 @@ class RunTxn:
         )
         _boundary("written")
 
+    def write_json(self, name: str, document: Mapping[str, object]) -> None:
+        """`<name>.json` as the manifest is written: sorted keys, and no NaN."""
+        text = json.dumps(document, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False)
+        self._out(f"{name}.json").write_text(text + "\n", encoding="utf-8")
+        _boundary("written")
+
     def capture_sources(
         self,
         paths: Iterable[Path],
