@@ -1,0 +1,152 @@
+"""What a backtest records (T3.13c, #919). The decisions named are #919's."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nexusbt.api import _record
+from nexusbt.artifacts import RunStore
+from nexusbt.config import Config, _load_layers
+from nexusbt.config._places import Place
+from nexusbt.execution import SimConfig
+from nexusbt.research._metrics import Metrics, metrics
+
+pytestmark = pytest.mark.unit
+
+DAYS = [dt.date(2024, 1, d) for d in (8, 9, 10, 11, 12, 15)]
+
+
+def flat() -> Metrics:
+    """G-119 (b): 5 sessions at the same NAV, one rebalance from cash into the names."""
+    return metrics(DAYS, [1_000_000] * 6, [0.0] * 5, [1.0])
+
+
+def configured(tmp_path: Path, text: str = "", **asked: Any) -> Config:
+    (path := tmp_path / "nexusbt.toml").write_text(text, encoding="utf-8")
+    run = [(Place.BACKTEST, asked)] if asked else []
+    return _load_layers(path, run=run, markets={"KR": "KRW", "US": "USD"})
+
+
+def test_metrics_json_writes_each_metric_with_its_status() -> None:
+    """#919 Decisions, 16 and 18: the file as a person reads it."""
+    got = _record.metrics_document(flat(), ["no fill cap"])
+    short = "under one year: 5 sessions"
+    assert got == {
+        "metrics": {
+            "period_return": {"value": 0.0, "status": None},
+            "cagr": {"value": None, "status": "under one year"},
+            "volatility": {"value": 0.0, "status": None, "label": short},
+            "sharpe": {"value": None, "status": "zero variance", "label": short},
+            "sharpe_se": {"value": None, "status": "T < 30"},
+            "max_drawdown": {"value": 0.0, "status": None},
+            "turnover": {"value": 1.0, "status": None, "label": "over the period"},
+        },
+        "evaluation_context": {
+            "method": "linear", "primary": "metrics", "reference": None,
+            "primary_period": ["2024-01-08", "2024-01-15"], "reference_period": None,
+            "exposure": None, "comparison_set": None, "is_scores": None,
+        },
+        "diagnostics": [],
+        "provenance": {
+            "exposure": None, "preregistration": None, "approximations": None,
+            "assumptions": ["no fill cap"],
+        },
+    }  # fmt: skip
+    year = metrics([DAYS[0], dt.date(2025, 1, 8)], [100, 110], [0.0], [1.0])
+    over = _record.metrics_document(year, [])["metrics"]
+    assert "label" not in over["turnover"] | over["volatility"]
+
+
+def test_run_metrics_is_one_row_a_metric() -> None:
+    table = _record.metric_table(flat(), valued=6)
+    assert table.column_names == [
+        "role", "method", "series", "period_first", "period_last", "metric", "value",
+        "status", "n_valid", "n_total", "comparison_set",
+    ]  # fmt: skip
+    rows = {r["metric"]: r for r in table.to_pylist()}
+    assert tuple(rows) == _record.NAMES
+    assert rows["cagr"] == {
+        "role": "primary", "method": "linear", "series": "linear",
+        "period_first": DAYS[0], "period_last": DAYS[-1], "metric": "cagr",
+        "value": None, "status": "under one year", "n_valid": 5, "n_total": 5,
+        "comparison_set": None,
+    }  # fmt: skip
+    # 25: a session without a return counts in the total alone
+    holed = metrics(DAYS[:4], [100, 0, 0, 0], [0.0] * 3, [])
+    first = _record.metric_table(holed, valued=4).to_pylist()[0]
+    assert (first["n_valid"], first["n_total"]) == (1, 3)
+
+
+def test_sim_config_holds_every_knob_with_the_settings_rate_and_tie_break(
+    tmp_path: Path,
+) -> None:
+    plain = _record.sim_config(SimConfig(), configured(tmp_path), "KR")
+    assert set(plain) == set(SimConfig.__dataclass_fields__)
+    assert (plain["tiebreak"], plain["cash_rate_bps"]) == ("hash", 0)
+    assert (plain["order_type"], plain["cost_sensitivity"]) == ("market", [0, 1, 2])
+    text = '[portfolio]\ntiebreak = "id"\n[account]\ncash_rate_bps = {KR = 365, US = 5}\n'
+    set_ = _record.sim_config(SimConfig(), configured(tmp_path, text), "KR")
+    assert (set_["tiebreak"], set_["cash_rate_bps"]) == ("id", 365)
+
+
+def test_assumptions_are_the_lines_true_of_the_run() -> None:
+    """#919 Decisions, 19."""
+    always = [
+        "immediate settlement research model",
+        "intraday sale proceeds usable from close phase",
+        "longs fully cash-funded; no margin loan",
+    ]
+    untaxed = {"withholding": None, "cash_rate_bps": 0}
+    assert _record.assumptions(untaxed, ["lot line"]) == [
+        *always, "dividends pre-withholding", "no fill cap",
+        "no costs and no statutory charges included", "lot line",
+    ]  # fmt: skip
+    rated = _record.assumptions({"withholding": 0.1, "cash_rate_bps": 365.0}, [])
+    assert rated == [
+        *always, "no fill cap", "no costs and no statutory charges included",
+        "cash interest not booked; cash_rate_bps 365 is the Sharpe's rf only",
+    ]  # fmt: skip
+
+
+def test_the_manifests_fields(tmp_path: Path) -> None:
+    config = configured(tmp_path, defaults={"capital": 5_000_000})
+    sim = _record.sim_config(SimConfig(), config, "US")
+    given = {"delisting": "exit-value-v1", "adjustment": "adj-forward-cum-v1"}
+    got = _record.manifest_fields(config, sim, "US", {"n": 20}, given)
+    assert got["policies"] == {  # Decision 30's example
+        "fill_model": "daily-ohlc-adverse-v1", "settlement": "immediate", "cost_model": None,
+        "cost_table_sha256": None, "delisting": None, "dividends": None,
+        "corporate_actions": None, "snapshot": given,
+    }  # fmt: skip
+    assert _record.manifest_fields(config, sim, "US", {}, None)["policies"]["snapshot"] == {}
+    # one market: its sleeve holds all the capital, whatever `[defaults] universe` names
+    assert config.resolved["sleeves"] == {"KR": 0.5, "US": 0.5}
+    assert got["sleeves"] == got["resolved_defaults"]["sleeves"] == {"US": 1.0}
+    assert (got["clock"], got["segment"], got["annualisation"]) == ("KR_close", "train", 252)
+    assert (got["params"], got["sim_config"]) == ({"n": 20}, sim)
+    assert got["scenarios"] == {"run": False, "waits_for": "T3.13b"}
+    assert got["config"]["defaults.capital"] == {"value": 5_000_000, "place": "backtest()"}
+    for unmade in ("segments_touched", "decision_contexts_hash", "candidate_key",
+                   "observation_id", "cohort_sha256", "study_id", "trial_counts"):  # fmt: skip
+        assert got[unmade] is None
+    assert "validation" not in got  # 5.9.2: only beside a method other than linear
+    assert '"none"' not in json.dumps({k: v for k, v in got.items() if k != "sim_config"
+                                       and k != "config"})  # fmt: skip
+
+
+def test_write_json_is_an_output_of_the_run_and_takes_no_nan(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "runs")
+    txn = store.begin("backtest", "mom", None)
+    with pytest.raises(ValueError, match="not JSON compliant"):
+        txn.write_json("metrics", {"value": float("nan")})
+    txn.write_json("metrics", _record.metrics_document(flat(), []))
+    folder = txn.seal().path
+    text = (folder / "metrics.json").read_text(encoding="utf-8")
+    assert json.loads(text)["metrics"]["turnover"]["label"] == "over the period"
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    assert list(manifest["outputs"]) == ["metrics.json"]

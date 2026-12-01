@@ -1,0 +1,112 @@
+"""What a backtest records (5.7, 5.9.2, 6.3a; T3.13c, #919): `Run.metrics`, `metrics.json`
+and the manifest's own fields. The decisions named are #919's. A field the spec lists that
+the run does not compute is `null`, `diagnostics` an empty list, never "none" (18)."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+
+import pyarrow as pa
+
+from nexusbt.config import _manifest_settings
+from nexusbt.research._metrics import ANNUAL
+
+if TYPE_CHECKING:
+    from nexusbt.config import Config
+    from nexusbt.execution import SimConfig
+    from nexusbt.research._metrics import Metrics
+
+#: The six of 5.7, the Sharpe with its standard error (#919 Decisions, 5).
+NAMES = ("period_return", "cagr", "volatility", "sharpe", "sharpe_se", "max_drawdown",
+         "turnover")  # fmt: skip
+#: 6.3a's columns, one row a number.
+_ROWS = pa.schema([("role", pa.string()), ("method", pa.string()), ("series", pa.string()),
+                   ("period_first", pa.date32()), ("period_last", pa.date32()),
+                   ("metric", pa.string()), ("value", pa.float64()), ("status", pa.string()),
+                   ("n_valid", pa.int64()), ("n_total", pa.int64()),
+                   ("comparison_set", pa.string())])  # fmt: skip
+
+
+def metric_table(found: Metrics, valued: int) -> pa.Table:
+    """`Run.metrics` of a linear run over `valued` valuation dates (16): a figure that is
+    not there has its reason in `status` (6.3a)."""
+    shared = {"role": "primary", "method": "linear", "series": "linear",
+              "period_first": found.first, "period_last": found.last,
+              "n_valid": len(found.returns), "n_total": valued - 1,
+              "comparison_set": None}  # fmt: skip
+    rows = [shared | {"metric": n, "value": v.value, "status": v.reason}
+            for n in NAMES for v in [getattr(found, n)]]  # fmt: skip
+    return pa.Table.from_pylist(rows, schema=_ROWS)
+
+
+def metrics_document(found: Metrics, assumptions: Sequence[str]) -> dict[str, Any]:
+    """`metrics.json` of a linear run: each metric as its value and status (16), and 6.3a's
+    blocks; a run with no reference has no `primary` block."""
+    figures = {}
+    for name in NAMES:
+        value = getattr(found, name)
+        figures[name] = {"value": value.value, "status": value.reason}
+        if name in ("volatility", "sharpe") and found.label:
+            figures[name]["label"] = found.label
+        if name == "turnover" and found.under_one_year:
+            figures[name]["label"] = "over the period"  # a sum, not a year's
+    period = [found.first.isoformat(), found.last.isoformat()]
+    context = {"method": "linear", "primary": "metrics", "reference": None,
+               "primary_period": period, "reference_period": None, "exposure": None,
+               "comparison_set": None, "is_scores": None}  # fmt: skip
+    provenance = {"exposure": None, "preregistration": None, "approximations": None,
+                  "assumptions": list(assumptions)}  # fmt: skip
+    return {"metrics": figures, "evaluation_context": context, "diagnostics": [],
+            "provenance": provenance}  # fmt: skip
+
+
+def sim_config(knobs: SimConfig, config: Config, market: str) -> dict[str, Any]:
+    """The manifest's `sim_config`: every knob of appendix C, as JSON holds it. Two are the
+    settings' values, which the loop is not given (`_knobs`): the targets' `tiebreak`, and
+    `cash_rate_bps`, so that a change of either is a change of the record (appendix C)."""
+    rate = config.values["account"]["cash_rate_bps"]
+    given = {"tiebreak": config.values["portfolio"]["tiebreak"],
+             "cash_rate_bps": rate.get(market, 0) if isinstance(rate, dict) else rate}  # fmt: skip
+    found: dict[str, Any] = json.loads(json.dumps(dataclasses.asdict(knobs) | given))
+    return found
+
+
+def assumptions(sim: Mapping[str, Any], data: Sequence[str]) -> list[str]:
+    """The sentences true of this run (19); `data` are the open's, the calendar's and the
+    lots'."""
+    said = ["immediate settlement research model",
+            "intraday sale proceeds usable from close phase",
+            "longs fully cash-funded; no margin loan"]  # fmt: skip
+    if not sim["withholding"]:
+        said.append("dividends pre-withholding")
+    said += ["no fill cap", "no costs and no statutory charges included"]
+    if rate := sim["cash_rate_bps"]:
+        said.append(f"cash interest not booked; cash_rate_bps {rate:g} is the Sharpe's rf only")
+    return [*said, *data]
+
+
+def manifest_fields(
+    config: Config, sim: Mapping[str, Any], market: str, params: Mapping[str, Any],
+    snapshot_policies: Mapping[str, Any] | None,
+) -> dict[str, Any]:  # fmt: skip
+    """The fields of 5.9.2 a backtest of one market adds to a run's. Its one sleeve holds all
+    the capital, whatever the universe of `[defaults]`. The scenarios of 5.6 are not run, and
+    the manifest says what they wait for (20). The package's own policy names stay under
+    `snapshot`, as given: the engine's share a name with them (30)."""
+    sleeves = {market: 1.0}
+    engine = {"fill_model": sim["fill_model"], "settlement": sim["settlement"],
+              "cost_model": None, "cost_table_sha256": None, "delisting": None,
+              "dividends": None, "corporate_actions": None}  # fmt: skip
+    unmade = ("segments_touched", "decision_contexts_hash", "candidate_key", "observation_id",
+              "cohort_sha256", "study_id", "trial_counts")  # fmt: skip
+    return {
+        "annualisation": ANNUAL, "clock": config.resolved["clock"], "sleeves": sleeves,
+        "resolved_defaults": dict(config.resolved) | {"sleeves": sleeves},
+        "segment": config.values["split"]["default_segment"], "params": dict(params),
+        "scenarios": {"run": False, "waits_for": "T3.13b"},
+        "policies": engine | {"snapshot": dict(snapshot_policies or {})},
+        "sim_config": dict(sim), **_manifest_settings(config), **dict.fromkeys(unmade),
+    }  # fmt: skip
