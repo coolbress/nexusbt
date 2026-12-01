@@ -1791,7 +1791,7 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 - 미수금 표: `kind`, `instrument_idx`, `amount_minor[int64]`, `pay_session[int32]`, `estimated[bool]`, `ts_known[int64 us]`. 금액 모르는 권리 표: `event_chain_id`, `instrument_idx`, `qty[int64]`, `ts_terms_expected`, 사후 금액(보고용, 판단 입력 아님).
 - `seq`(사건 일련번호), `state_version`(장부 트랜잭션, 5.9.6), `target_state`(`TargetState = (S_long, S_short, missing_streak)`, 5.5.3; T7.1 전에는 늘 빈 값), 슬리브 상태 `ruined[bool]`·`ruined_session[int32]`, 숏 담보 `reserved_minor[int64]`(5.6.7), 장부 수동 지시 표(5.9.6).
 - **이음새**: 이 상태와 기입 함수는 `nx.accounting._state`의 Arrow 배열 이음새(2.4) 뒤에 있다.
-- **체크포인트** = 위 배열들의 Arrow IPC(압축 없음) + 메타 JSON(`schema = "nexusbt-checkpoint/1"`, 마지막 처리 세션·단계, 스냅숏 id들, `state_version`). pickle 금지(2.6). 같은 상태 + 같은 입력이면 같은 결과다 [INV-10].
+- **체크포인트** = 위 배열들의 Arrow IPC(압축 없음) + 메타 JSON(`schema = "nexusbt-checkpoint/1"`, 마지막 처리 세션·단계, 스냅숏 id들, `state_version`). 세션 안에서 `session_end` 전의 단계 경계에서 자른 체크포인트는 그 세션에서 그때까지 나온 주문 이벤트와 장부 항목도 상태의 표 옆에 두 번째 Arrow IPC 표로 담는다. 루프는 한 세션의 이벤트를 그 세션 끝에서 정리하기 때문이다(5.6.2 "주문이 왜 체결되지 않았나"). `session_end`에서 자르면 그 표는 빈다(주인, 2026-12-01, #918). pickle 금지(2.6). 같은 상태 + 같은 입력이면 같은 결과다 [INV-10].
 
 #### 5.6.2 주문과 상태
 
