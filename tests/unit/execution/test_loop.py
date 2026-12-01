@@ -19,6 +19,7 @@ import nexusbt as nx
 import nexusbt.accounting as accounting
 import nexusbt.contracts as c
 import nexusbt.execution._loop as loop
+import nexusbt.execution._simulate as sim
 from nexusbt.accounting import AccountState
 from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
 from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
@@ -502,3 +503,17 @@ def test_the_last_session_stops_after_its_valuation() -> None:
     waiting = state.order_remaining_qty > 0
     assert (state.order_side[waiting].tolist(), state.order_remaining_qty[waiting].tolist()) == (
         [Side.SELL], [100])  # fmt: skip
+
+
+def test_unpaid_receivables_leave_out_a_payable() -> None:
+    # 5.6.14: a receivable of 5,000 on X still owed at the end is listed; a payable of 300 on
+    # Y (a negative row of the same table) is not a receivable.
+    state = replace(AccountState.start(2, 0), receivable_kind=np.zeros(2, np.int8),
+                    receivable_instrument_idx=np.array([0, 1], np.int32),
+                    receivable_amount_minor=np.array([5_000, -300]),
+                    receivable_pay_session=np.array([7, 8], np.int32),
+                    receivable_estimated=np.zeros(2, np.bool_),
+                    receivable_ts_known=np.zeros(2, np.int64))  # fmt: skip
+    end = sim.SimResult(state, (), (), ("X", "Y"))
+    assert end.unpaid_receivables == [
+        {"instrument_id": "X", "amount_minor": 5_000, "pay_session": 7}]  # fmt: skip
