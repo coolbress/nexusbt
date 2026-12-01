@@ -45,6 +45,13 @@ def test_knobs_are_the_settings_a_place_gave(tmp_path: Path) -> None:
     two = {"KR": "KRW", "US": "USD"}
     other = configured(tmp_path, "[dividends]\nwithholding = {US = 0.3}\n", markets=two)
     assert loop_knobs(other, "US").withholding == 0.3
+    by_id = loop_knobs(configured(tmp_path, '[portfolio]\ntiebreak = "id"\n'), "KR")
+    refuse_unapplied(by_id)  # the targets' tie-break (#908), nothing the loop refuses
+    rounded = '[rounding.KR]\nwithholding = {mode = "down", unit = 10}\n'
+    got = loop_knobs(configured(tmp_path, rounded), "KR")
+    with pytest.raises(CapabilityError, match="money_rounding_rules="):
+        refuse_unapplied(got)  # not dropped: the loop rounds half up
+    assert loop_knobs(configured(tmp_path, rounded, markets=two), "US") == SimConfig()
 
 
 def test_a_default_written_out_is_refused_by_nothing(tmp_path: Path) -> None:
@@ -76,7 +83,7 @@ def test_every_key_of_the_knobs_tables_is_mapped_or_named() -> None:
         "delisting.scenarios",  # the scenarios' switch, not the loop's
         "taxes.currency", "taxes.pay", "taxes.pay_month", "taxes.groups",  # with a profile
     }  # fmt: skip
-    assert keys == set(KNOBS) - {"portfolio.tiebreak", "portfolio.band_entries"} | left
+    assert keys == set(KNOBS) - {"portfolio.band_entries"} | left
     assert set(KNOBS.values()) <= set(SimConfig.__dataclass_fields__)
 
 

@@ -12,8 +12,10 @@ if TYPE_CHECKING:
     from nexusbt.config import Config
 
 #: Each `nexusbt.toml` key that is a loop knob, with the `SimConfig` field.
-#: `account.cash_rate_bps` is not one here: M1b books no interest, and it is the Sharpe's
-#: `rf_t` alone (the owner, 2026-11-28).
+#: Two are not here. `account.cash_rate_bps`: M1b books no interest, and it is the Sharpe's
+#: `rf_t` alone (the owner, 2026-11-28). `portfolio.tiebreak`: the targets are built with it
+#: (#908), and the loop, which reads it nowhere, would refuse "id".
+#: `[rounding.<MARKET>]`, a key per market, is read in `loop_knobs`.
 KNOBS = {f"execution.{k}": k for k in (
     "at", "limit_offset_bps", "limit_fill", "max_participation", "max_bar_participation",
     "min_trade_value", "min_trade_weight", "rebalance_band", "band_mode", "adv_window",
@@ -29,7 +31,7 @@ KNOBS = {f"execution.{k}": k for k in (
     "execution.order": "order_type", "execution.max_order_age_sessions": "max_age_sessions",
     "costs.profile": "cost_profile", "costs.sensitivity": "cost_sensitivity",
     "dividends.withholding": "withholding", "delisting.policy": "delisting_policy",
-    "delisting.unknown_inclusion": "unknown_inclusion", "portfolio.tiebreak": "tiebreak",
+    "delisting.unknown_inclusion": "unknown_inclusion",
     "portfolio.band_entries": "band_entries", "shorting.enabled": "shorting",
     "account.type": "account_type", "taxes.profile": "taxes",
 }  # fmt: skip
@@ -50,6 +52,8 @@ def loop_knobs(config: Config, market: str) -> SimConfig:
     if config.values["defaults"]["preset"] != "realistic":
         raise NotImplementedError("the zipline preset's values: T3.15a")
     found: dict[str, Any] = {}
+    if f"rounding.{market}" in config.given:
+        found["money_rounding_rules"] = config.values["rounding"][market]
     for key, name in KNOBS.items():
         if key not in config.given:
             continue
