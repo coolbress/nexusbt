@@ -136,8 +136,6 @@ def test_phase_order_skeleton() -> None:
         [Side.SELL], (10, 0, 0, 10))  # fmt: skip
     assert sold.state.order_decision_price.tolist() == [12_000.0]
     # What the skeleton does not do yet stops the run.
-    with pytest.raises(NotImplementedError, match="the ruin check"):
-        step_session(AccountState.start(2, 0), decided, config)
     code = np.array([1], np.int8)  # a limit order, an exit order
     for other in (replace(made, order_type=code), replace(made, order_purpose=code)):
         with pytest.raises(NotImplementedError, match="limit, stop and exit orders"):

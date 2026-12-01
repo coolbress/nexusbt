@@ -91,7 +91,7 @@ def _drawdown(nav: Sequence[int]) -> float:
     return worst
 
 
-def _sharpe(excess: Sequence[float], nav: Sequence[int]) -> tuple[Value, Value]:
+def _sharpe(excess: Sequence[float], valued: Sequence[int]) -> tuple[Value, Value]:
     """The annualised Sharpe of the excess returns, and its standard error from PSR's moments."""
     count = len(excess)
     # why PSR, and so the standard error, cannot be computed for a series this short (6.3)
@@ -104,7 +104,7 @@ def _sharpe(excess: Sequence[float], nav: Sequence[int]) -> tuple[Value, Value]:
     squares = _sum(g * g for g in gaps)
     std = math.sqrt(squares / (count - 1))
     # the most the rounding of booked amounts alone can make: ½ minor unit over the lowest NAV
-    if std <= 0.5 / min(nav[:-1]) * math.sqrt(count / (count - 1)):
+    if std <= 0.5 / min(valued) * math.sqrt(count / (count - 1)):  # each return's NAV_{t-1}
         return _na("zero variance"), _na(short or "zero variance")
     daily = mean / std
     sharpe = Value(daily * math.sqrt(ANNUAL))
@@ -120,33 +120,49 @@ def _sharpe(excess: Sequence[float], nav: Sequence[int]) -> tuple[Value, Value]:
 
 
 def metrics(dates: Sequence[dt.date], nav: Sequence[int], rf: Sequence[float],
-            turnovers: Sequence[float]) -> Metrics:  # fmt: skip
+            turnovers: Sequence[float], *, ruined: bool = False) -> Metrics:  # fmt: skip
     """`nav` the valuation series in minor units, its first the initial funding; `rf` one
-    `rf_t` per return; `turnovers` one per rebalance. No external flows: those are a ledger's."""
+    `rf_t` per session after it; `turnovers` one per rebalance; `ruined`, the sleeve was
+    (5.6.7), so each figure that assumes positive wealth is "n/a (ruin)". A session after a
+    NAV of 0 or less has no return, ruin or not, and enters no statistic (#919 Decisions, 6);
+    `returns` holds the others, which the label counts (25). No external flows: those are a
+    ledger's."""
     if not len(dates) == len(nav) == len(rf) + 1:
         raise AssertionError(f"{len(dates)} dates, {len(nav)} NAVs and {len(rf)} rates")
-    if min(nav) <= 0:
-        raise NotImplementedError("metrics of a NAV of 0 or less: they come with the ruin check")
-    returns = tuple(value / last - 1 for last, value in pairwise(nav))
+    if nav[0] <= 0:
+        raise AssertionError(f"a series starts at its funding, above 0, not at {nav[0]}")
+    sessions = zip(pairwise(nav), rf, strict=True)
+    counted = [(value / last - 1, rate, last) for (last, value), rate in sessions if last > 0]
+    returns = tuple(r for r, _, _ in counted)
     index = 1.0  # the time-weighted cumulative index I
     for r in returns:
         index *= 1 + r
     count = len(returns)
     days = (dates[-1] - dates[0]).days
     short = days < ONE_YEAR
-    if not days:
-        period, cagr = _na("one valuation date"), _na("one valuation date")
+    period = Value(index - 1) if days else _na("one valuation date")
+    if ruined:
+        cagr = _na("ruin")  # not the -100% the formula gives
+    elif not days:
+        cagr = _na("one valuation date")
+    elif short:
+        cagr = _na("under one year")
+    elif index < 0:  # a value below 0 without ruin: a payable's, which no M1b run holds
+        raise NotImplementedError("a CAGR of a value below 0 that is not ruin")
     else:
-        period = Value(index - 1)
-        cagr = _na("under one year") if short else Value(index ** (YEAR_DAYS / days) - 1)
+        cagr = Value(index ** (YEAR_DAYS / days) - 1)
     if count < 2:
         volatility = _na("fewer than 2 returns")
     else:
         mean = _sum(returns) / count
         squares = _sum((r - mean) * (r - mean) for r in returns)
         volatility = Value(math.sqrt(squares / (count - 1)) * math.sqrt(ANNUAL))
-    sharpe, error = _sharpe([r - f for r, f in zip(returns, rf, strict=True)], nav)
+    sharpe, error = _sharpe([r - f for r, f, _ in counted], [v for _, _, v in counted])
+    if ruined:
+        sharpe, error, fall = _na("ruin"), _na("ruin"), _na("ruin")
+    else:
+        fall = Value(_drawdown(nav))
     traded = _sum(turnovers)
     per_year = Value(traded if short else traded / (days / YEAR_DAYS))
     return Metrics(dates[0], dates[-1], returns, period, cagr, volatility, sharpe, error,
-                   Value(_drawdown(nav)), per_year)  # fmt: skip
+                   fall, per_year)  # fmt: skip

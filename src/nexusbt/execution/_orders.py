@@ -50,6 +50,7 @@ REASONS = frozenset(_REASONS.split())
 _NEEDED = {"instrument_idx", "side", "requested_qty", "decision_price", "eligible_from_session"}
 _CHOSEN = {"purpose", "type", "at", "tif", "limit_price", "stop_price", "max_age_sessions",
            "oco_group", "decision_id_idx"}  # fmt: skip
+NO_ORDER = -1  # the `order_seq` of a decision's event, which no order has
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -57,7 +58,9 @@ class OrderEvent:
     """What one call did to an order: `kind` is `fill`, `qty_cancelled`, `blocked` or a status
     name; `status` is the order's status after it. A fill the session loop made carries its
     raw price and its cash entry in minor units; a quantity cancelled for lack of cash, the
-    price it was not bought at. The events' file schema is T3.14a's."""
+    price it was not bought at. A decision that makes no order intent is `order_suppressed`
+    (5.6.2): `NO_ORDER`, no quantity, and `CANCELLED` in `status`, since nothing was ordered.
+    The events' file schema is T3.14a's."""
 
     order_seq: int
     kind: str
