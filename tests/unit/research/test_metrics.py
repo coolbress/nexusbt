@@ -198,3 +198,12 @@ def test_a_nav_of_zero_without_ruin_has_no_return_after_it() -> None:
     longer = metrics(days(3, apart=365), [100_000, 0, 0], [0.0] * 2, [])
     assert longer.cagr.value == -1.0
     assert (longer.volatility.reason, longer.sharpe.reason) == ("fewer than 2 returns",) * 2
+
+
+@pytest.mark.parametrize("apart", [100, 365])  # under one year, and over it
+def test_a_nav_below_0_without_ruin_stops_whatever_the_period(apart: int) -> None:
+    """#919 Decisions, 31: 100,000, then a payable larger than everything else."""
+    with pytest.raises(NotImplementedError, match="of a value below 0 that is not ruin"):
+        metrics(days(3, apart), [100_000, -50_000, 20_000], [0.0] * 2, [])
+    gone = metrics(days(3, apart), [100_000, -50_000, -50_000], [0.0] * 2, [], ruined=True)
+    assert gone.cagr.reason == "ruin"  # a ruined series is 5.6.7's, as before

@@ -125,12 +125,14 @@ def metrics(dates: Sequence[dt.date], nav: Sequence[int], rf: Sequence[float],
     `rf_t` per session after it; `turnovers` one per rebalance; `ruined`, the sleeve was
     (5.6.7), so each figure that assumes positive wealth is "n/a (ruin)". A session after a
     NAV of 0 or less has no return, ruin or not, and enters no statistic (#919 Decisions, 6);
-    `returns` holds the others, which the label counts (25). No external flows: those are a
-    ledger's."""
+    `returns` holds the others, which the label counts (25). A NAV below 0 without ruin, a
+    payable's, stops whatever the period (31). No external flows: those are a ledger's."""
     if not len(dates) == len(nav) == len(rf) + 1:
         raise AssertionError(f"{len(dates)} dates, {len(nav)} NAVs and {len(rf)} rates")
     if nav[0] <= 0:
         raise AssertionError(f"a series starts at its funding, above 0, not at {nav[0]}")
+    if not ruined and min(nav) < 0:
+        raise NotImplementedError("metrics of a value below 0 that is not ruin")
     sessions = zip(pairwise(nav), rf, strict=True)
     counted = [(value / last - 1, rate, last) for (last, value), rate in sessions if last > 0]
     returns = tuple(r for r, _, _ in counted)
@@ -147,8 +149,6 @@ def metrics(dates: Sequence[dt.date], nav: Sequence[int], rf: Sequence[float],
         cagr = _na("one valuation date")
     elif short:
         cagr = _na("under one year")
-    elif index < 0:  # a value below 0 without ruin, a payable's: no CAGR is defined
-        raise NotImplementedError("a CAGR of a value below 0 that is not ruin")
     else:
         cagr = Value(index ** (YEAR_DAYS / days) - 1)
     if count < 2:
