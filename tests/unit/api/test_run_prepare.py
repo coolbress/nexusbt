@@ -16,8 +16,8 @@ import pyarrow.parquet as pq
 import pytest
 
 import nexusbt as nx
-from nexusbt.api._prepare import Prepared, _sleeve, prepare
-from nexusbt.config import _load_layers
+from nexusbt.api._prepare import _KEYS, _TABLES, Prepared, _sleeve, prepare
+from nexusbt.config import SCHEMA, _load_layers
 from nexusbt.config._places import Place
 from nexusbt.contracts import CapabilityError, ConfigError
 from nexusbt.testing.synth import make_snapshot
@@ -73,6 +73,7 @@ def test_a_backtest_is_prepared_with_its_market_and_manifest_fields(
      ({"params": {"m": 1}}, "", ConfigError, "m is not a parameter"),
      ({"base_ccy": "USD"}, "", NotImplementedError, "set base_ccy='KRW'"),
      ({"capital": 0.4}, "", NotImplementedError, "less than one minor unit"),
+     ({"capital": 1e19}, "", NotImplementedError, r"past 2\*\*53 minor units"),
      ({"capital": -1}, "", ConfigError, "config — argument capital=-1\n"),
      ({"preset": "zipline"}, "", NotImplementedError, "zipline preset"),
      ({}, "[execution]\nrebalance_band = 0.1\n", CapabilityError, r"rebalance_band=0\.1")],
@@ -84,6 +85,56 @@ def test_what_the_settings_and_arguments_refuse(
     (project / "nexusbt.toml").write_text(toml, encoding="utf-8")
     with pytest.raises(error, match=said):
         prepared(package, **given)
+
+
+#: Each setting a thin backtest neither applies nor leaves to the loop's refusal, with a
+#: value that is not its default.
+UNAPPLIED = {
+    "data.require_profiles": '[data]\nrequire_profiles = ["tds:none@9.9"]\n',
+    "universe.exclude": '[universe]\nexclude = ["preferred"]\n',
+    "universe.exclude_microcap": "[universe]\nexclude_microcap = true\n",
+    "universe.microcap_pct": "[universe]\nmicrocap_pct = 0.3\n",
+    "portfolio.anchor_date": '[portfolio]\nanchor_date = "2019-01-02"\n',
+    "portfolio.max_missing_decisions": "[portfolio]\nmax_missing_decisions = 2\n",
+    "costs.table": '[costs]\ntable = "mine"\n',
+    "taxes.currency": '[taxes]\ncurrency = "USD"\n',
+    "taxes.pay": '[taxes]\npay = "cash"\n',
+    "taxes.pay_month": "[taxes]\npay_month = 3\n",
+    "taxes.groups": '[taxes.groups.home]\nmarkets = ["KR"]\ngains_rate = 0.22\n',
+}
+
+
+@pytest.mark.parametrize("key", sorted(UNAPPLIED))
+def test_a_setting_the_backtest_does_not_apply_stops_it(
+    package: Path, project: Path, key: str
+) -> None:
+    """A manifest would record it as applied. (`nx.universe` refuses some of these as the
+    strategy is built; here the strategy is built first.)"""
+    strategy_settings = UNAPPLIED[key]
+    (project / "nexusbt.toml").write_text("", encoding="utf-8")
+    strategy = nx.Strategy(
+        universe=nx.universe("KR"), signal=nx.Price.close.latest,
+        rebalance=nx.daily(), portfolio=nx.top(2),
+    )  # fmt: skip
+    (project / "nexusbt.toml").write_text(strategy_settings, encoding="utf-8")
+    given = {"defaults": {"start": "2019-01-07", "end": "2019-01-11"},
+             "data": {"path": str(package)}}  # fmt: skip
+    with pytest.raises(NotImplementedError, match=rf"settings yet: .*{key}"):
+        prepare(strategy, given, {})
+
+
+def test_every_setting_is_applied_refused_or_listed_here() -> None:
+    """A setting added to 3.11 has to be put in one of them."""
+    keys = {f"{t}.{k}" for t, table in SCHEMA.items() for k in table if t not in _TABLES}
+    assert keys - _KEYS == set(UNAPPLIED)
+
+
+def test_a_default_written_out_and_a_setting_of_another_command_run(
+    package: Path, project: Path
+) -> None:
+    text = "[universe]\nmicrocap_pct = 0.2\n[evaluate]\nquantiles = 10\n[taxes]\npay_month = 5\n"
+    (project / "nexusbt.toml").write_text(text, encoding="utf-8")
+    assert prepared(package).market == "KR"
 
 
 def test_a_market_with_no_rules_pack_never_runs_under_another_markets(

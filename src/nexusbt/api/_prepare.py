@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from nexusbt.accounting._state import round_minor
 from nexusbt.api import _inputs, _knobs, _record, _rerun
-from nexusbt.config import _Code, _load_layers, _sleeves
-from nexusbt.config._places import Place
+from nexusbt.config import DEFAULTS, Each, _Code, _load_layers, _sleeves
+from nexusbt.config._places import Place, plain
 from nexusbt.config.packs import load_pack
 from nexusbt.contracts import SnapshotError
 from nexusbt.data import CapabilityRequest, DataConfig, _snapshot_markets
@@ -27,6 +27,39 @@ if TYPE_CHECKING:
     from nexusbt.contracts import DecisionGrid
     from nexusbt.data import Snapshot
     from nexusbt.execution import SimConfig
+
+
+#: The settings a thin backtest may be given at any value: those it applies, those the
+#: loop's own refusal reads (`KNOBS`, `rounding`), and those that reach no result of it.
+#: Any other setting given a value that is not its default stops the run: what is not
+#: listed is never ignored in silence.
+_TABLES = frozenset({
+    "defaults", "sleeves", "markets", "runs", "settlement", "rounding",  # read, or fixed
+    "evaluate", "gates", "report", "live", "validate", "ml", "preview", "compute",
+    "benchmarks", "fx", "checks",  # of what a thin backtest does not compute
+})  # fmt: skip
+_KEYS = frozenset({
+    "data.path", "data.root", "data.snapshot", "data.verify", "data.fallbacks", "data.pins",
+    "data.history_mode", "split.segments", "split.default_segment", "split.embargo_sessions",
+    "portfolio.tiebreak", "account.cash_rate_bps", "account.cash_rate", "project.name",
+    "research.family_id", "delisting.scenarios", "execution.intraday_proceeds",
+}) | frozenset(_knobs.KNOBS)  # fmt: skip
+
+
+def _refuse_unread(config: Config) -> None:
+    changed = []
+    for key in config.given:
+        table, name = key.split(".", 1)
+        if table in _TABLES or key in _KEYS:
+            continue
+        default = DEFAULTS[table][name]
+        if isinstance(default, Each):  # "the same in every market"
+            default = dict.fromkeys(config.markets, default.value)
+        if plain(config.values[table][name]) != plain(default):
+            changed.append(key)
+    if changed:
+        names = ", ".join(sorted(changed))
+        raise NotImplementedError(f"backtest does not apply these settings yet: {names}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +132,11 @@ def _pack(market: str, rules: str | None) -> dict[str, Any]:
 
 
 def _capital(config: Config, minor_unit: int) -> int:
-    amount = int(round_minor(config.values["defaults"]["capital"] * 10**minor_unit))
+    """In minor units, rounded half up; past 2**53 a float no longer holds each of them."""
+    unrounded = config.values["defaults"]["capital"] * 10**minor_unit
+    if unrounded > 2**53:
+        raise NotImplementedError("a capital past 2**53 minor units")
+    amount = int(round_minor(unrounded))
     if amount < 1:
         raise NotImplementedError("a capital of less than one minor unit")
     return amount
@@ -111,6 +148,7 @@ def prepare(
     """`given` are `backtest()`'s settings, table → key → value. A base currency other than
     the market's stops: nothing converts yet."""
     config, opened, market = _settings(strategy, given)
+    _refuse_unread(config)
     _sleeve(config, market)
     info = opened.markets[market]
     pack = _pack(market, info.rules)
