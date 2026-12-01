@@ -1,9 +1,10 @@
 """The places a setting comes from (3.11), and what a run's manifest records of them (5.9.2;
-#919 Decisions, 8 to 10, 12 and 14). What would show this machine is not masked here yet:
-nothing writes the record to a file."""
+#919 Decisions, 8 to 15). The manifest may be handed to someone else, so what would show
+this machine is masked in it."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
@@ -20,6 +21,14 @@ class Place(StrEnum):
     DEFAULT = "default"
 
 
+#: The keys 3.11 gives a path or a folder to: only their default or empty value is shown.
+PATHS = frozenset({
+    "data.root", "data.path", "runs.dir", "live.book_dir", "live.orders_dir",
+    "costs.table", "costs.provisional_table",
+})  # fmt: skip
+LOCAL, FOLDER = "<local path>", "<folder name>"
+#: A string with a path's shape, under any other key: a separator, `~` first, a data file's end.
+_A_PATH = re.compile(r"[/\\]|^~|\.(csv|parquet)$", re.IGNORECASE)
 #: The keys 3.11 takes as one number for every market or as a table by market.
 BY_MARKET = frozenset({
     "account.cash_rate_bps", "account.debit_rate_bps", "execution.min_trade_value",
@@ -56,6 +65,34 @@ def _json(value: Any) -> Any:
     return getattr(value, "value", repr(value))
 
 
+def _masked(value: Any) -> Any:
+    """`value` with each string of a path's shape masked, in a list or a table too."""
+    if isinstance(value, dict):
+        return {k: _masked(x) for k, x in value.items()}
+    if isinstance(value, list):
+        return [_masked(x) for x in value]
+    return LOCAL if isinstance(value, str) and _A_PATH.search(value) else value
+
+
+def _names_a_path(value: Any) -> bool:
+    """Whether a name in a table of `value`, a group's or an entry's, has a path's shape."""
+    if isinstance(value, dict):
+        return any(_A_PATH.search(str(k)) or _names_a_path(x) for k, x in value.items())
+    return isinstance(value, list) and any(map(_names_a_path, value))
+
+
+def _shared(key: str, value: Any, place: Place, default: Any) -> Any:
+    """`value` of `key` as the manifest writes it (5.9.2; #919 Decisions, 11, 13 and 15):
+    nothing that shows this machine's paths, account or folders."""
+    if key == "project.name" and place is Place.DEFAULT:
+        return FOLDER
+    if key in PATHS:
+        return _json(value) if value in (default, None, "") else LOCAL
+    value = _json(value)
+    # a masked name alone could make two entries one: the whole value goes
+    return LOCAL if _names_a_path(value) else _masked(value)
+
+
 def record(
     values: Mapping[str, Mapping[str, Any]],
     given: Mapping[str, tuple[tuple[Place, Any], ...]],
@@ -65,7 +102,7 @@ def record(
     """The manifest's `config`, every setting's applied value and its place, and
     `config_overrides`, each value a closer place replaced with a different one, the closest
     first. `given`: per `table.key`, the places that gave it from the farthest, each with its
-    value as validated."""
+    value as validated. Values are compared before they are masked."""
     config: dict[str, Any] = {}
     overrides = []
     for table, keys in values.items():
@@ -74,10 +111,10 @@ def record(
             places = given.get(key, ())
             place = places[-1][0] if places else Place.DEFAULT
             default = defaults.get(table, {}).get(name)
-            entry = {"value": _json(value), "place": str(place)}
+            entry = {"value": _shared(key, value, place, default), "place": str(place)}
             config[key] = entry
             replaced = [
-                {"value": _json(was), "place": str(at)}
+                {"value": _shared(key, was, at, default), "place": str(at)}
                 for at, was in reversed(places[:-1])
                 if not same(key, was, places[-1][1], markets, default)
             ]
