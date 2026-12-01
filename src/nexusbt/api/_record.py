@@ -9,6 +9,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pyarrow as pa
 
 from nexusbt.api._knobs import KNOBS
@@ -108,6 +109,7 @@ def manifest_fields(
     `snapshot`, as given: the engine's share a name with them (30). `corporate_actions` is
     written only for a `decimal_ratio` of "literal", which 3.11 has recorded there (32)."""
     sleeves = {market: 1.0}
+    numbers = {k: v.item() if isinstance(v, np.generic) else v for k, v in params.items()}
     literal = sim["decimal_ratio"] == "literal"
     engine = {"fill_model": sim["fill_model"], "settlement": sim["settlement"],
               "cost_model": None, "cost_table_sha256": None, "delisting": None,
@@ -119,7 +121,7 @@ def manifest_fields(
         "annualisation": ANNUAL, "clock": config.resolved["clock"], "sleeves": sleeves,
         "resolved_defaults": dict(config.resolved) | {"sleeves": sleeves},
         "segment": config.values["split"]["default_segment"],
-        "params": {name: _shown(f"params.{name}", v) for name, v in params.items()},
+        "params": _shown("params", numbers),  # as one table: a name may be the path
         "scenarios": {"run": False, "waits_for": "T3.13b"},
         "policies": engine | {"snapshot": dict(snapshot_policies or {})},
         "sim_config": dict(sim), **_manifest_settings(config), **dict.fromkeys(unmade),

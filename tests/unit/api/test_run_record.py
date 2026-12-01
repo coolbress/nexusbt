@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from nexusbt.api import _record
@@ -124,6 +125,11 @@ def test_no_field_of_the_manifest_shows_a_path(tmp_path: Path, table: str) -> No
     written = json.dumps(got)
     assert table not in written
     assert "mine.csv" not in written
+    # a parameter's name shaped like a path: the table goes whole, as in `config` (15)
+    named = _record.manifest_fields(config, sim, "KR", {"~me/n.csv": 20, "n": 3}, None)
+    assert named["params"] == "<local path>"
+    whole = _record.manifest_fields(config, sim, "KR", {"n": np.int64(20)}, None)
+    assert json.loads(json.dumps(whole["params"])) == {"n": 20}  # a number, not its repr
 
 
 def test_assumptions_are_the_lines_true_of_the_run() -> None:
