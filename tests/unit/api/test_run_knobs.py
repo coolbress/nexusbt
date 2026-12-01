@@ -45,6 +45,7 @@ def test_knobs_are_the_settings_a_place_gave(tmp_path: Path) -> None:
     two = {"KR": "KRW", "US": "USD"}
     other = configured(tmp_path, "[dividends]\nwithholding = {US = 0.3}\n", markets=two)
     assert loop_knobs(other, "US").withholding == 0.3
+    assert loop_knobs(other, "KR") == SimConfig()  # a table with no cell for the market
     by_id = loop_knobs(configured(tmp_path, '[portfolio]\ntiebreak = "id"\n'), "KR")
     refuse_unapplied(by_id)  # the targets' tie-break (#908), nothing the loop refuses
     rounded = '[rounding.KR]\ndividend_withholding = {mode = "down", unit = 10}\n'

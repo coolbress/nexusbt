@@ -15,6 +15,7 @@ from nexusbt.api._knobs import loop_knobs
 from nexusbt.artifacts import RunStore
 from nexusbt.config import Config, _load_layers
 from nexusbt.config._places import Place
+from nexusbt.contracts import ConfigError
 from nexusbt.execution import SimConfig
 from nexusbt.research._metrics import Metrics, metrics
 
@@ -140,6 +141,56 @@ def test_no_field_of_the_manifest_shows_a_path(tmp_path: Path, table: str) -> No
     for unread in (PurePosixPath("/srv/x"), {"/srv/x"}, b"/srv/x", np.datetime64("2024-01-02")):
         with pytest.raises(TypeError, match="cannot be recorded"):
             _record.manifest_fields(config, sim, "KR", {"p": unread}, None)
+
+
+def test_the_datas_policy_names_and_lines_are_masked_where_they_are_paths(
+    tmp_path: Path,
+) -> None:
+    """#919 Decisions, 33: the rule of 13 and 15 over what the data wrote."""
+    config = configured(tmp_path)
+    sim = _record.sim_config(SimConfig(), config, "KR")
+
+    def snapshot(given: dict[str, Any]) -> Any:
+        return _record.manifest_fields(config, sim, "KR", {}, given)["policies"]["snapshot"]
+
+    given = {"delisting": "exit-value-v1", "adjustment": "/mnt/me/x", "files": ["a.csv", "v1"]}
+    assert snapshot(given) == {
+        "delisting": "exit-value-v1", "adjustment": "<local path>",
+        "files": ["<local path>", "v1"],
+    }  # fmt: skip
+    assert snapshot({"/home/me/policy": "v1"}) == "<local path>"  # a name: the whole (15)
+    kept = [
+        "lot 1 from the KR pack (6 instruments)",
+        "fallback F-16 used: volume unit unverified (TDS-V011), no repair for KR",
+        "calendar KR inferred from bar dates (3 sessions, 2020-01-02..2020-01-06): not "
+        "compared with an exchange calendar; a day with no bar for any instrument cannot be seen",
+    ]
+    held = ["opened /home/me/snap", "read (~me) as given", "from prices.CSV.", r"at C:\me"]
+    said = _record.assumptions(sim, [*kept, *held])
+    assert said[-7:] == [*kept, *["<local path>"] * 4]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), [1.0, float("-inf")]])
+def test_a_number_json_cannot_hold_is_refused_before_the_run(tmp_path: Path, value: object) -> None:
+    """The note from #998: by its name, not by JSON's message after the run."""
+    config = configured(tmp_path)
+    sim = _record.sim_config(SimConfig(), config, "KR")
+    with pytest.raises(ConfigError, match=r"params: edge = .*not made of finite numbers"):
+        _record.manifest_fields(config, sim, "KR", {"edge": value, "n": 1}, None)
+    broken = sim | {"cost_sensitivity": [1, value]}
+    with pytest.raises(ConfigError, match="the knob cost_sensitivity = "):
+        _record.manifest_fields(config, broken, "KR", {}, None)
+    # the settings refuse theirs as they are read
+    with pytest.raises(ConfigError, match="not a number"):
+        configured(tmp_path, "[gates]\nic_t = nan\n")
+
+
+def test_two_parameter_names_written_alike_are_refused(tmp_path: Path) -> None:
+    config = configured(tmp_path)
+    sim = _record.sim_config(SimConfig(), config, "KR")
+    two: dict[Any, int] = {1: 10, "1": 20}
+    with pytest.raises(ConfigError, match="two of the names '1', 1 are written alike"):
+        _record.manifest_fields(config, sim, "KR", two, None)
 
 
 def test_assumptions_are_the_lines_true_of_the_run() -> None:

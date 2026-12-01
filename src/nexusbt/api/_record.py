@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -14,7 +15,8 @@ import pyarrow as pa
 
 from nexusbt.api._knobs import KNOBS
 from nexusbt.config import _manifest_settings
-from nexusbt.config._places import Place, _shared
+from nexusbt.config._places import LOCAL, Place, _shared
+from nexusbt.contracts import ConfigError
 from nexusbt.research._metrics import ANNUAL
 
 if TYPE_CHECKING:
@@ -95,9 +97,33 @@ def sim_config(knobs: SimConfig, config: Config, market: str) -> dict[str, Any]:
     return {f: _shown(keys.get(f, f), v, getattr(plain, f)) for f, v in found.items()}
 
 
+def _line(text: str) -> str:
+    """A sentence of the data's, masked whole where a word of it has a path's shape (33). A
+    word is read without the punctuation around it."""
+    words = (word.strip(".,;:()[]'\"") for word in text.split())
+    return LOCAL if any(_shown("assumptions", w) != w for w in words) else text
+
+
+def _finite(value: Any) -> bool:
+    if isinstance(value, dict | list):
+        return all(map(_finite, value.values() if isinstance(value, dict) else value))
+    return not isinstance(value, float) or math.isfinite(value)
+
+
+def _refuse_non_finite(what: str, where: str, value: Any) -> None:
+    """E16 before the run for a NaN or an infinity, which JSON does not hold: the manifest
+    would fail only as it is written, after the run (#919, the note from #998)."""
+    if not _finite(value):
+        raise ConfigError(
+            what=f"{what} = {value!r} is not made of finite numbers", where=where,
+            why="the manifest records it as JSON, which holds no NaN or infinity (5.9.2)",
+            fix="give finite numbers", more="spec 5.9.2", layer=f"config — {where}",
+        )  # fmt: skip
+
+
 def assumptions(sim: Mapping[str, Any], data: Sequence[str]) -> list[str]:
     """The sentences true of this run (19); `data` are the open's, the calendar's and the
-    lots'."""
+    lots', each masked where it holds a path (33)."""
     said = ["immediate settlement research model",
             "intraday sale proceeds usable from close phase",
             "longs fully cash-funded; no margin loan"]  # fmt: skip
@@ -106,7 +132,7 @@ def assumptions(sim: Mapping[str, Any], data: Sequence[str]) -> list[str]:
     said += ["no fill cap", "no costs and no statutory charges included"]
     if rate := sim["cash_rate_bps"]:
         said.append(f"cash interest not booked; cash_rate_bps {rate:g} is the Sharpe's rf only")
-    return [*said, *data]
+    return [*said, *map(_line, data)]
 
 
 def manifest_fields(
@@ -116,11 +142,28 @@ def manifest_fields(
     """The fields of 5.9.2 a backtest of one market adds to a run's. Its one sleeve holds all
     the capital, whatever the universe of `[defaults]`. The scenarios of 5.6 are not run, and
     the manifest says what they wait for (20). The package's own policy names stay under
-    `snapshot`, as given: the engine's share a name with them (30). `corporate_actions` is
-    written only for a `decimal_ratio` of "literal", which 3.11 has recorded there (32)."""
+    `snapshot`, as given: the engine's share a name with them (30); a string of a path's
+    shape among them is masked as in `config` (33). `corporate_actions` is written only for
+    a `decimal_ratio` of "literal", which 3.11 has recorded there (32). E16 for a parameter
+    or a knob that holds a number JSON cannot (the settings are checked as they are read),
+    and for two parameter names it writes alike: a run builds these fields before it
+    starts."""
     sleeves = {market: 1.0}
     # as JSON holds them, tuples as lists, so that the masking reads every string in them
     held = json.loads(json.dumps(dict(params), default=_scalar))
+    if len(held) != len(params):
+        names = ", ".join(sorted(map(repr, params)))
+        raise ConfigError(
+            what=f"params: two of the names {names} are written alike", where="argument params",
+            why="the manifest's params is one table of names as JSON writes them (5.9.2)",
+            fix="give each parameter its own name", more="spec 5.9.2",
+            layer="config — argument params",
+        )  # fmt: skip
+    for name, value in held.items():
+        _refuse_non_finite(f"params: {name}", "argument params", value)
+    for name, value in sim.items():
+        _refuse_non_finite(f"the knob {name}", f"sim_config {name}", value)
+    policies = json.loads(json.dumps(dict(snapshot_policies or {})))
     literal = sim["decimal_ratio"] == "literal"
     engine = {"fill_model": sim["fill_model"], "settlement": sim["settlement"],
               "cost_model": None, "cost_table_sha256": None, "delisting": None,
@@ -134,6 +177,6 @@ def manifest_fields(
         "segment": config.values["split"]["default_segment"],
         "params": _shown("params", held),  # as one table: a name may be the path
         "scenarios": {"run": False, "waits_for": "T3.13b"},
-        "policies": engine | {"snapshot": dict(snapshot_policies or {})},
+        "policies": engine | {"snapshot": _shown("policies.snapshot", policies)},
         "sim_config": dict(sim), **_manifest_settings(config), **dict.fromkeys(unmade),
     }  # fmt: skip
