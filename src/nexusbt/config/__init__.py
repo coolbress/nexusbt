@@ -72,8 +72,9 @@ _HIDDEN = _Hidden()  # a secret key's value, never echoed in an error
 _NONE: Any = object()  # no value to show (a key's value may itself be None)
 _NO_CODE: Mapping[str, Any] = MappingProxyType({})  # no `overrides`: every value from the file
 #: The settings an argument gives, by its place, each with the argument's name as 3.7 and
-#: 3.8 write it. A value of one of these places is named by its argument in an error. The
-#: `costs=`, `execution=` and `sizing=` objects are not here: nothing reads them yet.
+#: 3.8 write it. An error names the argument where its place is the one the manifest records
+#: for the value. The `costs=`, `execution=` and `sizing=` objects are not here: nothing
+#: reads them yet.
 _ARGUMENTS: Mapping[Place, Mapping[str, str]] = {
     Place.STRATEGY: {"portfolio.tiebreak": "tiebreak"},
     Place.BACKTEST: {
