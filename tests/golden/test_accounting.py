@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import math
 import shutil
 from fractions import Fraction
 from pathlib import Path
@@ -16,6 +17,10 @@ import pyarrow.parquet as pq
 import pytest
 import yaml
 
+import nexusbt.accounting._marks as mk
+import nexusbt.contracts as c
+import nexusbt.execution as execution
+import nexusbt.execution._loop as loop
 from nexusbt.accounting import AccountState, FxView, Marks, bridge, value
 from nexusbt.accounting._actions import convert_holding, due_events, unlock
 from nexusbt.accounting._delistings import TERMINAL_CASH, held_path
@@ -41,7 +46,9 @@ from nexusbt.contracts import (
 from nexusbt.data import DataConfig, open_snapshot
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
+from nexusbt.execution._feed import Feed
 from nexusbt.execution._orders import Side, Status
+from nexusbt.execution._simulate import weights
 from nexusbt.execution._sizing import target_shares
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.actions import resolve
@@ -899,3 +906,125 @@ def test_G55_distribution_counted_once() -> None:  # noqa: N802 - plan T3.22a's 
         print(f"G-55 ({name}) {(distribution + terminal) / 100:,.2f};"
               f" the v3 formula: {twice / 100:,.2f}")  # fmt: skip
     assert got == [r for r in case["expected"] if r["part"] in tuple("abcde")]
+
+
+def week_view(days: tuple[dt.date, ...], names: tuple[str, ...], closes: list[list[float]],
+              exits: tuple[dict[str, Any], ...]) -> c.MarketView:  # fmt: skip
+    """`names` in cents over `days`, a session's close its open too, NaN no bar."""
+    prices = np.array(closes)
+    return c.MarketView(
+        market="US", snapshot_id="G-121", producer="-", currency="USD", minor_unit=2,
+        calendar=days, ts_open=tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC)
+                                     for d in days),
+        first=0, instruments=names, lot=np.ones(len(names), np.int64), open_price=prices,
+        close_price=prices, obs_status=np.where(np.isnan(prices), -1, 0).astype(np.int8),
+        halted_full_day=None, actions=lambda ts: ResolvedActions({}), delistings=exits,
+    )  # fmt: skip
+
+
+def targets_of(picks: dict[dt.date, dict[str, float]]) -> c.TargetFrame:
+    """One decision a day of `picks`, its final weights as given."""
+    ids = {day: f"US:{day:%Y%m%d}:US_close" for day in picks}
+    rows = [{"decision_id": ids[day], "session_date": day, "instrument_id": name,
+             "final_weight": w}
+            for day, named in picks.items() for name, w in named.items()]  # fmt: skip
+    text, day, weight = pa.string(), pa.date32(), pa.float64()
+    schema = pa.schema([("decision_id", text), ("session_date", day), ("instrument_id", text),
+                        ("final_weight", weight)])  # fmt: skip
+    coverage = pa.table({"decision_id": pa.array(list(ids.values()), pa.string()),
+                         "n_tied_at_cutoff": pa.array([0] * len(ids), pa.int32())})  # fmt: skip
+    return c.TargetFrame(pa.Table.from_pylist(rows, schema=schema), coverage)
+
+
+def exit_row(name: str, last: dt.date, x: dt.date, ref: float, ret: float,
+             known: dt.datetime, pay: dt.date | None = None) -> dict[str, Any]:  # fmt: skip
+    return {"delisting_id": f"G121-{name}", "instrument_id": name, "last_trading_date": last,
+            "exit_date": x, "ref_date": last, "ref_price": ref,
+            "exit_value_status": "observed", "ret_observed": ret, "ts_value_available": known,
+            "pay_date": pay, "handled_by_event_id": None}  # fmt: skip
+
+
+def stepwise(targets: c.TargetFrame, view: c.MarketView, start: AccountState) -> list[StepResult]:
+    """The run session by session through `Feed` and the loop, its last to `close_mark`."""
+    feed, state, decided, out = Feed(view), start, weights(targets, view), []
+    for t in range(len(view.calendar)):
+        if t < len(view.calendar) - 1:
+            result = step_session(state, feed.inputs(t, state, decided.get(t)), SimConfig())
+        else:
+            inputs = feed.inputs(t, state)
+            done = loop.run_phases(loop.Partial(state), inputs, SimConfig(), Phase.CLOSE_MARK)
+            result = loop.finish(done, inputs, Phase.CLOSE_MARK)
+        feed.seen(result)
+        out.append(result)
+        state = result.state
+    return out
+
+
+def test_G121b_terminal_cash_funds_the_next_open() -> None:  # noqa: N802 - plan T3.12's name
+    """G-121 (b), case 2: X, 100 held, leaves on Friday 2024-03-08 (x) for 5,000.00 paid on
+    Wednesday 03-13; Tuesday's decision buys 80 Y at 50.00 (0.8 of the 5,000.00 owed). At
+    Wednesday's start cash is 5,000.00 and the receivable 0, and the buy fills at its open.
+    Through `simulate` and session by session, the same rows; Thursday 03-14 ends the run, so
+    that Wednesday is a whole session, by `step_session`."""
+    case = yaml.safe_load((CASES / "G-121.yaml").read_text(encoding="utf-8"))
+    given = case["input"]["b"]
+    days = tuple(dt.date(2024, 3, d) for d in (6, 7, 8, 11, 12, 13, 14))
+    x, pay = (dt.date.fromisoformat(given[k]) for k in ("x", "pay_date"))
+    price = given["buy"]["open_of_2024_03_13"]
+    amount = given["terminal_amount_minor"] / 100 / price  # ref 50.00 on 100 shares, ret 0
+    known = dt.datetime(2024, 3, 7, 12, tzinfo=dt.UTC)  # before x's start
+    row = exit_row("X", days[1], x, price, 0.0, known, pay)
+    closes = [[price, price], [price, price], *([[math.nan, price]] * 5)]
+    view = week_view(days, ("X", "Y"), closes, (row,))
+    decided = dt.date.fromisoformat(given["buy"]["decision_session"])
+    weight = given["buy"]["qty"] * price * 100 / given["terminal_amount_minor"]
+    targets = targets_of({decided: {"Y": weight}})
+    start = dataclasses.replace(AccountState.start(2, given["cash_before_minor"]),
+                                qty=np.array([int(amount), 0]),
+                                sellable_qty=np.array([int(amount), 0]))  # fmt: skip
+    runs = [execution.simulate(targets, view, SimConfig(), start, None).steps,
+            tuple(stepwise(targets, view, start))]  # fmt: skip
+    for steps in runs:
+        wednesday = steps[days.index(pay)]
+        rows = []
+        for phase in (Phase.SESSION_START, Phase.OPEN):
+            then = wednesday.after[phase]
+            fills = [e.qty for p, e in wednesday.events if p is phase and e.kind == "fill"]
+            rows.append({"part": "b", "moment": f"{pay} {phase.name.lower()}",
+                         "cash_minor": then.cash_minor, "receivable_minor": owed(then),
+                         "buy_fill_qty": fills[0] if fills else None})  # fmt: skip
+        assert rows == [r for r in case["expected"] if r["part"] == "b"]
+    assert repr(runs[0]) == repr(runs[1])  # the same rows, the same steps
+
+
+def test_G121c_missing_bars_then_delisting() -> None:  # noqa: N802 - plan T3.12's name
+    """G-121 (c), case 1: A, B and C, one share each at 100.00; C has no bar from day 4 and
+    leaves on day 6 for 100.00 x (1 - 0.5). Days 4 and 5 value C at its last close (stale,
+    not a halt that blocks it for ever), day 6 by its terminal amount; no NAV is NaN, and
+    the run completes."""
+    case = yaml.safe_load((CASES / "G-121.yaml").read_text(encoding="utf-8"))
+    given = case["input"]["c"]
+    days = tuple(dt.date(2024, 3, d) for d in (4, 5, 6, 7, 8, 11))  # days 1 to 6
+    leaving = given["C_delisting"]
+    known = dt.datetime(2024, 3, 8, 12, tzinfo=dt.UTC)  # before day 6's start
+    row = exit_row("C", days[given["names"]["C"]["last_bar_day"] - 1],
+                   days[leaving["x_day"] - 1], leaving["ref_price"], leaving["ret_observed"],
+                   known)  # fmt: skip
+    close = given["names"]["A"]["close"]
+    closes = [[close, close, close if day < 3 else math.nan] for day in range(6)]
+    view = week_view(days, ("A", "B", "C"), closes, (row,))
+    start = dataclasses.replace(AccountState.start(3, given["capital_minor"] - 30_000),
+                                qty=np.ones(3, np.int64),
+                                sellable_qty=np.ones(3, np.int64))  # fmt: skip
+    run = execution.simulate(targets_of({}), view, SimConfig(), start, None)
+    rows = [{"part": "c", "moment": f"day {n} close_mark",
+             "nav_minor": run.steps[n - 1].value_minor,
+             "nav_is_nan": math.isnan(float(run.steps[n - 1].value_minor))}
+            for n in (3, 4, 5, 6)]  # fmt: skip
+    rows.append({"part": "c", "moment": "end of run", "run_completed": len(run.steps) == 6})
+    assert rows == [r for r in case["expected"] if r["part"] == "c"]
+    # `value_minor` is whole minor units, so the NaN the case means is a held name's price:
+    # every held name has a finite valuation price on every day.
+    assert all(np.isfinite(s.mark[s.state.qty != 0]).all() for s in run.steps)
+    assert [int(s.mark_status[2]) for s in run.steps[3:5] if s.mark_status is not None] == [
+        mk.MarkStatus.STALE] * 2  # fmt: skip

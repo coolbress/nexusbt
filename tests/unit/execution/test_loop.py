@@ -19,6 +19,7 @@ import nexusbt as nx
 import nexusbt.accounting as accounting
 import nexusbt.contracts as c
 import nexusbt.execution._loop as loop
+import nexusbt.execution._simulate as sim
 from nexusbt.accounting import AccountState
 from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
 from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
@@ -270,7 +271,12 @@ def test_simulate_equals_stepwise(tmp_path: Path) -> None:
     feed, state, decided = Feed(view), start, weights(targets, view)
     assert run.sessions == tuple(range(view.first, view.first + 5))
     for t, done in zip(run.sessions, run.steps, strict=True):
-        step = step_session(state, feed.inputs(t, state, decided.get(t)), SimConfig())
+        if t < run.sessions[-1]:
+            step = step_session(state, feed.inputs(t, state, decided.get(t)), SimConfig())
+        else:  # the run's last session, up to its valuation (#918 Decisions, 9)
+            inputs = feed.inputs(t, state)
+            valued = loop.run_phases(loop.Partial(state), inputs, SimConfig(), Phase.CLOSE_MARK)
+            step = loop.finish(valued, inputs, Phase.CLOSE_MARK)
         feed.seen(step)
         state = step.state
         # `repr` and bytes, so that a NaN price equals a NaN price
@@ -468,3 +474,46 @@ def test_resume_at_phase_boundary() -> None:
     bare = replace(opened, events=(), entries=())
     lost = loop.finish(loop.run_phases(bare, inputs, SimConfig()), inputs)
     assert lost.entries == () != whole[2].entries
+
+
+def test_the_last_session_stops_after_its_valuation() -> None:
+    # #918 Decisions, 9, 5.6.14: Friday is the run's last session; 100 X held at 100 and
+    # 10,000 in cash. Thursday's decision takes X at 50% (100 shares: no order), Friday's at 0%:
+    # run in full it would leave a sell of 100 for an open that does not come. Stopped at the
+    # valuation, no order is left, nothing is sold, and Friday has no `decision` event.
+    names, ids = ("X",), [f"KR:{d:%Y%m%d}:KR_close" for d in DAYS[3:]]
+    targets = c.TargetFrame(
+        pa.table({"decision_id": ids[:1], "session_date": [DAYS[3]], "instrument_id": ["X"],
+                  "final_weight": [0.5]}),  # Friday's decision has no row: 0%
+        pa.table({"decision_id": ids, "n_tied_at_cutoff": pa.array([0, 0], pa.int32())}),
+    )  # fmt: skip
+    start = replace(AccountState.start(1, 10_000), qty=np.array([100]),
+                    sellable_qty=np.array([100]))  # fmt: skip
+    run = simulate(targets, flat(names, []), SimConfig(), start, None)
+    assert (run.final_open_orders, run.state.qty.tolist(), len(run.steps[-1].after)) == (
+        [], [100], 5)  # session_start to close_mark  # fmt: skip
+    assert not [e for p, e in run.steps[-1].events if p is Phase.DECISION]
+    # Friday run in full instead: its decision leaves a sell of 100 that no open will fill.
+    view = flat(names, [])
+    feed, state, decided = Feed(view), start, weights(targets, view)
+    for t in range(5):
+        result = step_session(state, feed.inputs(t, state, decided.get(t)), SimConfig())
+        feed.seen(result)
+        state = result.state
+    waiting = state.order_remaining_qty > 0
+    assert (state.order_side[waiting].tolist(), state.order_remaining_qty[waiting].tolist()) == (
+        [Side.SELL], [100])  # fmt: skip
+
+
+def test_unpaid_receivables_leave_out_a_payable() -> None:
+    # 5.6.14: a receivable of 5,000 on X still owed at the end is listed; a payable of 300 on
+    # Y (a negative row of the same table) is not a receivable.
+    state = replace(AccountState.start(2, 0), receivable_kind=np.zeros(2, np.int8),
+                    receivable_instrument_idx=np.array([0, 1], np.int32),
+                    receivable_amount_minor=np.array([5_000, -300]),
+                    receivable_pay_session=np.array([7, 8], np.int32),
+                    receivable_estimated=np.zeros(2, np.bool_),
+                    receivable_ts_known=np.zeros(2, np.int64))  # fmt: skip
+    end = sim.SimResult(state, (), (), ("X", "Y"))
+    assert end.unpaid_receivables == [
+        {"instrument_id": "X", "amount_minor": 5_000, "pay_session": 7}]  # fmt: skip

@@ -709,10 +709,12 @@ def run_phases(partial: Partial, session: SessionInputs, config: SimConfig,
     return Partial(state, done, tuple(events), tuple(entries), tuple(after))
 
 
-def finish(partial: Partial, session: SessionInputs) -> StepResult:
-    """The session's result once its last phase has run: its events settled (5.6.2, one reason
-    a session), its entries with `fill` where one filled, its value at `close_mark`."""
-    if partial.done is not Phase.SESSION_END:
+def finish(partial: Partial, session: SessionInputs,
+           last: Phase = Phase.SESSION_END) -> StepResult:  # fmt: skip
+    """The session's result once its last phase, `last`, has run: its events settled (5.6.2,
+    one reason a session), its entries with `fill` where one filled, its value at
+    `close_mark`. The run's last session ends at `close_mark` (5.6.14, #918 Decisions, 9)."""
+    if partial.done is not last:
         raise AssertionError(f"session {session.session} finished after {partial.done}")
     priced, status = _valued(session, np.zeros(len(partial.state.qty), np.bool_))
     entries = list(partial.entries)
