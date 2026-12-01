@@ -1,9 +1,9 @@
 """The thin backtest of one market, run and sealed (3.8, 5.6, 5.9; T3.13c, #919): after
 `prepare` has refused what the settings and arguments refuse, the run starts, then the
 targets, the session loop, the metrics and the sealed files. A graph the data cannot give,
-and data that cannot be read, stop a started run, which is aborted and its pin released:
-the index keeps its row, `aborted`. The decisions named are #919's. `compute` is imported by
-what runs it."""
+and data that cannot be read, stop a started run, which is aborted: the index keeps its row,
+`aborted`, and releases its pin; an empty root pin stays. The decisions named are #919's.
+`compute` is imported by what runs it."""
 
 from __future__ import annotations
 
@@ -130,7 +130,7 @@ def run_backtest(
     except BaseException:
         txn.abort()
         if txn.aborted:  # not one already renamed: seal recovery's, which may still seal it
-            api._unpin(store, data, opened.id, txn.run_id)
+            api._unpin(store, opened.id, txn.run_id)
         raise
     _rerun.sealed(sealed.run_id)
     if result.state.ruined:  # E38 of a run that is saved: a failed one has warned of nothing

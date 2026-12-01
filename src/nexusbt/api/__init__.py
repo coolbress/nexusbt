@@ -10,10 +10,10 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
+import os
 import sys
 import warnings
 from collections.abc import Mapping, Sequence
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -76,8 +76,9 @@ class Book: ...
 class FactorReport: ...
 @dataclass(frozen=True, slots=True)
 class Run:
-    """3.8. `rerun` fills `run_id`, `path`, `manifest` and `comparison` (#250); the rest come
-    with T3.13a, None on a kind that computes no performance."""
+    """3.8. `backtest` fills `run_id`, `path`, `manifest` and `metrics`. `rerun` fills
+    `run_id`, `path`, `manifest` and `comparison` (#250), not `metrics` yet, of a backtest
+    too: its `metrics.json` holds them. The rest come with T3.13a."""
 
     run_id: str | None = None
     path: Path | None = None
@@ -199,6 +200,12 @@ def backtest(
     snapshot = common.get("snapshot")
     if isinstance(snapshot, _Snapshot):
         raise NotImplementedError("backtest does not take an opened Snapshot yet: give its path")
+    # what would be read as not given, or as another thing, is refused: never in silence
+    if snapshot is not None and not (isinstance(snapshot, str | os.PathLike) and str(snapshot)):
+        raise TypeError(f"snapshot is the path of a package or a data root, not {snapshot!r}")
+    for name, table in (("params", params), ("sleeves", sleeves)):
+        if table is not None and not isinstance(table, Mapping):
+            raise TypeError(f"{name} is a mapping of names to values, not {table!r}")
     unbuilt = {
         "costs": costs, "offsets": offsets, "grid": grid, "save_signal": save_signal or None,
         "method": None if method == "linear" else method,
@@ -226,7 +233,7 @@ def backtest(
     }  # fmt: skip
     from nexusbt.api._run import run_backtest  # the loop and `compute`: only a run needs them
 
-    return run_backtest(strategy, given, params or {})
+    return run_backtest(strategy, given, {} if params is None else params)
 
 
 def screen(
@@ -646,6 +653,17 @@ def _begin_run(
     only then can the producer's clean-up see it (4.2, R3-17)."""
     txn = store.begin(kind, name, study, snapshot_id=snapshot.id,
                       snapshot_semantic_hash=snapshot.semantic_hash, **begin)  # fmt: skip
+    try:
+        txn.set_manifest({"retention": _root_pin(snapshot, cfg, txn.run_id)})
+    except BaseException:  # an E30 raised as an error, an interrupt: the run never started
+        txn.abort()
+        _unpin(store, snapshot.id, txn.run_id)
+        raise
+    return txn
+
+
+def _root_pin(snapshot: Snapshot, cfg: DataConfig, run_id: str) -> str:
+    """The run's `retention`, after writing its root pin where `[data] pins` asks one."""
     retention = "unmanaged"
     if cfg.pins is PinsPolicy.INDEX_ROOT:
         root = _data_root(Path(cfg.path))
@@ -654,27 +672,22 @@ def _begin_run(
                 raise FileNotFoundError("no data root: no LATEST beside the package")
             if snapshot.id in {"", ".", ".."} or Path(snapshot.id).name != snapshot.id:
                 raise ValueError(f"snapshot id {snapshot.id!r} is not one folder name")
-            pin = root / "PINS" / snapshot.id / txn.run_id
+            pin = root / "PINS" / snapshot.id / run_id
             pin.parent.mkdir(parents=True, exist_ok=True)
             pin.touch()
             retention = "managed"
         except (OSError, ValueError) as failed:
             reason = getattr(failed, "strerror", None) or str(failed)  # no local path (2.7)
-            warnings.warn(str(_unmanaged(snapshot.id, txn.run_id, reason)), stacklevel=2)
-    txn.set_manifest({"retention": retention})
-    return txn
+            warnings.warn(str(_unmanaged(snapshot.id, run_id, reason)), stacklevel=3)
+    return retention
 
 
-def _unpin(store: RunStore, cfg: DataConfig, snapshot_id: str, run_id: str) -> None:
-    """An aborted run holds its snapshot no longer (4.2): the index's pin gets its release
-    time, the row staying, and the empty root pin `_begin_run` wrote is removed. One that
-    cannot be removed stays: the index is the record of the pins."""
+def _unpin(store: RunStore, snapshot_id: str, run_id: str) -> None:
+    """An aborted run holds its snapshot no longer: its pin in the index, the record of the
+    pins (4.2), gets its release time and stays as a row. The empty root pin is left: its
+    name is the run id alone, which a run of another `runs/` folder on the same data root
+    can share, so removing it could take that run's. A pin too many keeps a snapshot."""
     store._index.release(snapshot_id, run_id)
-    one_name = snapshot_id not in {"", ".", ".."} and Path(snapshot_id).name == snapshot_id
-    root = _data_root(Path(cfg.path)) if cfg.pins is PinsPolicy.INDEX_ROOT else None
-    if root is not None and one_name:
-        with suppress(OSError):
-            (root / "PINS" / snapshot_id / run_id).unlink(missing_ok=True)
 
 
 def _unmanaged(snapshot_id: str, run_id: str, reason: str) -> DataProfileWarning:
