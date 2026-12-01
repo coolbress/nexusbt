@@ -53,10 +53,7 @@ def loop_knobs(config: Config, market: str) -> SimConfig:
         raise NotImplementedError("the zipline preset's values: T3.15a")
     found: dict[str, Any] = {}
     if f"rounding.{market}" in config.given:
-        rules = config.values["rounding"][market]
-        as_run = {"mode": "half_up", "unit": 1}  # the loop's `round_minor`, every component
-        if any(rule != as_run for rule in rules.values()):
-            found["money_rounding_rules"] = rules
+        found["money_rounding_rules"] = config.values["rounding"][market]
     for key, name in KNOBS.items():
         if key not in config.given:
             continue

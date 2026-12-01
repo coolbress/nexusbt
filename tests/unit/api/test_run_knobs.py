@@ -47,12 +47,17 @@ def test_knobs_are_the_settings_a_place_gave(tmp_path: Path) -> None:
     assert loop_knobs(other, "US").withholding == 0.3
     by_id = loop_knobs(configured(tmp_path, '[portfolio]\ntiebreak = "id"\n'), "KR")
     refuse_unapplied(by_id)  # the targets' tie-break (#908), nothing the loop refuses
-    as_run = '[rounding.KR]\ndividend_withholding = {mode = "half_up", unit = 1}\n'
-    assert loop_knobs(configured(tmp_path, as_run), "KR") == SimConfig()  # what the loop does
     rounded = '[rounding.KR]\ndividend_withholding = {mode = "down", unit = 10}\n'
     got = loop_knobs(configured(tmp_path, rounded), "KR")
     with pytest.raises(CapabilityError, match="money_rounding_rules="):
         refuse_unapplied(got)  # not dropped: the loop rounds half up
+    # a closer place replaces the market's whole table; what it leaves is refused too, so
+    # no table that named a rounding runs, not even an empty one or one that asks for half up
+    nearer = {"cash_in_lieu": {"mode": "half_up", "unit": 1}}
+    for table in (nearer, {}):
+        over = configured(tmp_path, rounded, asked={"rounding": {"KR": table}})
+        with pytest.raises(CapabilityError, match="money_rounding_rules="):
+            refuse_unapplied(loop_knobs(over, "KR"))
     assert loop_knobs(configured(tmp_path, rounded, markets=two), "US") == SimConfig()
 
 
