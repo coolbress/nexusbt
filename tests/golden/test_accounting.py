@@ -1086,11 +1086,11 @@ def test_G133_lot_from_pack_or_E13(  # noqa: N802 - plan T3.13c's name
     (tmp_path / "nexusbt.toml").write_text(family, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
-    looped: list[execution.SimResult] = []
+    looped: list[tuple[list[int], execution.SimResult]] = []  # the loop's lots, its result
 
     def watched(*asked: Any) -> execution.SimResult:
-        looped.append(execution.simulate(*asked))
-        return looped[-1]
+        looped.append((asked[1].lot.tolist(), execution.simulate(*asked)))
+        return looped[-1][1]
 
     monkeypatch.setattr("nexusbt.api._run.simulate", watched)
     pack = load_pack("KR")
@@ -1115,8 +1115,8 @@ def test_G133_lot_from_pack_or_E13(  # noqa: N802 - plan T3.13c's name
         looped.clear()
         before = sorted(tmp_path.glob("runs/*/SEALED"))
         row: dict[str, Any] = {"part": part, "shares": None, "error": None, "assumptions": None}
-        row["lot"] = inputs["pack_lot_size"] if inputs["lot_size"] is None else inputs["lot_size"]
         if wanted[part]["error"] is not None:
+            row["lot"] = inputs["lot_size"]  # none was taken: the row's is the one given
             with pytest.raises(AccountingDataError, match=name) as refused:  # naming it
                 backtest(root)
             assert not looped  # before any session
@@ -1124,7 +1124,7 @@ def test_G133_lot_from_pack_or_E13(  # noqa: N802 - plan T3.13c's name
             row["error"] = refused.value.code
         else:
             run = backtest(root)
-            (result,) = looped
+            (((row["lot"],), result),) = looped
             (row["shares"],) = result.state.qty.tolist()
             assert run.manifest is not None
             said = [s for s in run.manifest["assumptions"] if s.startswith("lot ")]
