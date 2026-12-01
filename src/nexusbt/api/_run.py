@@ -1,9 +1,11 @@
 """The thin backtest of one market, run and sealed (3.8, 5.6, 5.9; T3.13c, #919): after
 `prepare` has refused what the settings and arguments refuse, and `check_lots` a lot that
 cannot be used, the run starts, then the targets, the session loop, the metrics and the
-sealed files. A graph the data cannot give, and data that cannot be read, stop a started
-run, which is aborted: the index keeps its row, `aborted`, and releases its pin; an empty
-root pin stays. The decisions named are #919's. `compute` is imported by what runs it."""
+sealed files. A graph the data cannot give, and a bar or a later read that fails, stop a
+started run, which is aborted: the index keeps its row, `aborted`, and releases its pin; an
+empty root pin stays. An `instruments` table that cannot be read can fail before the start,
+at `check_lots`, leaving no run. The decisions named are #919's. `compute` is imported by
+what runs it."""
 
 from __future__ import annotations
 
