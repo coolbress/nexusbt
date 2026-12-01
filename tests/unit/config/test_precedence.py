@@ -3,6 +3,7 @@ printed line, is T3.13d's. The decisions named are #919's."""
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from collections.abc import Mapping
@@ -12,7 +13,15 @@ from typing import Any
 
 import pytest
 
-from nexusbt.config import DEFAULTS, Config, _load_layers, _manifest_settings, load_config
+from nexusbt import api
+from nexusbt.config import (
+    _ARGUMENTS,
+    DEFAULTS,
+    Config,
+    _load_layers,
+    _manifest_settings,
+    load_config,
+)
 from nexusbt.config._places import BY_MARKET, Place
 from nexusbt.contracts import ConfigError
 
@@ -125,6 +134,61 @@ def test_a_table_given_in_code_may_be_any_mapping() -> None:
     assert (config.values["defaults"]["capital"], config.values["defaults"]["end"]) == (5, "latest")
     with pytest.raises(ConfigError, match="not a dict"):
         run(None, (BACKTEST, {"defaults": [("capital", 5)]}))
+
+
+@pytest.mark.parametrize(
+    ("given", "argument"),
+    [({"defaults": {"capital": -1}}, "capital=-1"),
+     ({"split": {"default_segment": "no"}}, "segment='no'"),
+     # a rule between two keys, found after the layers are merged
+     ({"defaults": {"start": "2021-01-01", "end": "2020-01-01"}}, "end='2020-01-01'"),
+     ({"sleeves": {"weights": {"KR": 0.5}}}, "sleeves={'KR': 0.5}")],
+)  # fmt: skip
+def test_an_error_names_the_argument_that_gave_the_value(
+    given: dict[str, Any], argument: str
+) -> None:
+    """6.6's `argument {name}={value}`, for `backtest()`'s values (left by #992)."""
+    with pytest.raises(ConfigError) as refused:
+        run(None, (BACKTEST, given))
+    assert refused.value.layer == f"config — argument {argument}"
+    assert refused.value.parts["where"] == f"argument {argument.split('=')[0]}"
+
+
+def test_an_error_names_the_place_that_gave_the_value(toml: Any) -> None:
+    def layer(path: Path | None, *layers: Any, **more: Any) -> tuple[str, str]:
+        with pytest.raises(ConfigError) as refused:
+            run(path, *layers, **more)
+        return refused.value.layer, refused.value.parts["where"]
+
+    # the strategy's argument
+    assert layer(None, strategy={"portfolio": {"tiebreak": "name"}}) == (
+        "config — argument tiebreak='name'", "argument tiebreak")  # fmt: skip
+    # the command line's and `load_config`'s values have no argument here: as before
+    bad = {"defaults": {"capital": -1}}
+    told = ("config — argument overrides=[defaults] capital = -1", "overrides [defaults] capital")
+    assert layer(None, (CLI, bad)) == told
+    with pytest.raises(ConfigError) as refused:
+        load_config(overrides=bad)
+    assert refused.value.layer == told[0]
+    # the nearer place names it: the command line's end over the strategy's
+    dates = {"defaults": {"start": "2021-01-01", "end": "2022-01-01"}}
+    nearer = layer(None, (CLI, {"defaults": {"end": "2020-01-01"}}), strategy=dates)
+    assert nearer[1] == "overrides [defaults] end"
+    # the file's own key stays the file's, also beside an argument for the other key
+    path = toml('[defaults]\nend = "2020-01-01"\n')
+    other = layer(path, (BACKTEST, {"defaults": {"start": "2021-01-01"}}))
+    assert other[1] == "nexusbt.toml [defaults] end"
+
+
+def test_each_named_argument_is_one_that_a_signature_has() -> None:
+    names = {p: set(inspect.signature(f).parameters) for p, f in (
+        (BACKTEST, api.backtest), (Place.STRATEGY, api.top))}  # fmt: skip
+    common = {"snapshot", "segment", "start", "end"}  # 3.8's common keywords
+    for place, arguments in _ARGUMENTS.items():
+        assert set(arguments.values()) <= names[place] | common
+        for key in arguments:
+            table, name = key.split(".")
+            assert name in DEFAULTS[table]
 
 
 def test_same_key_twice_at_one_height_E16(toml: Any) -> None:  # noqa: N802 - plan T3.13c's name
