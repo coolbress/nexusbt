@@ -427,7 +427,8 @@ class Config:
     values: Mapping[str, Mapping[str, Any]]
     markets: tuple[str, ...] = ()
     resolved: Mapping[str, Any] = field(default_factory=dict)  # clock, base_ccy, sleeves (5.1.3)
-    #: Per `table.key` given anywhere, the places that gave it, farthest first, with each value.
+    #: Per `table.key` given anywhere, each height that gave it, farthest first: its place (the
+    #: first of the run's two where both gave it) and the value.
     given: Mapping[str, tuple[tuple[Place, Any], ...]] = field(default_factory=dict)
 
     def __str__(self) -> str:
@@ -597,11 +598,17 @@ def load_config(
 
 
 def _set(layer: Mapping[str, Any]) -> dict[str, Any]:
-    """`layer` without what it does not give: None is not given, in every place (3.11)."""
+    """`layer` without what it does not give: None is not given, in every place (3.11). A
+    name that is no table or key of 3.11 stays, None or not, to be refused."""
+
+    def given(table: str, key: str, value: Any) -> bool:
+        keys = SCHEMA.get(table, {})
+        return value is not None or not (key in keys or "*" in keys)
+
     return {
-        t: {k: x for k, x in v.items() if x is not None} if isinstance(v, Mapping) else v
+        t: {k: x for k, x in v.items() if given(t, k, x)} if isinstance(v, Mapping) else v
         for t, v in layer.items()
-        if v is not None
+        if v is not None or t not in SCHEMA
     }
 
 

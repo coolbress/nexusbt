@@ -90,7 +90,9 @@ def test_manifest_holds_resolved_value_and_place(toml: Any) -> None:
         assert found["config"][key] == {"value": "<rules pack>", "place": "default"}
 
 
-def test_manifest_masks_what_would_show_this_machine(toml: Any, tmp_path: Path) -> None:
+def test_manifest_masks_what_would_show_this_machine(
+    toml: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Decision 11: the manifest may be handed to someone else (5.9.2)."""
     machine = "/home/someone/data/demo"
     path = toml(f'[data]\npath = "{machine}"\n[runs]\ndir = "runs"\n')
@@ -119,17 +121,22 @@ def test_manifest_masks_what_would_show_this_machine(toml: Any, tmp_path: Path) 
     assert kept["data.snapshot"]["value"] == "20261027-143144"
     assert kept["benchmarks.KR"]["value"] == "KR:T00001"
 
+    # a data root from the environment is at the default's place, and still this machine's
+    (snapshot := tmp_path / "root" / "one").mkdir(parents=True)
+    (snapshot / "tds.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("NEXUSBT_DATA_ROOT", str(tmp_path / "root"))
+    found = _manifest_settings(run(None))
+    assert found["config"]["data.root"] == {"value": "<local path>", "place": "default"}
+    assert str(tmp_path) not in json.dumps(found)
+    monkeypatch.delenv("NEXUSBT_DATA_ROOT")
+
     # compared before masking: another path is an override, both masked; the same one is not
-    (root := tmp_path / "root" / "one").mkdir(parents=True)
-    (root / "tds.json").write_text("{}", encoding="utf-8")
-    from_env = {"data": {"root": str(tmp_path / "root")}}
     file = toml('[runs]\ndir = "/home/someone/a"\n')
-    moved = _manifest_settings(run(file, (CLI, {"runs": {"dir": "/home/someone/b"}} | from_env)))
+    moved = _manifest_settings(run(file, (CLI, {"runs": {"dir": "/home/someone/b"}})))
     assert moved["config_overrides"] == [
         {"key": "runs.dir", "value": "<local path>", "place": "CLI",
          "replaced": [{"value": "<local path>", "place": "nexusbt.toml"}]}
     ]  # fmt: skip
-    assert str(tmp_path) not in json.dumps(moved)
     assert replaced(run(file, (CLI, {"runs": {"dir": "/home/someone/a"}}))) == {}
 
 
@@ -146,6 +153,11 @@ def test_none_means_not_given(toml: Any) -> None:
     # None beside a value at the same height is not a second giving
     one = run(None, (CLI, {"defaults": {"capital": None}}), (CLI, {"defaults": {"capital": 5}}))
     assert one.values["defaults"]["capital"] == 5
+    # a market's key given None is not given either; a misspelt name is refused even so
+    assert replaced(load_config(None, {"benchmarks": {"KR": None}}, markets=KR)) == {}
+    for misspelt in ({"execution": {"att": None}}, {"exeuction": None}):
+        with pytest.raises(ConfigError, match="is not a key"):
+            load_config(None, misspelt)
 
 
 def test_same_key_twice_at_one_height_E16(toml: Any) -> None:  # noqa: N802 - plan T3.13c's name
