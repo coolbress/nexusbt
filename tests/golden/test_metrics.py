@@ -1,7 +1,8 @@
 """The metric cases against the engine (spec 8.2, 5.7; T3.13c, #919).
 
-Each test compares every row of its case, but for the rows it names as `left`: what another
-ticket builds. A row the test neither computes nor leaves fails it.
+Each test compares every row of its case but those it names one by one as left: what another
+ticket, or a later pull request of this one, builds. A row it neither computes nor names fails
+it.
 """
 
 from __future__ import annotations
@@ -67,29 +68,34 @@ def walk(returns: Sequence[float], dates: Sequence[dt.date] = (), nav_0: int = 1
 
 
 def with_deviation(count: int, std: float) -> list[float]:
-    """`count` returns of mean 0 and sample standard deviation `std`: pairs of equal size and
-    opposite sign, with one 0 when `count` is odd."""
-    pairs = count // 2
-    size = std * ((count - 1) / (2 * pairs)) ** 0.5
-    return [size, -size] * pairs + [0.0] * (count % 2)
+    """`count` returns of sample standard deviation `std` around a mean of 0.2%, not 0, so
+    that a deviation taken from 0 shows: pairs one step above and below it, and the mean
+    itself once when `count` is odd."""
+    pairs, mean = count // 2, 0.002
+    step = std * ((count - 1) / (2 * pairs)) ** 0.5
+    return [mean + step, mean - step] * pairs + [mean] * (count % 2)
 
 
 def test_mdd_includes_inception_nav() -> None:
     """G-61 (a): the first-day loss counts, since NAV_0 is among the peaks. A peak taken from
     the first return would read 0."""
     case = load("G-61")
-    got: dict[Key, object] = {("a", "max_drawdown"): series(case["input"]["a"]).max_drawdown.value}
-    # the durations are not among the six metrics, and (b) is its drawdowns' (T3.13a)
-    left = [(r["part"], r["metric"]) for r in case["expected"]
-            if (r["part"], r["metric"]) not in got]  # fmt: skip
-    assert {m for p, m in left if p == "a"} == {
-        "peak_date", "trough_date", "drawdown_days", "recovery_date", "recovery_days"
-    }  # fmt: skip
-    compare(case, got, left)
+    got: dict[Key, object] = {
+        (part, "max_drawdown"): series(case["input"][part]).max_drawdown.value for part in "ab"
+    }
+    # the drawdowns' dates, durations and count: not among the six metrics, T3.20's
+    durations = {
+        "a": "peak_date trough_date drawdown_days recovery_date recovery_days",
+        "b": "drawdowns first_peak_date first_trough_date first_drawdown_days"
+        " first_recovery_date first_recovery_days second_peak_date second_trough_date"
+        " second_drawdown_days second_recovery",
+    }
+    compare(case, got, left=[(p, m) for p, names in durations.items() for m in names.split()])
 
 
 def test_G119_thin_metrics() -> None:  # noqa: N802 - plan T3.13c's name
-    """G-119 (a) to (e). (f), where a run's series starts, needs the run."""
+    """G-119 (a) to (e). (f), where a run's series starts, and the manifest's record of the
+    252 in (a) need the run: a later pull request of #919."""
     case = load("G-119")
     given = case["input"]
     a = series(given["a"]["nav"])
@@ -151,8 +157,8 @@ def test_G119_thin_metrics() -> None:  # noqa: N802 - plan T3.13c's name
         now = [after.get(n, 0.0) for n in names]
         got["e", name] = turnover(was, before.get("cash", 0.0), now, after.get("cash", 0.0))
 
-    of_the_run = [("f", r["metric"]) for r in case["expected"] if r["part"] == "f"]
-    compare(case, got, left=of_the_run)
+    of_the_run = "nav_0_session first_return_session cagr_days_counted_from variant_returns_kept"
+    compare(case, got, left=[("f", metric) for metric in of_the_run.split()])
 
 
 def test_G123_under_one_year_not_annualised() -> None:  # noqa: N802 - plan T3.13c's name
@@ -185,15 +191,19 @@ def test_G124_under_one_year_label() -> None:  # noqa: N802 - plan T3.13c's name
         ("a", "volatility_label"): got_a.label,
         ("a", "sharpe_label"): got_a.label,
     }
-    b = [r for r in case["expected"] if r["part"] == "b"]
-    summaries = [("b", r["metric"]) for r in b if "metric" in r]
-    rows = [r for r in case["expected"] if "metric" in r]  # (b)'s session rows name none
-    compare(case | {"expected": rows}, got, left=summaries)
+    # (b)'s five session rows name no metric: counted here, and set aside before the compare
+    sessions = [r for r in case["expected"] if "metric" not in r]
+    assert [(r["part"], r["session"]) for r in sessions] == [
+        ("b", f"2024-01-{d}") for d in ("09", "10", "11", "12", "15")
+    ]
+    rows = [r for r in case["expected"] if "metric" in r]
+    summaries = "excess_std epsilon sharpe plain_ratio_not_printed"
+    compare(case | {"expected": rows}, got, left=[("b", m) for m in summaries.split()])
 
 
 def test_G127_turnover_under_one_year() -> None:  # noqa: N802 - plan T3.13c's name
-    """G-127: the sum over the period, not stretched to a year. Its two printed lines are
-    the first screen's (T3.13d)."""
+    """G-127: the sum over the period, not stretched to a year. Its three rows of printed
+    text are the first screen's (T3.13d); the number the last one forbids is checked here."""
     case = load("G-127")
     given = case["input"]
     dates = [day(given["first_valuation"]), day(given["last_valuation"])]
