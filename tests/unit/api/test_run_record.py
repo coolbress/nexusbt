@@ -165,9 +165,11 @@ def test_the_datas_policy_names_and_lines_are_masked_where_they_are_paths(
         "calendar KR inferred from bar dates (3 sessions, 2020-01-02..2020-01-06): not "
         "compared with an exchange calendar; a day with no bar for any instrument cannot be seen",
     ]
-    held = ["opened /home/me/snap", "read (~me) as given", "from prices.CSV.", r"at C:\me"]
+    held = ["opened /home/me/snap", "read (~me) as given", "from prices.CSV.", r"at C:\me",
+            "see `prices.csv`!", "dir {~me}", "file <a.parquet>", "file “a.csv”",
+            "owner=~me", "home is .parquet"]  # fmt: skip
     said = _record.assumptions(sim, [*kept, *held])
-    assert said[-7:] == [*kept, *["<local path>"] * 4]
+    assert said[-len(kept) - len(held) :] == [*kept, *["<local path>"] * len(held)]
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), [1.0, float("-inf")]])
@@ -180,6 +182,8 @@ def test_a_number_json_cannot_hold_is_refused_before_the_run(tmp_path: Path, val
     broken = sim | {"cost_sensitivity": [1, value]}
     with pytest.raises(ConfigError, match="the knob cost_sensitivity = "):
         _record.manifest_fields(config, broken, "KR", {}, None)
+    with pytest.raises(ConfigError, match=r"the data's policy edge = "):
+        _record.manifest_fields(config, sim, "KR", {}, {"edge": value})
     # the settings refuse theirs as they are read
     with pytest.raises(ConfigError, match="not a number"):
         configured(tmp_path, "[gates]\nic_t = nan\n")
@@ -189,8 +193,10 @@ def test_two_parameter_names_written_alike_are_refused(tmp_path: Path) -> None:
     config = configured(tmp_path)
     sim = _record.sim_config(SimConfig(), config, "KR")
     two: dict[Any, int] = {1: 10, "1": 20}
-    with pytest.raises(ConfigError, match="two of the names '1', 1 are written alike"):
-        _record.manifest_fields(config, sim, "KR", two, None)
+    deep: dict[str, Any] = {"w": [{None: float("nan"), "null": 2}]}  # also hides a NaN
+    for params, name in ((two, "'1'"), ({"w": two}, "'1'"), (deep, "'null'")):
+        with pytest.raises(ConfigError, match=f"two names are written alike, {name}"):
+            _record.manifest_fields(config, sim, "KR", params, None)
 
 
 def test_assumptions_are_the_lines_true_of_the_run() -> None:

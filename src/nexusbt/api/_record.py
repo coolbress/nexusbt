@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -97,11 +98,31 @@ def sim_config(knobs: SimConfig, config: Config, market: str) -> dict[str, Any]:
     return {f: _shown(keys.get(f, f), v, getattr(plain, f)) for f, v in found.items()}
 
 
+#: The marks around a word of a sentence: all but what a path can begin or end with.
+_AROUND = re.compile(r"^[^\w~/\\.]+|[^\w/\\]+$")
+
+
 def _line(text: str) -> str:
-    """A sentence of the data's, masked whole where a word of it has a path's shape (33). A
-    word is read without the punctuation around it."""
-    words = (word.strip(".,;:()[]'\"") for word in text.split())
+    """A sentence of the data's, masked whole where a word of it has a path's shape (33).
+    Words end at a space or `=`, and are read without the marks around them."""
+    words = (_AROUND.sub("", word) for word in re.split(r"[\s=]+", text))
     return LOCAL if any(_shown("assumptions", w) != w for w in words) else text
+
+
+def _one_each(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A table read back from JSON, at any depth: E16 where two of its names were written
+    alike, since JSON's reader would keep the last one alone."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        names = [name for name, _ in pairs]
+        twice = next(n for n in names if names.count(n) > 1)
+        raise ConfigError(
+            what=f"params: two names are written alike, {twice!r}", where="argument params",
+            why="the manifest's params is a table of names as JSON writes them (5.9.2)",
+            fix="give each parameter, and each entry of its tables, its own name",
+            more="spec 5.9.2", layer="config — argument params",
+        )  # fmt: skip
+    return found
 
 
 def _finite(value: Any) -> bool:
@@ -144,26 +165,20 @@ def manifest_fields(
     the manifest says what they wait for (20). The package's own policy names stay under
     `snapshot`, as given: the engine's share a name with them (30); a string of a path's
     shape among them is masked as in `config` (33). `corporate_actions` is written only for
-    a `decimal_ratio` of "literal", which 3.11 has recorded there (32). E16 for a parameter
-    or a knob that holds a number JSON cannot (the settings are checked as they are read),
-    and for two parameter names it writes alike: a run builds these fields before it
-    starts."""
+    a `decimal_ratio` of "literal", which 3.11 has recorded there (32). E16 for a parameter,
+    a knob or one of the data's policies that holds a number JSON cannot (the settings are
+    checked as they are read), and for two names in `params`, at any depth, that it writes
+    alike: a run builds these fields before it starts."""
     sleeves = {market: 1.0}
     # as JSON holds them, tuples as lists, so that the masking reads every string in them
-    held = json.loads(json.dumps(dict(params), default=_scalar))
-    if len(held) != len(params):
-        names = ", ".join(sorted(map(repr, params)))
-        raise ConfigError(
-            what=f"params: two of the names {names} are written alike", where="argument params",
-            why="the manifest's params is one table of names as JSON writes them (5.9.2)",
-            fix="give each parameter its own name", more="spec 5.9.2",
-            layer="config — argument params",
-        )  # fmt: skip
-    for name, value in held.items():
-        _refuse_non_finite(f"params: {name}", "argument params", value)
-    for name, value in sim.items():
-        _refuse_non_finite(f"the knob {name}", f"sim_config {name}", value)
+    written = json.dumps(dict(params), default=_scalar)
+    held = json.loads(written, object_pairs_hook=_one_each)
     policies = json.loads(json.dumps(dict(snapshot_policies or {})))
+    for what, where, table in (("params: ", "argument params", held),
+                               ("the knob ", "sim_config", sim),
+                               ("the data's policy ", "tds.json policies", policies)):  # fmt: skip
+        for name, value in table.items():
+            _refuse_non_finite(f"{what}{name}", where, value)
     literal = sim["decimal_ratio"] == "literal"
     engine = {"fill_model": sim["fill_model"], "settlement": sim["settlement"],
               "cost_model": None, "cost_table_sha256": None, "delisting": None,
