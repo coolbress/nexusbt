@@ -147,7 +147,7 @@ def metrics(dates: Sequence[dt.date], nav: Sequence[int], rf: Sequence[float],
         cagr = _na("one valuation date")
     elif short:
         cagr = _na("under one year")
-    elif index < 0:  # a value below 0 without ruin: a payable's, which no M1b run holds
+    elif index < 0:  # a value below 0 without ruin, a payable's: no CAGR is defined
         raise NotImplementedError("a CAGR of a value below 0 that is not ruin")
     else:
         cagr = Value(index ** (YEAR_DAYS / days) - 1)

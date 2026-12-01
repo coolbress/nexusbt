@@ -177,7 +177,8 @@ def test_long_only_total_loss_is_ruin() -> None:
     assert (under.cagr.reason, under.label) == ("ruin", "under one year: 2 sessions")
 
     # (b) with an amount still unknown the sleeve is not ruined, and one owed nothing is. The
-    # amount's publication, and the ruin then: `tests/unit/api/test_backtest.py`
+    # case's terminal amount published later is T3.11's to run; a dividend's, published
+    # through `simulate` and then ruin, is in `tests/unit/api/test_backtest.py`
     waiting = add_row(AccountState.start(1, 0), "entitlement", instrument_idx=0, qty=100,
                       ts_terms_expected=-1, amount_minor=0)  # fmt: skip
     bar = np.array([10.0])

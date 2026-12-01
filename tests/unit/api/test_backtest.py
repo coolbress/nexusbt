@@ -82,10 +82,11 @@ def test_series_holds_what_an_unknown_amount_turned_out_to_be() -> None:
 
 
 def test_series_of_a_run_that_is_ruined_when_an_unknown_amount_turns_out_0() -> None:
-    """G-134 (b) through `simulate`: 100 X and no cash; a dividend of X, ex at session 1,
-    whose amount is not out, and X leaves at session 2 worth nothing. At a value of 0 with
-    that still owed the sleeve is not ruined and its decision trades nothing; the amount, 0,
-    is public by session 3's start, and then it is ruined. No turnover is taken at 0."""
+    """G-134 (b)'s shape through `simulate`, with a dividend's amount in the place of the
+    case's terminal amount, which the loop cannot wait for yet (T3.11): 100 X and no cash; a
+    dividend of X, ex at session 1, whose amount is not out, and X leaves at session 2 worth
+    nothing. At a value of 0 with that still owed the sleeve is not ruined; the amount, 0, is
+    public by session 3's start, and then it is ruined. No turnover is taken at 0."""
     days = (*DAYS, dt.date(2024, 1, 8))
     opens = tuple(dt.datetime(2024, 1, d.day, tzinfo=dt.UTC) for d in days)
     early = opens[0] - dt.timedelta(days=30)
@@ -126,6 +127,16 @@ def test_series_stops_at_a_value_below_0_with_a_holding() -> None:
     run = run_of(held(5, -600), held(5, -600))
     with pytest.raises(NotImplementedError, match="at a value of 0 or less"):
         series(run, targets({DAYS[0]: 0.5}), market())
+
+
+def test_series_takes_no_turnover_for_a_ruined_or_an_empty_sleeve() -> None:
+    # below 0 with nothing held, nothing is traded
+    empty = run_of(held(0, -100), held(0, -100))
+    assert series(empty, targets({DAYS[0]: 0.5}), market()).turnovers == ()
+    # ruined: its decision is skipped, whatever its cells hold
+    step = held(5, -600)
+    gone = dataclasses.replace(step, state=dataclasses.replace(step.state, ruined=True))
+    assert series(run_of(gone, gone), targets({DAYS[0]: 0.5}), market()).turnovers == ()
 
 
 def test_series_is_empty_with_no_decision() -> None:

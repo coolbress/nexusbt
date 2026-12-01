@@ -39,7 +39,7 @@ def series(run: SimResult, targets: TargetFrame, market: MarketView) -> Series:
     decision. One turnover per rebalance the run makes, the last session's decision not being
     run (5.6.14): from the weights held at that close, a receivable counted with the cash
     (#919 Decisions, 4), to the decision's final target. A ruined sleeve's decision, and one
-    of a sleeve worth 0 that holds nothing of value, is none."""
+    of a sleeve worth 0 or less that holds nothing of value, is none."""
     decided = weights(targets, market)
     dates: list[dt.date] = []
     nav: list[int] = []
@@ -52,11 +52,11 @@ def series(run: SimResult, targets: TargetFrame, market: MarketView) -> Series:
         nav.append(step.value_minor + int(step.state.entitlement_amount_minor.sum()))
         if t in decided and t != run.sessions[-1]:
             held = _state.position_values(step.state.qty, step.mark, market.minor_unit)
-            # no rebalance: a ruined sleeve's decision is skipped (5.6.7), and one worth 0
-            # that holds nothing of value trades nothing and has no weights
-            if step.state.ruined or (step.value_minor == 0 and not held.any()):
+            # no rebalance: a ruined sleeve's decision is skipped (5.6.7), and one worth 0 or
+            # less that holds nothing of value trades nothing
+            if step.state.ruined or (step.value_minor <= 0 and not held.any()):
                 continue
-            if step.value_minor <= 0:  # a payable's, which no M1b run holds
+            if step.value_minor <= 0:  # a holding sold with a payable as large: no weights
                 raise NotImplementedError("the turnover of a rebalance at a value of 0 or less")
             before = (held / step.value_minor).tolist()
             after = decided[t].tolist()
