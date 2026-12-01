@@ -58,9 +58,9 @@ class OrderEvent:
     """What one call did to an order: `kind` is `fill`, `qty_cancelled`, `blocked` or a status
     name; `status` is the order's status after it. A fill the session loop made carries its
     raw price and its cash entry in minor units; a quantity cancelled for lack of cash, the
-    price it was not bought at. A decision that makes no order intent is `order_suppressed`
-    (5.6.2): `NO_ORDER`, no quantity, and `CANCELLED` in `status`, since nothing was ordered.
-    The events' file schema is T3.14a's."""
+    price it was not bought at. A ruined sleeve's decision, which is skipped, records
+    `order_suppressed` (5.6.2, 5.6.7): `NO_ORDER`, no quantity, and `CANCELLED` in `status`,
+    since nothing was ordered. The events' file schema is T3.14a's."""
 
     order_seq: int
     kind: str
