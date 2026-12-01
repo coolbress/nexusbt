@@ -71,7 +71,7 @@ def run(
     *,
     start: str | dt.date,
     end: str | dt.date,
-    freq: Freq,
+    freq: Freq | Schedule,
     markets: Sequence[str] | None,
     snapshot: str | Snapshot | None,
     cfg: Config,
@@ -175,7 +175,7 @@ def _nodes(terms: Sequence[Term]) -> list[Term]:
 
 def _market(
     pipeline: Pipeline, terms: list[Term], fields: list[str], snapshot: Snapshot, market: str,
-    period: tuple[int, int], freq: Freq, cfg: Config,
+    period: tuple[int, int], freq: Freq | Schedule, cfg: Config,
     counted: list[tuple[str, dt.date, str, str, int]], dropped: set[tuple[str, str, str, int]],
 ) -> pa.Table | None:  # fmt: skip
     """One market's rows on its own calendar (3.5 `market_local`), or None with no decision;
@@ -189,7 +189,7 @@ def _market(
 
     calendar = snapshot.calendar(market)
     first, last = period
-    rows = Schedule(freq).rows(calendar)
+    rows = (freq if isinstance(freq, Schedule) else Schedule(freq)).rows(calendar)
     rows = rows[(rows >= first) & (rows <= last)]
     if not rows.size:
         return None
