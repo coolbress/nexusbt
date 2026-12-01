@@ -98,15 +98,14 @@ def sim_config(knobs: SimConfig, config: Config, market: str) -> dict[str, Any]:
     return {f: _shown(keys.get(f, f), v, getattr(plain, f)) for f, v in found.items()}
 
 
-#: The marks around a word of a sentence: all but what a path can begin or end with.
-_AROUND = re.compile(r"^[^\w~/\\.]+|[^\w/\\]+$")
+#: A path's mark anywhere in a sentence: a separator, a `~`, or a name that ends as a data
+#: file's does. No word is cut out first, so no mark around one can hide it.
+_IN_A_SENTENCE = re.compile(r"[/\\~]|\.(csv|parquet)(?![^\W_])", re.IGNORECASE)
 
 
 def _line(text: str) -> str:
-    """A sentence of the data's, masked whole where a word of it has a path's shape (33).
-    Words end at a space or `=`, and are read without the marks around them."""
-    words = (_AROUND.sub("", word) for word in re.split(r"[\s=]+", text))
-    return LOCAL if any(_shown("assumptions", w) != w for w in words) else text
+    """A sentence of the data's, masked whole where it has a path's mark (33)."""
+    return LOCAL if _IN_A_SENTENCE.search(text) else text
 
 
 def _one_each(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

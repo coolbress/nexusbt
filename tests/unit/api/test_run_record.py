@@ -167,7 +167,8 @@ def test_the_datas_policy_names_and_lines_are_masked_where_they_are_paths(
     ]
     held = ["opened /home/me/snap", "read (~me) as given", "from prices.CSV.", r"at C:\me",
             "see `prices.csv`!", "dir {~me}", "file <a.parquet>", "file “a.csv”",
-            "owner=~me", "home is .parquet"]  # fmt: skip
+            "owner=~me", "home is .parquet", "copied to ~", "root (~) here", ".~me", "_~me_",
+            "see __prices.csv__", "a.csv;next", "prices.csv's rows", "file:~me"]  # fmt: skip
     said = _record.assumptions(sim, [*kept, *held])
     assert said[-len(kept) - len(held) :] == [*kept, *["<local path>"] * len(held)]
 
