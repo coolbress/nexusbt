@@ -10,6 +10,8 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -501,6 +503,32 @@ def test_the_last_session_stops_after_its_valuation() -> None:
     waiting = state.order_remaining_qty > 0
     assert (state.order_side[waiting].tolist(), state.order_remaining_qty[waiting].tolist()) == (
         [Side.SELL], [100])  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("kind", "affects", "listed"),
+    [*((k, "split_and_total", True) for k in
+       ("split", "reverse_split", "capital_reduction", "stock_dividend", "bonus_issue",
+        "spinoff", "stock_merger", "mixed_merger", "other", "exchange_offer")),
+     *((k, "total_only", False) for k in
+       ("cash_dividend", "special_dividend", "return_of_capital", "rights_issue",
+        "cash_merger", "name_change")),
+     ("split", "none", False)],
+)  # fmt: skip
+def test_the_kinds_of_waiting_event_the_end_of_the_run_lists(
+    kind: str, affects: str, listed: bool
+) -> None:
+    """#919 Decisions, 40: an event waiting for its terms on 100 shares of X held through
+    its effective session, the second of three; a cash distribution has rows of its own."""
+    days = [dt.datetime(2024, 1, d, tzinfo=dt.UTC) for d in (2, 3, 4)]
+    chain: Any = SimpleNamespace(effective=True, terms_pending=True, affects=affects,
+                                 ts_effective=days[1], kind=kind, instrument_id="X")  # fmt: skip
+    market: Any = SimpleNamespace(ts_open=tuple(days), instruments=("X",))
+    held = replace(AccountState.start(1, 0), qty=np.array([100]))
+    steps: Any = (SimpleNamespace(state=held),) * 3
+    got = sim._waiting(market, {"E1": chain}, range(3), held, steps)
+    row = {"instrument_id": "X", "kind": kind, "qty": 100, "amount_minor": None}
+    assert got == ((row,) if listed else ())
 
 
 def test_the_end_of_the_run_lists_what_is_still_owed() -> None:

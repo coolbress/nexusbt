@@ -187,9 +187,19 @@ def flat(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root
 
 
-def waiting(at: Path, kind: str, ex: dt.date, **terms: float) -> Path:
-    """A KR package of one name at 1,000 throughout whose one corporate action takes effect
-    at `ex`, its terms public only on 2019-06-01, after any run's end."""
+def action(eid: str, kind: str, ex: dt.date, known: dt.datetime, **terms: float) -> Any:
+    """A corporate action of the one name, effective at `ex`'s open, `known` when its terms
+    become public."""
+    return terms | {
+        "event_id": eid, "instrument_id": "KR:T00001", "kind": kind, "status": "effective",
+        "ex_date": ex, "ts_effective": dt.datetime(ex.year, ex.month, ex.day, tzinfo=dt.UTC),
+        "ts_announced": dt.datetime(2019, 1, 2, tzinfo=dt.UTC),
+        "ts_terms_available": known}  # fmt: skip
+
+
+def waiting(at: Path, kind: str, ex: dt.date, *earlier: Any, **terms: float) -> Path:
+    """A KR package of one name at 1,000 throughout whose corporate actions are `earlier`
+    and one of `kind` at `ex`, its terms public only on 2019-06-01, after any run's end."""
     make_snapshot(at, preset="small", markets=("KR",), n_kr=1,
                   start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
     data = json.loads((at / "tds.json").read_text(encoding="utf-8"))
@@ -202,13 +212,9 @@ def waiting(at: Path, kind: str, ex: dt.date, **terms: float) -> Path:
                 price = pa.array([1000] * table.num_rows, table.schema.field(n).type)
                 table = table.set_column(n, column, price)
             if name == "corporate_actions":
-                row = terms | {
-                    "event_id": "W1", "instrument_id": "KR:T00001", "kind": kind,
-                    "status": "effective", "ex_date": ex,
-                    "ts_effective": dt.datetime(ex.year, ex.month, ex.day, tzinfo=dt.UTC),
-                    "ts_announced": dt.datetime(2019, 1, 2, tzinfo=dt.UTC),
-                    "ts_terms_available": dt.datetime(2019, 6, 1, tzinfo=dt.UTC)}  # fmt: skip
-                table = pa.Table.from_pylist([row] if k == 0 else [], schema=table.schema)
+                late = dt.datetime(2019, 6, 1, tzinfo=dt.UTC)
+                rows = [*earlier, action("W2", kind, ex, late, **terms)]
+                table = pa.Table.from_pylist(rows if k == 0 else [], schema=table.schema)
             pq.write_table(table, part)
             f.update(bytes=part.stat().st_size, rows=table.num_rows)
     (at / "tds.json").write_text(json.dumps(data), encoding="utf-8")
@@ -294,18 +300,41 @@ def test_a_share_event_still_waiting_for_its_terms_is_listed(
     root = waiting(tmp_path / "waiting", kind, dt.date(2019, 1, ex), **terms,
                    ratio_new_per_old=2.0 if kind == "split" else 0.5,
                    price_factor=0.5 if kind == "split" else 1.0)  # fmt: skip
-    strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
-                           rebalance=nx.daily(), portfolio=nx.top(1))  # fmt: skip
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message="DataProfileWarning")
-        warnings.filterwarnings("ignore", message=".*no entry file")
-        got = nx.backtest(strategy, snapshot=str(root), start="2019-01-07",
-                          end="2019-01-15", capital=100_000)  # fmt: skip
-    assert got.path is not None
-    written = json.loads((got.path / "metrics.json").read_text(encoding="utf-8"))
+    written = at_the_end(root)
     row = {"instrument_id": "KR:T00001", "kind": kind, "qty": held, "amount_minor": None}
     assert written["pending_entitlements"] == ([row] if held else [])
     assert written["unpaid_receivables"] == []
+
+
+def at_the_end(root: Path) -> Any:
+    """`metrics.json` of a run from 2019-01-07 to 2019-01-15 that puts 100,000 on the one
+    name: 100 shares from the open of the 8th."""
+    one = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
+                      rebalance=nx.daily(), portfolio=nx.top(1))  # fmt: skip
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        got = nx.backtest(one, snapshot=str(root), start="2019-01-07",
+                          end="2019-01-15", capital=100_000)  # fmt: skip
+    assert got.path is not None
+    return json.loads((got.path / "metrics.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(("known", "held"), [((1, 2), 200), ((1, 10), 100), ((1, 11), 100)])
+def test_a_waiting_row_holds_what_the_account_held_as_its_session_started(
+    project: Path, tmp_path: Path, known: tuple[int, int], held: int
+) -> None:
+    """#919 Decisions, 41: a 2-for-1 split effective on the 9th, then a capital reduction on
+    the 10th waiting for its terms. With the split's ratio public beforehand the account
+    holds 200 as the 10th starts; public at that start or later, the 100 it still held, and
+    the listing does not convert them again."""
+    when = dt.datetime(2019, *known, tzinfo=dt.UTC)
+    split = action("W1", "split", dt.date(2019, 1, 9), when,
+                   ratio_new_per_old=2.0, ratio_num=2, ratio_den=1, price_factor=0.5)  # fmt: skip
+    root = waiting(tmp_path / "waiting", "capital_reduction", dt.date(2019, 1, 10), split,
+                   cash_per_share=500.0, ratio_new_per_old=0.5, price_factor=1.0)  # fmt: skip
+    (row,) = at_the_end(root)["pending_entitlements"]
+    assert (row["kind"], row["qty"]) == ("capital_reduction", held)
 
 
 def test_a_path_in_the_packages_own_words_is_masked(

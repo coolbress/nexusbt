@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from nexusbt.accounting._actions import CASH_KINDS
+from nexusbt.accounting._ratios import SPLIT_TYPE
 from nexusbt.contracts import ID_COLUMN as ID
 from nexusbt.contracts import Phase
 from nexusbt.execution._feed import Feed
@@ -24,6 +24,13 @@ if TYPE_CHECKING:
     from nexusbt.accounting import AccountState
     from nexusbt.contracts import EventSink, MarketView, Resolution, TargetFrame
     from nexusbt.execution import SimConfig
+
+
+#: The kinds of a waiting event the end of the run lists (#919 Decisions, 40): those that
+#: change the shares held or may bring cash or new shares, and the two whose effect the
+#: engine does not know. Not a cash distribution, which has rows of its own, and not a
+#: `rights_issue`, which under `rights = "lapse"` changes nothing and brings nothing.
+_LISTED = (*SPLIT_TYPE, "spinoff", "stock_merger", "mixed_merger", "other", "exchange_offer")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -39,7 +46,7 @@ class SimResult:
     instruments: tuple[str, ...] = ()
     #: Each chain's kind, as resolved at the last session's start.
     kinds: Mapping[str, str | None] = dataclasses.field(default_factory=dict)
-    #: Each share event still waiting for its terms on a holding that had it (`_waiting`).
+    #: Each event still waiting for its terms on a holding that had it (`_waiting`).
     waiting: tuple[dict[str, Any], ...] = ()
 
     @property
@@ -67,7 +74,7 @@ class SimResult:
     @property
     def pending_entitlements(self) -> list[dict[str, Any]]:
         """What still waits for its terms: the entitlements of unknown amount (5.6.1's
-        table), then the share events of `waiting`: instrument, the event's kind, shares and
+        table), then the events of `waiting`: instrument, the event's kind, shares and
         an empty amount, the run having known none. An amount found after the fact is for
         reports (5.6.9) and is not written here."""
         s = self.state
@@ -108,17 +115,17 @@ def weights(targets: TargetFrame, market: MarketView) -> dict[int, npt.NDArray[n
 def _waiting(market: MarketView, chains: Mapping[str, Resolution], sessions: range,
              initial: AccountState, steps: Sequence[StepResult],
 ) -> tuple[dict[str, Any], ...]:  # fmt: skip
-    """5.3.3a (4) at the run's end (#919 Decisions, 38): each event of `chains` that changes
-    a holding, is no cash distribution (those have their own rows) and still waits for its
-    terms, whose effective session, the first to start at or after it, is one of the run's
-    and started with the name held. One row, with that quantity: what was held before the
-    session did anything, whether it was sold since or not."""
+    """5.3.3a (4) at the run's end (#919 Decisions, 38, 40 and 41): each event of `chains`
+    of a listed kind (`_LISTED`) that affects something and still waits for its terms, whose
+    effective session, the first to start at or after it, is one of the run's and started
+    with the name held. One row, with the quantity the account held as that session started,
+    before it did anything, an earlier event applied late not included; sold since or not."""
     found = []
     for chain in sorted(chains):
         r = chains[chain]
         if not (r.effective and r.terms_pending and r.affects != "none" and r.ts_effective):
             continue
-        if r.kind in CASH_KINDS or r.instrument_id not in market.instruments:
+        if r.kind not in _LISTED or r.instrument_id not in market.instruments:
             continue
         t = bisect.bisect_left(market.ts_open, r.ts_effective)
         if t not in sessions:
