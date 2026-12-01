@@ -34,7 +34,7 @@ import pyarrow.parquet as pq
 from nexusbt import contracts
 from nexusbt.api._pipeline import COUNT_KEYS, KEYS
 from nexusbt.contracts import NexusBTError, ReplayError, SnapshotError
-from nexusbt.data import DataConfig, _package, open_snapshot
+from nexusbt.data import CapabilityRequest, DataConfig, _package, open_snapshot
 
 if TYPE_CHECKING:
     from nexusbt.data import Snapshot
@@ -179,10 +179,12 @@ def not_opened(error: SnapshotError, path: Path | None = None) -> None:
     raise unavailable(ACTIVE.run_id, ACTIVE.manifest, why) from error
 
 
-def open_data(cfg: DataConfig, *, sha256: bool = False) -> Snapshot:
+def open_data(
+    cfg: DataConfig, *, sha256: bool = False, required: CapabilityRequest | None = None
+) -> Snapshot:
     """`open_snapshot`, its E14 E15 on an exact rerun of that snapshot (`not_opened`)."""
     try:
-        return open_snapshot(cfg, sha256=sha256)
+        return open_snapshot(cfg, sha256=sha256, required=required)
     except SnapshotError as unread:  # the package moved, or a file's bytes differ
         not_opened(unread, Path(cfg.path))
         raise
