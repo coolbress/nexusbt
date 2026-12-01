@@ -1,1 +1,1 @@
-"""A package, so that `test_metrics.py` here and `tests/golden/test_metrics.py` can both be."""
+"""A package: 5.7's golden tests, in `tests/golden`, take the name `test_metrics.py` too."""

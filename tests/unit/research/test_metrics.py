@@ -56,6 +56,18 @@ def test_cagr_sharpe_mdd_turnover_known_values() -> None:
     friday = [dt.date(2024, 1, 12), dt.date(2024, 1, 15), dt.date(2024, 1, 16)]
     assert excess_rate(friday, 365, 365) == pytest.approx([0.0003, 0.0001])
 
+    # the Sharpe is of r_t - rf_t: a flat NAV at 365 bp with a weekend inside (G-119 (c))
+    week = [dt.date(2024, 1, d) for d in (10, 11, 12, 15, 16, 17)]
+    flat = metrics(week, [1_000_000] * 6, excess_rate(week, 365, 365), [])
+    assert flat.sharpe.value == pytest.approx(-24.847535, abs=5e-6)
+
+    # excess returns that are the rounding of booked interest alone are zero variance, where
+    # the plain ratio would be 3.63 (G-124 (b)'s numbers; booking the interest is T4.19's)
+    booked = [dt.date(2024, 1, d) for d in (8, 9, 10, 11, 12, 15)]
+    paid = [100_000_000, 100_009_589, 100_019_179, 100_028_770, 100_038_362, 100_067_140]
+    rounding = metrics(booked, paid, excess_rate(booked, 350, 365), [])
+    assert rounding.sharpe.reason == "zero variance"
+
 
 def test_cagr_from_twr_index_equals_nav_ratio_without_flows() -> None:
     nav = [1_000_000, 1_031_250, 987_654, 1_200_001, 1_100_000, 1_333_333]
@@ -76,6 +88,7 @@ def test_turnover_long_only_unchanged() -> None:
     assert turnover([0.5, 0.5], 0.0, [0.5, 0.5], 0.0) == 0.0
     # a long-short book of gross 2 is divided by it
     assert turnover([1.0, -1.0], 1.0, [0.0, 0.0], 1.0) == pytest.approx(0.5)
+    assert turnover([0.0, 0.0], 1.0, [1.0, -1.0], 1.0) == pytest.approx(0.5)
     # a sum under one year is not stretched to a year (1.5 over 181 days is not 3.0 a year)
     half = metrics(days(2, apart=181), [100, 100], [0.0], [1.0, 0.1, 0.1, 0.1, 0.1, 0.1])
     assert half.turnover.value == pytest.approx(1.5)
