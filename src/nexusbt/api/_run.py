@@ -1,0 +1,133 @@
+"""The thin backtest of one market, run and sealed (3.8, 5.6, 5.9; T3.13c, #919): after
+`prepare` has refused what the settings and arguments refuse, the run starts, then the
+targets, the session loop, the metrics and the sealed files. A graph the data cannot give,
+and data that cannot be read, stop a started run, which is aborted. The decisions named are
+#919's. `compute` is imported by what runs it."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sys
+import warnings
+from collections.abc import Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from nexusbt import api
+from nexusbt.accounting import AccountState
+from nexusbt.api import _backtest, _inputs, _record, _rerun
+from nexusbt.api._prepare import prepare
+from nexusbt.contracts import ID_COLUMN, CollateralWarning, PinsPolicy
+from nexusbt.data import (
+    DataConfig,
+    _snapshot_folder,
+    dropped_rows,
+    market_view,
+    table_value_hash,
+)
+from nexusbt.data._capabilities import said as fallbacks_said
+from nexusbt.execution import simulate
+from nexusbt.research._metrics import excess_rate, metrics
+
+if TYPE_CHECKING:
+    from nexusbt.api._strategy import Strategy
+    from nexusbt.data import Calendar, Snapshot
+
+#: What makes a row of `targets.parquet` one row, for its value hash: a name at a decision.
+_TARGET_KEY = ("decision_id", ID_COLUMN)
+
+
+def _ruined(market: str, day: dt.date, snapshot_id: str) -> CollateralWarning:
+    """6.6 E38 for a long-only sleeve's ruin (5.6.7)."""
+    return CollateralWarning(
+        what=f"sleeve {market} ruined on {day}: new orders stopped",
+        where=f"sleeve {market}",
+        why="a long-only sleeve worth 0 or less with nothing owed to it is ruined (5.6.7)",
+        fix="nothing to fix; the sleeve's holdings and cash are gone and nothing is owed to it",
+        more="spec 5.6.7",
+        layer=f"data — snapshot {snapshot_id} / dataset - / column - / producer -",
+    )  # fmt: skip
+
+
+def _lines(opened: Snapshot, market: str, calendar: Calendar, lots: tuple[str, ...]) -> list[str]:
+    """The data's lines true of a run of `market` (19): its fallbacks, its calendar's, its
+    lots'. Another market's untested rules or fallback is not the run's; the run's own market
+    is never untested, and the open counted its literal ratios alone."""
+    opens = (s for s in opened.assumptions if not s.startswith("untested market rules:"))
+    own = fallbacks_said([f for f in opened.fallbacks if f.market == market])
+    return [*opens, *own, *filter(None, [calendar.said()]), *lots]
+
+
+def run_backtest(
+    strategy: Strategy, given: Mapping[str, Mapping[str, Any]], params: Mapping[str, Any]
+) -> api.Run:
+    """One linear run, sealed with `manifest.json`, `metrics.json`, `targets.parquet` and
+    `source/` (#919 Decisions, 22). `given` are `backtest()`'s settings, table → key →
+    value."""
+    from nexusbt.artifacts import RunStore  # only a saved run opens the store
+    from nexusbt.artifacts._runstore import run_h6
+
+    got = prepare(strategy, given, params)
+    config, opened, market, grid = got.config, got.snapshot, got.market, got.grid
+    file = getattr(sys.modules.get("__main__"), "__file__", None)
+    entry = Path(file) if file else None
+    store = RunStore(Path(config.values["runs"]["dir"]),
+                     family_id=config.values["research"]["family_id"])  # fmt: skip
+    data = DataConfig(_snapshot_folder(opened), pins=PinsPolicy(config.values["data"]["pins"]))
+    asked = {"params": got.fields["params"], "start": grid.start.isoformat(),
+             "end": grid.end.isoformat(),
+             "capital": config.values["defaults"]["capital"]}  # fmt: skip
+    h6 = run_h6(strategy.graph_hash, asked, got.sim, opened.semantic_hash)
+    txn = api._begin_run(
+        store, opened, data, "backtest", entry.stem if entry else "interactive",
+        graph_hash=strategy.graph_hash, params=asked, settings=got.sim,
+        **_rerun.index_columns("backtest", h6),
+    )  # fmt: skip
+    try:
+        found, left = _inputs.targets(strategy, opened, config, grid, params, api.schema_registry)
+        dropped = dropped_rows(opened, set(left))  # one E30 (4.4 step 5, #866)
+        view = market_view(opened, market, grid.start, grid.end)
+        start = AccountState.start(len(view.instruments), got.capital)
+        result = simulate(found, view, got.knobs, start, None)
+        if result.state.ruined:
+            day = view.calendar[result.state.ruined_session]
+            warnings.warn(str(_ruined(market, day, opened.id)), stacklevel=3)
+        valued = _backtest.series(result, found, view)
+        rate, days = got.sim["cash_rate_bps"], got.pack["shorting"]["day_count"]
+        measured = metrics(valued.dates, valued.nav, excess_rate(valued.dates, rate, days),
+                           valued.turnovers, ruined=result.state.ruined)  # fmt: skip
+        calendar = opened.calendar(market)
+        said = _record.assumptions(got.sim, _lines(opened, market, calendar, view.assumptions),
+                                   user_functions=got.user_functions)  # fmt: skip
+        table = found.table
+        txn.write_table("targets", table, value_sha256=table_value_hash(table, _TARGET_KEY))
+        txn.write_json("metrics", _record.metrics_document(measured, said))
+        api._capture(txn, entry)
+        kept = opened._recorded()["data"] | {
+            "tds_version": opened._manifest.data.get("tds_version"),
+            "check_level": str(config.values["data"]["verify"]),
+            "warnings": dict(opened.warnings), "verified_stamp": None,
+        }  # fmt: skip
+        if dropped:
+            kept["dropped"] = [dict(r) for r in dropped]
+        info = opened.markets[market]
+        txn.set_manifest(dict(got.fields) | {
+            "kind": "backtest", "snapshot_id": opened.id,
+            "snapshot_semantic_hash": opened.semantic_hash,
+            "snapshot_value_hash": opened.value_hash,
+            "snapshot_physical_hash": opened.physical_hash,
+            "markets": _record.masked_text({market: {
+                "calendar_id": info.calendar_id, "currency": info.currency,
+                "rules_pack": info.rules or "untested",
+                "calendar_sources": calendar.sources}}),
+            "data": _record.masked_text(kept), "assumptions": said,
+        })  # fmt: skip
+    except BaseException:
+        txn.abort()
+        raise
+    sealed = txn.seal()
+    _rerun.sealed(sealed.run_id)
+    manifest = json.loads((sealed.path / "manifest.json").read_text(encoding="utf-8"))
+    return api.Run(sealed.run_id, sealed.path, manifest,
+                   metrics=_record.metric_table(measured, len(valued.dates)))  # fmt: skip

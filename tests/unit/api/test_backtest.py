@@ -1,20 +1,34 @@
-"""`nx.backtest` (3.8; T3.13c, #919): here, the series its metrics read."""
+"""`nx.backtest` (3.8; T3.13c, #919): the series its metrics read, and the run behind it.
+The decisions named are #919's."""
 
 from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import json
+import shutil
+import warnings
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
+import nexusbt as nx
 import nexusbt.contracts as c
 from nexusbt.accounting import AccountState
 from nexusbt.accounting._actions import add_row
 from nexusbt.api._backtest import Series, series
+from nexusbt.api._prepare import prepare
+from nexusbt.api._record import masked_text
+from nexusbt.api._run import run_backtest
+from nexusbt.data._capabilities import FallbackRecord
 from nexusbt.execution import SimConfig, SimResult, StepResult, simulate
+from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.actions import resolve
+from nexusbt_tds.hash import write_hashes
 
 pytestmark = pytest.mark.unit
 
@@ -141,3 +155,178 @@ def test_series_takes_no_turnover_for_a_ruined_or_an_empty_sleeve() -> None:
 
 def test_series_is_empty_with_no_decision() -> None:
     assert series(run_of(held(0, 1000)), targets({}), market()) == Series((), (), ())
+
+
+@pytest.fixture(scope="module")
+def flat(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A KR package at 1,000 throughout with no corporate action: NAV moves by bookings."""
+    root = make_snapshot(
+        tmp_path_factory.mktemp("flat") / "data", preset="small", markets=("KR",), n_kr=4,
+        start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29),
+    )  # fmt: skip
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    files = {d["name"]: d["files"] for d in data["datasets"]}
+    for name in ("bars_1d", "corporate_actions"):
+        for f in files[name]:
+            table = pq.read_table(part := root / f["path"])
+            for column in {"open", "high", "low", "close"} & set(table.column_names):
+                at = table.schema.get_field_index(column)
+                price = pa.array([1000] * table.num_rows, table.schema.field(at).type)
+                table = table.set_column(at, column, price)
+            table = table.slice(0, 0) if name == "corporate_actions" else table
+            pq.write_table(table, part)
+            f.update(bytes=part.stat().st_size, rows=table.num_rows)
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+    return root
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The working folder, whose `runs/` the test's runs go to."""
+    family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
+    (tmp_path / "nexusbt.toml").write_text(family, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
+    return tmp_path
+
+
+@nx.factor(window=2, inputs=[nx.Price.close])
+def last_close(close: Any) -> Any:
+    return close[-1]
+
+
+def run(root: Path, signal: Any = nx.Price.close.latest, **settings: Any) -> Any:
+    """A daily top-2 backtest of a week; `settings` are keys of `[defaults]`."""
+    strategy = nx.Strategy(
+        universe=nx.universe("KR"), signal=signal,
+        rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
+    )  # fmt: skip
+    days = {"start": "2019-01-07", "end": "2019-01-11"}
+    given = {"defaults": days | settings, "data": {"path": str(root)}}
+    with warnings.catch_warnings():  # the package has no data root: E30, `retention`
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        return run_backtest(strategy, given, {"n": 3})
+
+
+def sealed(project: Path) -> list[Path]:
+    return [p for p in (project / "runs").iterdir() if p.is_dir()]
+
+
+def test_a_run_returns_its_metrics_and_seals_its_files(flat: Path, project: Path) -> None:
+    got = run(flat)
+    assert got.metrics["metric"].to_pylist() == [
+        "period_return", "cagr", "volatility", "sharpe", "sharpe_se", "max_drawdown", "turnover",
+    ]  # fmt: skip
+    files = {p.name for p in got.path.iterdir()}
+    assert files == {"manifest.json", "metrics.json", "targets.parquet", "source", "SEALED"}
+    table = pq.read_table(got.path / "targets.parquet")
+    assert (set(table["stage"].to_pylist()), table.num_rows) == ({"risk"}, 15)
+    manifest = got.manifest
+    assert (manifest["kind"], manifest["params"], manifest["retention"]) == (
+        "backtest", {"n": 3}, "unmanaged")  # fmt: skip
+    assert manifest["markets"]["KR"]["rules_pack"] == "KR@1"
+    assert (manifest["data"]["check_level"], manifest["data"]["tds_version"]) == (
+        "manifest", "1.0")  # fmt: skip
+    assert manifest["config"]["data.path"] == {"value": "<local path>", "place": "backtest()"}
+    assert manifest["outputs"]["targets.parquet"]["value_sha256"]
+    assert manifest["checks"]["truncation_probe"]["user_functions"] == 0
+    text = (got.path / "manifest.json").read_text(encoding="utf-8")
+    text += (got.path / "metrics.json").read_text(encoding="utf-8")
+    assert "were not probed" not in text
+    for shown in (str(flat), str(project), project.name, str(Path.home())):
+        assert shown not in text
+
+
+def test_a_path_in_the_packages_own_words_is_masked(
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """A calendar's `source` is the producer's own description (TDS 5.4)."""
+    shutil.copytree(flat, other := tmp_path / "other")
+    data = json.loads((other / "tds.json").read_text(encoding="utf-8"))
+    for f in next(d["files"] for d in data["datasets"] if d["name"] == "calendar_sessions"):
+        table = pq.read_table(part := other / f["path"])
+        at = table.schema.get_field_index("source")
+        said = pa.array(["built from /home/someone/cal.csv"] * table.num_rows,
+                        table.schema.field(at).type)  # fmt: skip
+        pq.write_table(table.set_column(at, "source", said), part)
+        f.update(bytes=part.stat().st_size)
+    (other / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(other)
+    got = run(other)
+    assert got.manifest["markets"]["KR"]["calendar_sources"] == ["<local path>"]
+    assert "someone" not in (got.path / "manifest.json").read_text(encoding="utf-8")
+
+
+def test_the_blocks_of_the_packages_words_keep_what_is_no_path() -> None:
+    kept = {"profiles": {"tds:minimal-daily@1.0": {"declared": True}}, "rows": [3, None]}
+    assert masked_text(kept) == kept
+    assert masked_text({"fallbacks": [{"dataset": "~/bars"}]}) == {
+        "fallbacks": [{"dataset": "<local path>"}]}  # fmt: skip
+    assert masked_text({"profiles": {"/mnt/p": 1}}) == {"profiles": "<local path>"}
+
+
+def test_both_files_say_the_user_functions_were_not_probed(flat: Path, project: Path) -> None:
+    """#919 Decisions, 34, from a run."""
+    got = run(flat, signal=last_close)
+    written = json.loads((got.path / "metrics.json").read_text(encoding="utf-8"))
+    said = written["provenance"]["assumptions"]
+    assert said == got.manifest["assumptions"]
+    assert sum("were not probed for look-ahead" in line for line in said) == 1
+    assert got.manifest["checks"]["truncation_probe"] == {
+        "run": False, "user_functions": 1, "waits_for": "T6.9"}  # fmt: skip
+
+
+def test_the_assumptions_hold_the_runs_markets_fallbacks_alone(
+    flat: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#919 Decisions, 19: another market's fallback is not a line of this run."""
+
+    def with_fallbacks(*given: Any) -> Any:
+        got = prepare(*given)
+        profiles, capabilities, _ = got.snapshot._decided
+        taken = [FallbackRecord("F-15", "market_rules", "US", 1),
+                 FallbackRecord("F-16", "bars_1d", "KR", 1)]  # fmt: skip
+        got.snapshot._decided = (profiles, capabilities, taken)
+        return got
+
+    monkeypatch.setattr("nexusbt.api._run.prepare", with_fallbacks)
+    said = " ".join(run(flat).manifest["assumptions"])
+    assert "fallback F-16" in said
+    assert "F-15" not in said
+
+
+def test_a_refused_run_is_not_recorded_and_a_failed_one_not_sealed(
+    flat: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(NotImplementedError, match="less than one minor unit"):
+        run(flat, capital=0.4)
+    assert not (project / "runs").exists()
+
+    def broken(*_: Any) -> Any:
+        raise RuntimeError("the loop broke")
+
+    monkeypatch.setattr("nexusbt.api._run.simulate", broken)
+    with pytest.raises(RuntimeError, match="the loop broke"):
+        run(flat)
+    assert sealed(project) == []
+
+
+def test_a_ruined_run_warns_and_says_so(
+    flat: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E38 (6.6) and 5.7's "n/a (ruin)". The loop's own ruin is `test_ruin.py`'s; here its
+    state is set, to see what the run does with it."""
+
+    def ruined(*given: Any) -> SimResult:
+        done = simulate(*given)
+        state = dataclasses.replace(done.state, ruined=True, ruined_session=done.sessions[-1])
+        return dataclasses.replace(done, state=state)
+
+    monkeypatch.setattr("nexusbt.api._run.simulate", ruined)
+    with pytest.warns(UserWarning, match="sleeve KR ruined on 2019-01-11"):
+        got = run(flat)
+    statuses = dict(zip(got.metrics["metric"].to_pylist(), got.metrics["status"].to_pylist(),
+                        strict=True))  # fmt: skip
+    assert statuses["cagr"] == "ruin"
