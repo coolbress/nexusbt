@@ -36,11 +36,11 @@ if TYPE_CHECKING:
 _TABLES = frozenset({
     "defaults", "sleeves", "markets", "runs", "settlement", "rounding",  # read, or fixed
     "evaluate", "gates", "report", "live", "validate", "ml", "preview", "compute",
-    "benchmarks", "fx", "checks",  # of what a thin backtest does not compute
+    "benchmarks", "fx",  # of what a thin backtest does not compute
 })  # fmt: skip
 _KEYS = frozenset({
     "data.path", "data.root", "data.snapshot", "data.verify", "data.fallbacks", "data.pins",
-    "data.history_mode", "split.segments", "split.default_segment", "split.embargo_sessions",
+    "data.history_mode", "split.segments", "split.default_segment",
     "portfolio.tiebreak", "account.cash_rate_bps", "account.cash_rate", "project.name",
     "research.family_id", "delisting.scenarios", "execution.intraday_proceeds",
 }) | frozenset(_knobs.KNOBS)  # fmt: skip

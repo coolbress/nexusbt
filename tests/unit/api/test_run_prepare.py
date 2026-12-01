@@ -101,6 +101,13 @@ UNAPPLIED = {
     "taxes.pay": '[taxes]\npay = "cash"\n',
     "taxes.pay_month": "[taxes]\npay_month = 3\n",
     "taxes.groups": '[taxes.groups.home]\nmarkets = ["KR"]\ngains_rate = 0.22\n',
+    "split.embargo_sessions": "[split]\nembargo_sessions = 5\n",
+    # 3.11 and 6.5: `backtest` runs these checks, and none is built yet
+    "checks.auto_truncation_probe": "[checks]\nauto_truncation_probe = false\n",
+    "checks.probes": "[checks]\nprobes = 64\n",
+    "checks.seed": "[checks]\nseed = 7\n",
+    "checks.start_probe": "[checks]\nstart_probe = true\n",
+    "checks.start_probe_shift": "[checks]\nstart_probe_shift = 63\n",
 }
 
 
@@ -124,7 +131,7 @@ def test_a_setting_the_backtest_does_not_apply_stops_it(
 
 
 def test_every_setting_is_applied_refused_or_listed_here() -> None:
-    """A setting added to 3.11 has to be put in one of them."""
+    """A setting added to a table that is not allowed whole has to be put in one of them."""
     keys = {f"{t}.{k}" for t, table in SCHEMA.items() for k in table if t not in _TABLES}
     assert keys - _KEYS == set(UNAPPLIED)
 
