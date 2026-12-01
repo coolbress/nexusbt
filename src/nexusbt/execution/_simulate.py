@@ -3,12 +3,15 @@ by session, `Feed` giving each session's inputs and the targets their decisions'
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import datetime as dt
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from nexusbt.accounting._actions import CASH_KINDS
 from nexusbt.contracts import ID_COLUMN as ID
 from nexusbt.contracts import Phase
 from nexusbt.execution._feed import Feed
@@ -19,7 +22,7 @@ if TYPE_CHECKING:
     import numpy.typing as npt
 
     from nexusbt.accounting import AccountState
-    from nexusbt.contracts import EventSink, MarketView, TargetFrame
+    from nexusbt.contracts import EventSink, MarketView, Resolution, TargetFrame
     from nexusbt.execution import SimConfig
 
 
@@ -34,6 +37,10 @@ class SimResult:
     sessions: tuple[int, ...]
     steps: tuple[StepResult, ...]
     instruments: tuple[str, ...] = ()
+    #: Each chain's kind, as resolved at the last session's start.
+    kinds: Mapping[str, str | None] = dataclasses.field(default_factory=dict)
+    #: Each share event still waiting for its terms on a holding that had it (`_waiting`).
+    waiting: tuple[dict[str, Any], ...] = ()
 
     @property
     def final_open_orders(self) -> list[dict[str, Any]]:
@@ -49,23 +56,27 @@ class SimResult:
     @property
     def unpaid_receivables(self) -> list[dict[str, Any]]:
         """The receivables not yet paid: instrument, amount in minor units, pay session. A
-        payable still owed is a row of negative amount (#919 Decisions, 2); an amount of 0
-        owes nothing and is not listed."""
+        payable still owed is a row of negative amount, and one of 0 a row too (#919
+        Decisions, 2 and 39)."""
         s = self.state
         return [{ID: self.instruments[s.receivable_instrument_idx[k]],
                  "amount_minor": int(s.receivable_amount_minor[k]),
                  "pay_session": int(s.receivable_pay_session[k])}
-                for k in np.flatnonzero(s.receivable_amount_minor).tolist()]  # fmt: skip
+                for k in range(len(s.receivable_amount_minor))]  # fmt: skip
 
     @property
     def pending_entitlements(self) -> list[dict[str, Any]]:
-        """The entitlements still waiting: instrument, shares, and an empty amount, the run
-        having known none. The amount found after the fact is for reports (5.6.9) and is
-        not written here."""
+        """What still waits for its terms: the entitlements of unknown amount (5.6.1's
+        table), then the share events of `waiting`: instrument, the event's kind, shares and
+        an empty amount, the run having known none. An amount found after the fact is for
+        reports (5.6.9) and is not written here."""
         s = self.state
-        return [{ID: self.instruments[i], "qty": int(q), "amount_minor": None}
-                for i, q in zip(s.entitlement_instrument_idx.tolist(),
-                                s.entitlement_qty.tolist(), strict=True)]  # fmt: skip
+        table = zip(s.entitlement_event_chain_id.to_pylist(),
+                    s.entitlement_instrument_idx.tolist(), s.entitlement_qty.tolist(),
+                    strict=True)  # fmt: skip
+        owed = [{ID: self.instruments[i], "kind": self.kinds.get(chain), "qty": int(q),
+                 "amount_minor": None} for chain, i, q in table]  # fmt: skip
+        return [*owed, *(dict(row) for row in self.waiting)]
 
 
 def _day(decision_id: str) -> dt.date:
@@ -94,6 +105,31 @@ def weights(targets: TargetFrame, market: MarketView) -> dict[int, npt.NDArray[n
     return found
 
 
+def _waiting(market: MarketView, chains: Mapping[str, Resolution], sessions: range,
+             initial: AccountState, steps: Sequence[StepResult],
+) -> tuple[dict[str, Any], ...]:  # fmt: skip
+    """5.3.3a (4) at the run's end (#919 Decisions, 38): each event of `chains` that changes
+    a holding, is no cash distribution (those have their own rows) and still waits for its
+    terms, whose effective session, the first to start at or after it, is one of the run's
+    and started with the name held. One row, with that quantity: what was held before the
+    session did anything, whether it was sold since or not."""
+    found = []
+    for chain in sorted(chains):
+        r = chains[chain]
+        if not (r.effective and r.terms_pending and r.affects != "none" and r.ts_effective):
+            continue
+        if r.kind in CASH_KINDS or r.instrument_id not in market.instruments:
+            continue
+        t = bisect.bisect_left(market.ts_open, r.ts_effective)
+        if t not in sessions:
+            continue
+        before = initial if t == sessions[0] else steps[t - sessions[0] - 1].state
+        if held := int(before.qty[market.instruments.index(r.instrument_id)]):
+            found.append({ID: r.instrument_id, "kind": r.kind, "qty": held,
+                          "amount_minor": None})  # fmt: skip
+    return tuple(found)
+
+
 def simulate(targets: TargetFrame, market: MarketView, config: SimConfig,
              initial: AccountState, sink: EventSink) -> SimResult:  # fmt: skip
     """Every session of `market` from its first, `initial` the account at the run's start. The
@@ -113,4 +149,7 @@ def simulate(targets: TargetFrame, market: MarketView, config: SimConfig,
         feed.seen(result)
         steps.append(result)
         state = result.state
-    return SimResult(state, tuple(sessions), tuple(steps), market.instruments)
+    chains = market.actions(market.ts_open[sessions[-1]]).chains  # as the last session read
+    return SimResult(state, tuple(sessions), tuple(steps), market.instruments,
+                     kinds={chain: r.kind for chain, r in chains.items()},
+                     waiting=_waiting(market, chains, sessions, initial, steps))  # fmt: skip

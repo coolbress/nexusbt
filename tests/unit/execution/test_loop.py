@@ -505,8 +505,9 @@ def test_the_last_session_stops_after_its_valuation() -> None:
 
 def test_the_end_of_the_run_lists_what_is_still_owed() -> None:
     # 5.6.14 and #919 Decisions, 2: a receivable of 5,000 on X; a payable of 300 on Y, a row
-    # of negative amount; a receivable of 0, which owes nothing; and an entitlement on Y of
-    # 100 shares, whose amount found after the fact, 900, is not written.
+    # of negative amount; a receivable of 0, a row too (Decisions, 39); an entitlement on Y
+    # of 100 shares, whose amount found after the fact, 900, is not written; and a share
+    # event still waiting, as the run's end found it.
     state = replace(AccountState.start(2, 0), receivable_kind=np.zeros(3, np.int8),
                     receivable_instrument_idx=np.array([0, 1, 0], np.int32),
                     receivable_amount_minor=np.array([5_000, -300, 0]),
@@ -518,9 +519,12 @@ def test_the_end_of_the_run_lists_what_is_still_owed() -> None:
                     entitlement_qty=np.array([100]),
                     entitlement_ts_terms_expected=np.array([-1]),
                     entitlement_amount_minor=np.array([900]))  # fmt: skip
-    end = sim.SimResult(state, (), (), ("X", "Y"))
+    split = {"instrument_id": "X", "kind": "split", "qty": 7, "amount_minor": None}
+    end = sim.SimResult(state, (), (), ("X", "Y"), {"E1": "cash_dividend"}, (split,))
     assert end.unpaid_receivables == [
         {"instrument_id": "X", "amount_minor": 5_000, "pay_session": 7},
-        {"instrument_id": "Y", "amount_minor": -300, "pay_session": 8}]  # fmt: skip
+        {"instrument_id": "Y", "amount_minor": -300, "pay_session": 8},
+        {"instrument_id": "X", "amount_minor": 0, "pay_session": 8}]  # fmt: skip
     assert end.pending_entitlements == [
-        {"instrument_id": "Y", "qty": 100, "amount_minor": None}]  # fmt: skip
+        {"instrument_id": "Y", "kind": "cash_dividend", "qty": 100, "amount_minor": None},
+        split]  # fmt: skip

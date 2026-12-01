@@ -187,6 +187,35 @@ def flat(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root
 
 
+def waiting(at: Path, kind: str, ex: dt.date, **terms: float) -> Path:
+    """A KR package of one name at 1,000 throughout whose one corporate action takes effect
+    at `ex`, its terms public only on 2019-06-01, after any run's end."""
+    make_snapshot(at, preset="small", markets=("KR",), n_kr=1,
+                  start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    data = json.loads((at / "tds.json").read_text(encoding="utf-8"))
+    files = {d["name"]: d["files"] for d in data["datasets"]}
+    for name in ("bars_1d", "corporate_actions"):
+        for k, f in enumerate(files[name]):
+            table = pq.read_table(part := at / f["path"])
+            for column in {"open", "high", "low", "close"} & set(table.column_names):
+                n = table.schema.get_field_index(column)
+                price = pa.array([1000] * table.num_rows, table.schema.field(n).type)
+                table = table.set_column(n, column, price)
+            if name == "corporate_actions":
+                row = terms | {
+                    "event_id": "W1", "instrument_id": "KR:T00001", "kind": kind,
+                    "status": "effective", "ex_date": ex,
+                    "ts_effective": dt.datetime(ex.year, ex.month, ex.day, tzinfo=dt.UTC),
+                    "ts_announced": dt.datetime(2019, 1, 2, tzinfo=dt.UTC),
+                    "ts_terms_available": dt.datetime(2019, 6, 1, tzinfo=dt.UTC)}  # fmt: skip
+                table = pa.Table.from_pylist([row] if k == 0 else [], schema=table.schema)
+            pq.write_table(table, part)
+            f.update(bytes=part.stat().st_size, rows=table.num_rows)
+    (at / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(at)
+    return at
+
+
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The working folder, whose `runs/` the test's runs go to."""
@@ -246,6 +275,37 @@ def test_a_run_returns_its_metrics_and_seals_its_files(flat: Path, project: Path
     assert [written[name] for name in left] == [[], [], []]
     for shown in (str(flat), str(project), project.name, str(Path.home())):
         assert shown not in text
+
+
+@pytest.mark.parametrize(
+    ("kind", "terms", "ex", "held"),
+    [("capital_reduction", {"cash_per_share": 500.0}, 10, 100),
+     ("split", {}, 10, 100),
+     ("capital_reduction", {"cash_per_share": 500.0}, 8, 0),  # the buy fills at its open
+     ("capital_reduction", {"cash_per_share": 500.0}, 16, 0)],  # after the run's end
+)  # fmt: skip
+def test_a_share_event_still_waiting_for_its_terms_is_listed(
+    project: Path, tmp_path: Path, kind: str, terms: dict[str, float], ex: int, held: int
+) -> None:
+    """#919 Decisions, 38: 100 shares at 1,000 of the one name, bought at the open of
+    2019-01-08. An event taking effect on the 10th whose terms the run never sees is one row,
+    with the shares held as its session started; nothing is in the other two money lists. One
+    taking effect before the shares were held, or after the run, is no row."""
+    root = waiting(tmp_path / "waiting", kind, dt.date(2019, 1, ex), **terms,
+                   ratio_new_per_old=2.0 if kind == "split" else 0.5,
+                   price_factor=0.5 if kind == "split" else 1.0)  # fmt: skip
+    strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
+                           rebalance=nx.daily(), portfolio=nx.top(1))  # fmt: skip
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        got = nx.backtest(strategy, snapshot=str(root), start="2019-01-07",
+                          end="2019-01-15", capital=100_000)  # fmt: skip
+    assert got.path is not None
+    written = json.loads((got.path / "metrics.json").read_text(encoding="utf-8"))
+    row = {"instrument_id": "KR:T00001", "kind": kind, "qty": held, "amount_minor": None}
+    assert written["pending_entitlements"] == ([row] if held else [])
+    assert written["unpaid_receivables"] == []
 
 
 def test_a_path_in_the_packages_own_words_is_masked(
