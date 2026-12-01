@@ -1,0 +1,126 @@
+"""What a backtest reads and refuses before its run starts (T3.13c, #919). The decisions
+named are #919's."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import shutil
+import warnings
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+import nexusbt as nx
+from nexusbt.api._prepare import Prepared, _sleeve, prepare
+from nexusbt.config import _load_layers
+from nexusbt.config._places import Place
+from nexusbt.contracts import CapabilityError, ConfigError
+from nexusbt.testing.synth import make_snapshot
+from nexusbt_tds.hash import write_hashes
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(scope="module")
+def package(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return make_snapshot(
+        tmp_path_factory.mktemp("prepare") / "data", preset="small", markets=("KR",), n_kr=4,
+        start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29),
+    )  # fmt: skip
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    (tmp_path / "nexusbt.toml").write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
+    return tmp_path
+
+
+def prepared(root: Path, params: Mapping[str, Any] | None = None, **settings: Any) -> Prepared:
+    """A daily top-2 backtest of a week; `settings` are keys of `[defaults]`."""
+    strategy = nx.Strategy(
+        universe=nx.universe("KR"), signal=nx.Price.close.latest,
+        rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
+    )  # fmt: skip
+    days = {"start": "2019-01-07", "end": "2019-01-11"}
+    given = {"defaults": days | settings, "data": {"path": str(root)}}
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore")  # a weekend's E9s before its E16
+        return prepare(strategy, given, params or {})
+
+
+def test_a_backtest_is_prepared_with_its_market_and_manifest_fields(
+    package: Path, project: Path
+) -> None:
+    got = prepared(package, params={"n": 3})
+    assert (got.market, got.capital, got.pack["pack"]["minor_unit"]) == ("KR", 1_000_000_000, 0)
+    assert got.snapshot.markets["KR"].rules == "KR@1"
+    assert len(got.grid.session_dates) == 5
+    assert got.fields["params"] == {"n": 3}
+    assert got.fields["config"]["data.path"] == {"value": "<local path>", "place": "backtest()"}
+    assert not (project / "runs").exists()
+
+
+@pytest.mark.parametrize(
+    ("given", "toml", "error", "said"),
+    [({"start": "2019-01-12", "end": "2019-01-13"}, "", ConfigError, "no KR session"),
+     ({"params": {"m": 1}}, "", ConfigError, "m is not a parameter"),
+     ({"base_ccy": "USD"}, "", NotImplementedError, "set base_ccy='KRW'"),
+     ({"capital": 0.4}, "", NotImplementedError, "less than one minor unit"),
+     ({"capital": -1}, "", ConfigError, "config — argument capital=-1\n"),
+     ({"preset": "zipline"}, "", NotImplementedError, "zipline preset"),
+     ({}, "[execution]\nrebalance_band = 0.1\n", CapabilityError, r"rebalance_band=0\.1")],
+)  # fmt: skip
+def test_what_the_settings_and_arguments_refuse(
+    package: Path, project: Path, given: dict[str, Any], toml: str,
+    error: type[Exception], said: str,
+) -> None:  # fmt: skip
+    (project / "nexusbt.toml").write_text(toml, encoding="utf-8")
+    with pytest.raises(error, match=said):
+        prepared(package, **given)
+
+
+def test_a_market_with_no_rules_pack_never_runs_under_another_markets(
+    package: Path, project: Path, tmp_path: Path
+) -> None:
+    """4.4 step 4, E18: a calendar no pack lists. With `allow_untested` the generic rules
+    have no minor unit yet, so it stops too."""
+    shutil.copytree(package, other := tmp_path / "other")
+    data = json.loads((other / "tds.json").read_text(encoding="utf-8"))
+    data["markets"]["KR"]["calendar_id"] = "MYCAL"
+    for f in next(d["files"] for d in data["datasets"] if d["name"] == "calendar_sessions"):
+        table = pq.read_table(part := other / f["path"])
+        at = table.schema.get_field_index("calendar_id")
+        ids = pa.array(["MYCAL"] * table.num_rows, table.schema.field(at).type)
+        pq.write_table(table.set_column(at, "calendar_id", ids), part)
+        f.update(bytes=part.stat().st_size)
+    (other / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(other)
+    with pytest.raises(CapabilityError, match="no market rules pack for KR"):
+        prepared(other)
+    allowed = "[markets]\nallow_untested = true\n"
+    (project / "nexusbt.toml").write_text(allowed, encoding="utf-8")
+    with pytest.raises(NotImplementedError, match="KR under the generic pack"):
+        prepared(other)
+
+
+def test_sleeve_weights_that_leave_the_market_nothing_are_refused() -> None:
+    """3.11's E16, over the run's one market: the weights were read over the settings'
+    universe alone, and a run put all the capital where they put none."""
+    two = {"KR": "KRW", "US": "USD"}
+
+    def given(weights: dict[str, float]) -> Any:
+        run = [(Place.BACKTEST, {"sleeves": {"weights": weights}})]
+        return _load_layers(None, run=run, markets=two)
+
+    for weights in ({"US": 1.0}, {"KR": 0.0, "US": 1.0}):
+        with pytest.raises(ConfigError, match="sum to 1, 0 in the universe") as refused:
+            _sleeve(given(weights), "KR")
+        assert refused.value.layer == f"config — argument sleeves={weights}"
+    _sleeve(given({"KR": 0.5, "US": 0.5}), "KR")  # rescaled to the market's whole
