@@ -72,6 +72,16 @@ def _shown(key: str, value: Any, default: Any = None) -> Any:
     return _shared(key, value, Place.DEFAULT, default)
 
 
+def _scalar(value: object) -> Any:
+    """What JSON does not hold: a NumPy number or string is its own value. Anything else is
+    refused, since what the masking cannot read it cannot mask."""
+    if isinstance(value, np.generic):
+        found = value.item()
+        if isinstance(found, bool | int | float | str):
+            return found
+    raise TypeError(f"a parameter of type {type(value).__name__} cannot be recorded")
+
+
 def sim_config(knobs: SimConfig, config: Config, market: str) -> dict[str, Any]:
     """The manifest's `sim_config`: every knob of appendix C, as JSON holds it. Two are the
     settings' values, which the loop is not given (`_knobs`): the targets' `tiebreak`, and
@@ -109,7 +119,8 @@ def manifest_fields(
     `snapshot`, as given: the engine's share a name with them (30). `corporate_actions` is
     written only for a `decimal_ratio` of "literal", which 3.11 has recorded there (32)."""
     sleeves = {market: 1.0}
-    numbers = {k: v.item() if isinstance(v, np.generic) else v for k, v in params.items()}
+    # as JSON holds them, tuples as lists, so that the masking reads every string in them
+    held = json.loads(json.dumps(dict(params), default=_scalar))
     literal = sim["decimal_ratio"] == "literal"
     engine = {"fill_model": sim["fill_model"], "settlement": sim["settlement"],
               "cost_model": None, "cost_table_sha256": None, "delisting": None,
@@ -121,7 +132,7 @@ def manifest_fields(
         "annualisation": ANNUAL, "clock": config.resolved["clock"], "sleeves": sleeves,
         "resolved_defaults": dict(config.resolved) | {"sleeves": sleeves},
         "segment": config.values["split"]["default_segment"],
-        "params": _shown("params", numbers),  # as one table: a name may be the path
+        "params": _shown("params", held),  # as one table: a name may be the path
         "scenarios": {"run": False, "waits_for": "T3.13b"},
         "policies": engine | {"snapshot": dict(snapshot_policies or {})},
         "sim_config": dict(sim), **_manifest_settings(config), **dict.fromkeys(unmade),
