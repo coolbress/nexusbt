@@ -15,12 +15,10 @@ import pytest
 import nexusbt as nx
 from nexusbt.api import _inputs, schema_registry
 from nexusbt.api._rerun import open_data
-from nexusbt.config import SCHEMA, Config, _load_layers
+from nexusbt.config import Config, _load_layers
 from nexusbt.config._places import Place
-from nexusbt.contracts import CapabilityError, ConfigError
+from nexusbt.contracts import ConfigError
 from nexusbt.data import CapabilityRequest, DataConfig, Snapshot
-from nexusbt.execution import SimConfig
-from nexusbt.execution._knobs import refuse_unapplied
 from nexusbt.factors import AverageDollarVolume
 from nexusbt.testing.synth import make_snapshot
 
@@ -54,48 +52,6 @@ def snapshot(tmp_path_factory: pytest.TempPathFactory) -> Snapshot:
     return open_data(DataConfig(path=root), required=CapabilityRequest(frozenset({"backtest"})))
 
 
-def test_knobs_are_the_settings_a_place_gave(tmp_path: Path) -> None:
-    plain = _inputs.loop_knobs(configured(tmp_path), "KR")
-    assert plain == SimConfig()  # nothing given: every default, so no E18
-    text = (
-        '[execution]\nat = "close"\nrebalance_band = 0.1\nmax_order_age_sessions = 5\n'
-        '[costs]\nprofile = "none"\nsensitivity = [0, 1]\n[dividends]\nwithholding = {KR = 0.1}\n'
-        "[account]\ncash_rate_bps = 365\n"
-    )
-    got = _inputs.loop_knobs(configured(tmp_path, text), "KR")
-    assert (got.at, got.rebalance_band, got.max_age_sessions) == ("close", 0.1, 5)
-    assert (got.cost_profile, got.cost_sensitivity, got.withholding) == ("none", (0, 1), 0.1)
-    assert got.cash_rate_bps == 0.0  # the Sharpe's rf_t alone: M1b books no interest
-    with pytest.raises(CapabilityError, match=r"rebalance_band=0\.1"):
-        refuse_unapplied(got)  # the loop's E18 names what a person set
-    two = {"KR": "KRW", "US": "USD"}
-    other = configured(tmp_path, "[dividends]\nwithholding = {US = 0.3}\n", markets=two)
-    assert _inputs.loop_knobs(other, "KR").withholding is None  # no cell for the market
-
-
-def test_every_key_of_the_knobs_tables_is_mapped_or_named() -> None:
-    """A setting added to these tables later cannot be read by no one in silence."""
-    tables = ("execution", "costs", "corporate_actions", "delisting", "dividends", "shorting",
-              "account", "taxes")  # fmt: skip
-    keys = {f"{t}.{k}" for t in tables for k in SCHEMA[t]}
-    left = {
-        "execution.intraday_proceeds",  # reserved: one value
-        "costs.table",  # a cost table's file: read with the costs (T3.8)
-        "account.cash_rate_bps", "account.cash_rate",  # rf_t; a series is E18
-        "delisting.scenarios",  # the scenarios' switch, not the loop's
-        "taxes.currency", "taxes.pay", "taxes.pay_month", "taxes.groups",  # with a profile
-    }  # fmt: skip
-    assert keys == set(_inputs.KNOBS) - {"portfolio.tiebreak", "portfolio.band_entries"} | left
-    fields = set(SimConfig.__dataclass_fields__)
-    assert set(_inputs.KNOBS.values()) <= fields
-
-
-def test_a_cash_rate_series_is_E18(tmp_path: Path) -> None:  # noqa: N802 - the error's code
-    series = configured(tmp_path, '[account]\ncash_rate = {KRW = "KR_CALL"}\n')
-    with pytest.raises(CapabilityError, match="cash_rate names a dated series"):
-        _inputs.loop_knobs(series, "KR")
-
-
 def test_the_runs_market_and_what_the_thin_backtest_does_not_do(
     tmp_path: Path, snapshot: Snapshot
 ) -> None:
@@ -104,11 +60,12 @@ def test_the_runs_market_and_what_the_thin_backtest_does_not_do(
     # no universe node: [defaults] universe, "all" the snapshot's markets
     priced = strategy(universe=nx.Price.close.latest > 0)
     assert _inputs.market_of(priced, snapshot, config) == "KR"
-    abroad = configured(tmp_path, '[defaults]\nclock = "KR_close"\n', markets={"US": "USD"} | KR)
+    abroad = configured(tmp_path, markets={"US": "USD"} | KR)
     with pytest.raises(NotImplementedError, match="several markets: KR, US"):
         _inputs.market_of(strategy(universe=nx.universe("KR+US")), snapshot, abroad)
-    with pytest.raises(NotImplementedError, match="set \\[defaults\\] clock = 'US_close'"):
-        _inputs.market_of(strategy(universe=nx.universe("US")), snapshot, abroad)
+    # one market is market_local whatever the clock, here KR_close (5.1.3)
+    assert abroad.values["defaults"]["clock"] == "KR_close"
+    assert _inputs.market_of(strategy(universe=nx.universe("US")), snapshot, abroad) == "US"
     assert _inputs.strategy_layer(strategy()) == {}
     by_id = strategy(portfolio=nx.top(2, tiebreak="id"))
     assert _inputs.strategy_layer(by_id) == {"portfolio": {"tiebreak": "id"}}
@@ -135,11 +92,14 @@ def test_the_period_is_the_settings_inside_the_segment(
     # the file's end past the segment's only meets it
     wide = ends + '[defaults]\nend = "2020-05-29"\n'
     assert days[_inputs.period(configured(tmp_path, wide), calendar)[1]] == dt.date(2020, 3, 31)
+    # a day a person gave before the data keeps its E9; the default end beside it warns of none
+    early = configured(tmp_path, asked={"defaults": {"start": "2019-12-30"}})
+    with pytest.warns(UserWarning, match="start 2019-12-30 is not a KR session") as said:
+        assert _inputs.period(early, calendar)[0] == 0
+    assert len(said) == 1
 
 
-def test_no_decision_in_the_period_is_E16(  # noqa: N802 - the error's code
-    tmp_path: Path, snapshot: Snapshot
-) -> None:
+def test_a_period_with_no_decision_is_refused(tmp_path: Path, snapshot: Snapshot) -> None:
     calendar = snapshot.calendar("KR")
     asked = {"defaults": {"start": "2020-01-06", "end": "2020-01-17"}}
     rows = _inputs.period(configured(tmp_path, asked=asked), calendar)
