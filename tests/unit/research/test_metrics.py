@@ -1,0 +1,123 @@
+"""The six metrics of 5.7 (T3.13c, #919). Expected numbers are literals worked by hand."""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Sequence
+from itertools import accumulate
+
+import pytest
+
+from nexusbt.research._metrics import Metrics, excess_rate, metrics, turnover
+
+pytestmark = pytest.mark.unit
+
+NAV_0 = 10**12  # large, so that rounding a NAV to a minor unit does not move a return
+MONDAY = dt.date(2024, 1, 1)
+
+
+def days(count: int, apart: int = 1) -> list[dt.date]:
+    return [MONDAY + dt.timedelta(apart * t) for t in range(count)]
+
+
+def series(returns: Sequence[float], turnovers: Sequence[float] = (), apart: int = 1) -> Metrics:
+    """The metrics of the NAVs that `returns` make from `NAV_0`, at a cash rate of 0."""
+    nav = list(accumulate(returns, lambda v, r: round(v * (1 + r)), initial=NAV_0))
+    return metrics(days(len(nav), apart), nav, [0.0] * len(returns), turnovers)
+
+
+def test_cagr_sharpe_mdd_turnover_known_values() -> None:
+    two_years = [dt.date(2019, 12, 30), dt.date(2021, 12, 30)]  # 731 days
+    grown = metrics(two_years, [10_000, 12_100], [0.0], [1.0, 0.5])
+    assert grown.calendar_days == 731
+    assert grown.cagr.value == pytest.approx(0.099928, abs=5e-7)  # not the linear 10.5%
+    assert grown.period_return.value == pytest.approx(0.21)
+    assert grown.turnover.value == pytest.approx(1.5 / (731 / 365.25))  # per year
+    assert grown.label is None
+
+    short = metrics([dt.date(2024, 1, 2), dt.date(2024, 7, 1)], [10_000, 10_400], [0.0], [])
+    assert (short.calendar_days, short.cagr.reason) == (181, "under one year")
+    assert short.cagr.value is None
+    assert short.period_return.value == pytest.approx(0.04)
+
+    # mean 0.025/3, squared gaps 3.1666667e-4 over 2: 0.00833333 / 0.01258306 x sqrt(252)
+    three = series([0.01, -0.005, 0.02])
+    assert three.sharpe.value == pytest.approx(10.513150, abs=5e-6)
+    assert three.max_drawdown.value == pytest.approx(-0.005)
+
+    # D = 364 is under one year, D = 365 is not
+    for apart, reason in ((364, "under one year"), (365, None)):
+        edge = metrics(days(2, apart), [10_000, 10_400], [0.0], [1.5])
+        assert edge.cagr.reason == reason
+        assert edge.under_one_year is (reason is not None)
+    assert edge.cagr.value == pytest.approx(1.04 ** (365.25 / 365) - 1)
+
+    # rf_t is the annual rate over the calendar days since the previous session
+    friday = [dt.date(2024, 1, 12), dt.date(2024, 1, 15), dt.date(2024, 1, 16)]
+    assert excess_rate(friday, 365, 365) == pytest.approx([0.0003, 0.0001])
+
+
+def test_cagr_from_twr_index_equals_nav_ratio_without_flows() -> None:
+    nav = [1_000_000, 1_031_250, 987_654, 1_200_001, 1_100_000, 1_333_333]
+    when = days(len(nav), apart=100)  # 500 days
+    got = metrics(when, nav, [0.0] * 5, [])
+    ratio = nav[-1] / nav[0]
+    assert got.period_return.value == pytest.approx(ratio - 1, rel=1e-12)
+    assert got.cagr.value == pytest.approx(ratio ** (365.25 / 500) - 1, rel=1e-12)
+
+
+def test_turnover_long_only_unchanged() -> None:
+    """Long only, the gross exposure never passes 1: half the weights' changes, cash included."""
+    assert turnover([0, 0, 0, 0], 1.0, [0.25] * 4, 0.0) == 1.0  # all cash into four names
+    assert turnover([0.5, 0.5, 0], 0.0, [0, 0, 1.0], 0.0) == 1.0  # A and B into C
+    drifted = [0.55 / 1.05, 0.5 / 1.05]  # A rose 10% since a rebalance to 50 / 50
+    assert turnover(drifted, 0.0, [0.5, 0.5], 0.0) == pytest.approx(0.02381, abs=5e-6)
+    assert turnover([0.4], 0.6, [0.2], 0.8) == pytest.approx(0.2)  # not divided by 0.4
+    assert turnover([0.5, 0.5], 0.0, [0.5, 0.5], 0.0) == 0.0
+    # a long-short book of gross 2 is divided by it
+    assert turnover([1.0, -1.0], 1.0, [0.0, 0.0], 1.0) == pytest.approx(0.5)
+    # a sum under one year is not stretched to a year (1.5 over 181 days is not 3.0 a year)
+    half = metrics(days(2, apart=181), [100, 100], [0.0], [1.0, 0.1, 0.1, 0.1, 0.1, 0.1])
+    assert half.turnover.value == pytest.approx(1.5)
+
+
+def test_volatility_is_not_the_factor() -> None:
+    """The sample standard deviation x sqrt(252), not the factor's population one (3.4)."""
+    # 247 returns: 123 pairs of +-1% and one 0, so mean 0 and sample deviation 1%
+    got = series([0.01, -0.01] * 123 + [0.0])
+    assert len(got.returns) == 247
+    assert got.volatility.value == pytest.approx(0.158745, abs=5e-7)
+    assert got.volatility.value != pytest.approx(0.158423, abs=5e-5)  # ddof = 0
+    assert got.label == "under one year: 247 sessions"
+
+
+def test_mdd_zero_without_drawdown() -> None:
+    rising = metrics(days(4), [100, 100, 101, 103], [0.0] * 3, [])
+    assert rising.max_drawdown.value == 0.0
+    assert metrics(days(1), [100], [], []).max_drawdown.value == 0.0
+
+
+def test_sharpe_standard_error_under_independent_returns() -> None:
+    # 30 returns of +1% and 10 of -1%: skew -1.154701, raw kurtosis 7/3, daily Sharpe^2 0.325;
+    # radicand 1 + 0.658281 + 0.108333 = 1.766614; sqrt(252) x sqrt(1.766614 / 39)
+    got = series([0.01, 0.01, 0.01, -0.01] * 10)
+    assert got.sharpe.value == pytest.approx(9.049860, abs=5e-6)
+    assert got.sharpe_se.value == pytest.approx(3.378616, abs=5e-6)
+
+    below = series([0.01, 0.01, 0.01, -0.01] * 7 + [0.01])  # 29
+    assert below.sharpe.value is not None
+    assert (below.sharpe_se.value, below.sharpe_se.reason) == (None, "T < 30")
+    assert series([0.01, 0.01, 0.01, -0.01] * 7 + [0.01, -0.01]).sharpe_se.value is not None  # 30
+
+    flat = series([0.0] * 30)
+    assert (flat.sharpe.reason, flat.sharpe_se.reason) == ("zero variance",) * 2
+    assert (series([0.0] * 5).sharpe_se.reason, series([]).sharpe_se.reason) == (
+        "T < 30",
+        "no return series",
+    )
+
+
+def test_a_nav_of_zero_stops() -> None:
+    """The ruin check is not built yet: no figure rather than a wrong one."""
+    with pytest.raises(NotImplementedError, match="come with the ruin check"):
+        metrics(days(2), [100_000, 0], [0.0], [])
