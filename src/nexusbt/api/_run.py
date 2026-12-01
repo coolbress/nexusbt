@@ -117,11 +117,11 @@ def run_backtest(
             "snapshot_semantic_hash": opened.semantic_hash,
             "snapshot_value_hash": opened.value_hash,
             "snapshot_physical_hash": opened.physical_hash,
-            "markets": {market: {
+            "markets": _record.masked_text({market: {
                 "calendar_id": info.calendar_id, "currency": info.currency,
                 "rules_pack": info.rules or "untested",
-                "calendar_sources": calendar.sources}},
-            "data": kept, "assumptions": said,
+                "calendar_sources": calendar.sources}}),
+            "data": _record.masked_text(kept), "assumptions": said,
         })  # fmt: skip
     except BaseException:
         txn.abort()

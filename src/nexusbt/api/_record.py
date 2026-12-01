@@ -124,6 +124,20 @@ def _one_each(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return found
 
 
+def masked_text(value: Any) -> Any:
+    """A block of the manifest that holds the package's own words, such as a calendar's
+    `source`, which a producer writes freely (TDS 5.4): each string as a sentence of the
+    data's is (33), and the whole table where a name in it has a path's mark (15). A
+    shareable file holds no path of this machine (5.9.2)."""
+    if isinstance(value, Mapping):
+        if any(_line(str(name)) != str(name) for name in value):
+            return LOCAL
+        return {name: masked_text(held) for name, held in value.items()}
+    if isinstance(value, list | tuple):
+        return [masked_text(held) for held in value]
+    return _line(value) if isinstance(value, str) else value
+
+
 def _finite(value: Any) -> bool:
     if isinstance(value, dict | list):
         return all(map(_finite, value.values() if isinstance(value, dict) else value))

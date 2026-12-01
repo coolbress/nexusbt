@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import shutil
 import warnings
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from nexusbt.accounting import AccountState
 from nexusbt.accounting._actions import add_row
 from nexusbt.api._backtest import Series, series
 from nexusbt.api._prepare import prepare
+from nexusbt.api._record import masked_text
 from nexusbt.api._run import run_backtest
 from nexusbt.data._capabilities import FallbackRecord
 from nexusbt.execution import SimConfig, SimResult, StepResult, simulate
@@ -235,6 +237,34 @@ def test_a_run_returns_its_metrics_and_seals_its_files(flat: Path, project: Path
     assert "were not probed" not in text
     for shown in (str(flat), str(project), project.name, str(Path.home())):
         assert shown not in text
+
+
+def test_a_path_in_the_packages_own_words_is_masked(
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """A calendar's `source` is the producer's own description (TDS 5.4)."""
+    shutil.copytree(flat, other := tmp_path / "other")
+    data = json.loads((other / "tds.json").read_text(encoding="utf-8"))
+    for f in next(d["files"] for d in data["datasets"] if d["name"] == "calendar_sessions"):
+        table = pq.read_table(part := other / f["path"])
+        at = table.schema.get_field_index("source")
+        said = pa.array(["built from /home/someone/cal.csv"] * table.num_rows,
+                        table.schema.field(at).type)  # fmt: skip
+        pq.write_table(table.set_column(at, "source", said), part)
+        f.update(bytes=part.stat().st_size)
+    (other / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(other)
+    got = run(other)
+    assert got.manifest["markets"]["KR"]["calendar_sources"] == ["<local path>"]
+    assert "someone" not in (got.path / "manifest.json").read_text(encoding="utf-8")
+
+
+def test_the_blocks_of_the_packages_words_keep_what_is_no_path() -> None:
+    kept = {"profiles": {"tds:minimal-daily@1.0": {"declared": True}}, "rows": [3, None]}
+    assert masked_text(kept) == kept
+    assert masked_text({"fallbacks": [{"dataset": "~/bars"}]}) == {
+        "fallbacks": [{"dataset": "<local path>"}]}  # fmt: skip
+    assert masked_text({"profiles": {"/mnt/p": 1}}) == {"profiles": "<local path>"}
 
 
 def test_both_files_say_the_user_functions_were_not_probed(flat: Path, project: Path) -> None:
