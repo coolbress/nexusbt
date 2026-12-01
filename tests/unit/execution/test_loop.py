@@ -418,8 +418,8 @@ def resume_at(cut_at: int, phase: Phase) -> list[StepResult]:
             back = restore(*cut(before, DAYS[t], ["s"]))
             assert same(back.state, before.state)
             if phase is Phase.SESSION_END:  # finished before the cut; the next starts anew
-                assert (back.events, back.entries) == ((), ())
-                result = loop.finish(before, inputs)
+                assert (back.done, back.events, back.entries) == (None, (), ())
+                result = replace(loop.finish(before, inputs), state=back.state)
             else:
                 assert repr((back.events, back.entries)) == repr((before.events, before.entries))
                 result = loop.finish(loop.run_phases(back, inputs, SimConfig()), inputs)

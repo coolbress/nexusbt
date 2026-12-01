@@ -54,8 +54,11 @@ def cut(partial: Partial, day: dt.date, snapshot_ids: Sequence[str]) -> tuple[by
 
 def restore(state: bytes, session: bytes, meta: str) -> Partial:
     """The session as it was cut: its state, the phase it was cut after, its events and entries
-    so far. After a cut at `session_end` the next session starts from `Partial(state)`."""
+    so far. A cut at `session_end` gives `Partial(state)`, the next session not yet started:
+    the one cut was finished before it."""
     done = Phase[json.loads(meta)["phase"].upper()]
+    if done is Phase.SESSION_END:
+        return Partial(load(state))
     rows = pa.ipc.open_file(session).read_all().to_pylist()
     events = tuple((Phase(r["phase"]), OrderEvent(r["order_seq"], r["kind"], r["reason"],
                                                   r["qty"], Status(r["status"]), r["price"],
