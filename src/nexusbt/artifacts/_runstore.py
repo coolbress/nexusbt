@@ -417,6 +417,11 @@ class RunTxn:
         self._state = "aborted"
         self._release()
 
+    @property
+    def aborted(self) -> bool:
+        """Whether `abort` ended this run: not one sealed, nor one left for seal recovery."""
+        return self._state == "aborted"
+
     def _release(self) -> None:
         Path(self._lock.name).unlink(missing_ok=True)
         self._lock.close()

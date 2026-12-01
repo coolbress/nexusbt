@@ -13,6 +13,7 @@ import json
 import sys
 import warnings
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -189,7 +190,43 @@ def backtest(
     preview: bool = False,
     **common: Any,
 ) -> Run:
-    raise NotImplementedError
+    """3.8, the thin backtest of M1b: one market, long only, no costs, saved under
+    `[runs] dir`. What it does not do yet is `NotImplementedError`; a setting its session
+    loop does not apply is E18. The scenarios are not run, whether `scenarios` is True or
+    False, and the manifest says so (#919 Decisions, 20)."""
+    if not isinstance(strategy, Strategy):
+        raise NotImplementedError(f"backtest of a {type(strategy).__name__}")
+    snapshot = common.get("snapshot")
+    if isinstance(snapshot, _Snapshot):
+        raise NotImplementedError("backtest does not take an opened Snapshot yet: give its path")
+    unbuilt = {
+        "costs": costs, "offsets": offsets, "grid": grid, "save_signal": save_signal or None,
+        "method": None if method == "linear" else method,
+        "select": None if select == "net_sharpe" else select, "preview": preview or None,
+        "scenarios": None if isinstance(scenarios, bool) else scenarios,
+        "study": common.get("study"),
+        "purpose": None if common.get("purpose", "research") == "research" else common["purpose"],
+        "save": None if common.get("save", True) is True else common["save"],
+        "save_detail": common.get("save_detail") or None,
+    }  # fmt: skip
+    if refused := sorted(k for k, v in unbuilt.items() if v is not None):
+        raise NotImplementedError(f"backtest does not take {refused} yet")
+    if unknown := sorted(common.keys() - unbuilt.keys() - {"snapshot", "segment", "start", "end"}):
+        raise TypeError(f"backtest() got an unexpected keyword argument {unknown[0]!r}")
+    days = {k: v.isoformat() if type(v) is dt.date else v
+            for k in ("start", "end") for v in [common.get(k)]}  # fmt: skip
+    given: dict[str, dict[str, Any]] = {  # None is not given, in every place (3.11)
+        "defaults": {"capital": capital, "base_ccy": base_ccy, "clock": clock,
+                     "preset": None if preset == "realistic" else preset,  # chooses none (8)
+                     **days},
+        "sleeves": {"weights": None if sleeves is None else dict(sleeves)},
+        "delisting": {"policy": delisting},
+        "split": {"default_segment": common.get("segment")},
+        "data": {"path": None if snapshot is None else str(snapshot)},
+    }  # fmt: skip
+    from nexusbt.api._run import run_backtest  # the loop and `compute`: only a run needs them
+
+    return run_backtest(strategy, given, params or {})
 
 
 def screen(
@@ -626,6 +663,18 @@ def _begin_run(
             warnings.warn(str(_unmanaged(snapshot.id, txn.run_id, reason)), stacklevel=2)
     txn.set_manifest({"retention": retention})
     return txn
+
+
+def _unpin(store: RunStore, cfg: DataConfig, snapshot_id: str, run_id: str) -> None:
+    """An aborted run holds its snapshot no longer (4.2): the index's pin gets its release
+    time, the row staying, and the empty root pin `_begin_run` wrote is removed. One that
+    cannot be removed stays: the index is the record of the pins."""
+    store._index.release(snapshot_id, run_id)
+    one_name = snapshot_id not in {"", ".", ".."} and Path(snapshot_id).name == snapshot_id
+    root = _data_root(Path(cfg.path)) if cfg.pins is PinsPolicy.INDEX_ROOT else None
+    if root is not None and one_name:
+        with suppress(OSError):
+            (root / "PINS" / snapshot_id / run_id).unlink(missing_ok=True)
 
 
 def _unmanaged(snapshot_id: str, run_id: str, reason: str) -> DataProfileWarning:

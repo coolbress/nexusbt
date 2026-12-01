@@ -7,7 +7,11 @@ import dataclasses
 import datetime as dt
 import json
 import shutil
+import sqlite3
+import subprocess
+import sys
 import warnings
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -314,8 +318,9 @@ def test_a_refused_run_is_not_recorded_and_a_failed_one_not_sealed(
 
 
 def test_a_ruined_run_warns_and_says_so(
-    flat: Path, project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+    flat: Path, project: Path, monkeypatch: pytest.MonkeyPatch,
+    recwarn: pytest.WarningsRecorder,
+) -> None:  # fmt: skip
     """E38 (6.6) and 5.7's "n/a (ruin)". The loop's own ruin is `test_ruin.py`'s; here its
     state is set, to see what the run does with it."""
 
@@ -330,3 +335,104 @@ def test_a_ruined_run_warns_and_says_so(
     statuses = dict(zip(got.metrics["metric"].to_pylist(), got.metrics["status"].to_pylist(),
                         strict=True))  # fmt: skip
     assert statuses["cagr"] == "ruin"
+
+    # a run that is not saved warns of no ruin (the note from #1002, (c))
+    def unwritable(*_: Any) -> Any:
+        raise OSError("no room")
+
+    monkeypatch.setattr("nexusbt.artifacts._runstore.RunTxn.write_json", unwritable)
+    recwarn.clear()
+    with pytest.raises(OSError, match="no room"):
+        run(flat)
+    assert not [w for w in recwarn.list if "ruined" in str(w.message)]
+
+
+def test_a_run_that_fails_after_its_start_releases_its_pins(
+    flat: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The note from #1002, (b): the index keeps the row as aborted; neither pin stays."""
+    shutil.copytree(flat, tmp_path / "root" / "synth-0001")
+    (tmp_path / "root" / "LATEST").write_text("synth-0001", encoding="utf-8")
+    root_pins: list[list[str]] = []
+
+    def broken(*_: Any) -> Any:
+        root_pins.append([p.name for p in (tmp_path / "root" / "PINS").glob("*/*")])
+        raise RuntimeError("the loop broke")
+
+    monkeypatch.setattr("nexusbt.api._run.simulate", broken)
+    with pytest.raises(RuntimeError, match="the loop broke"):
+        run(tmp_path / "root")
+    assert len(root_pins[0]) == 1  # written as the run started
+    assert not list((tmp_path / "root" / "PINS").glob("*/*"))
+    with closing(sqlite3.connect(project / "runs" / "index.sqlite")) as db:
+        assert db.execute("SELECT status FROM runs").fetchall() == [("aborted",)]
+        released = db.execute("SELECT ts_released FROM pins").fetchall()
+    assert len(released) == 1
+    assert released[0][0] is not None
+
+
+def test_the_hash_and_source_params_read_the_values_as_given(
+    flat: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The note from #1002, (a): two paths the manifest masks alike are two runs. No
+    parameter of a strategy takes a path today; here the prepared values are set."""
+    ids = []
+    for path in ("/somewhere/one", "/somewhere/two"):
+
+        def with_path(*given: Any, held: str = path) -> Any:
+            return dataclasses.replace(prepare(*given), params={"table": held})
+
+        monkeypatch.setattr("nexusbt.api._run.prepare", with_path)
+        got = run(flat)
+        kept = json.loads((got.path / "source" / "params.json").read_text(encoding="utf-8"))
+        assert kept["params"] == {"table": path}
+        assert path not in (got.path / "manifest.json").read_text(encoding="utf-8")
+        ids.append(got.run_id.split("-")[-1])
+    assert ids[0] != ids[1]
+
+
+STRATEGY = (
+    "nx.Strategy(universe=nx.universe('KR'), signal=nx.Price.close.latest,\n"
+    "            rebalance=nx.daily(), portfolio=nx.top(2))"
+)
+
+
+@pytest.mark.parametrize(
+    ("given", "error", "said"),
+    [({"capital": -1}, c.ConfigError, "config — argument capital=-1\n"),
+     ({"segment": "no"}, c.ConfigError, "config — argument segment='no'\n"),
+     ({"scenarios": ["cost2x"]}, NotImplementedError, r"not take \['scenarios'\]"),
+     ({"method": "cpcv", "save": False}, NotImplementedError, r"\['method', 'save'\]"),
+     ({"preset": "zipline"}, NotImplementedError, "zipline preset"),
+     ({"stat": 1}, TypeError, "unexpected keyword argument 'stat'")],
+)  # fmt: skip
+def test_what_the_public_arguments_refuse(
+    flat: Path, project: Path, given: dict[str, Any], error: type[Exception], said: str
+) -> None:
+    strategy = nx.Strategy(
+        universe=nx.universe("KR"), signal=nx.Price.close.latest,
+        rebalance=nx.daily(), portfolio=nx.top(2),
+    )  # fmt: skip
+    week: dict[str, Any] = {
+        "snapshot": str(flat), "start": dt.date(2019, 1, 7), "end": "2019-01-11"}  # fmt: skip
+    with pytest.raises(error, match=said):
+        nx.backtest(strategy, **week | given)
+    assert not (project / "runs").exists()
+
+
+def test_nx_backtest_reruns_to_the_same_outputs(flat: Path, project: Path) -> None:
+    (project / "mine.py").write_text(
+        f"import nexusbt as nx\nnx.backtest({STRATEGY}, snapshot={str(flat)!r},\n"
+        "            start='2019-01-07', end='2019-01-11', scenarios=False)\n",
+        encoding="utf-8",
+    )
+    subprocess.run([sys.executable, "mine.py"], cwd=project, check=True, capture_output=True)
+    (first,) = sealed(project)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore")  # E30: the package has no data root
+        again = nx.rerun(first.name)
+    assert again.comparison == "outputs identical (value, physical)"
+    assert again.manifest is not None
+    before = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
+    levels = (before["data"]["check_level"], again.manifest["data"]["check_level"])
+    assert levels == ("manifest", "schema")  # a rerun reads higher, and says so

@@ -5,6 +5,7 @@ the manifest's own fields. The decisions named are #919's."""
 from __future__ import annotations
 
 import dataclasses
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,6 +78,7 @@ class Prepared:
     sim: Mapping[str, Any]
     fields: Mapping[str, Any]
     user_functions: int
+    params: Mapping[str, Any]  # resolved, as given: `fields` holds them masked
 
 
 def _user_functions(strategy: Strategy) -> int:
@@ -176,4 +178,5 @@ def prepare(
     policies = opened._manifest.data.get("policies")
     probed = _user_functions(strategy)
     fields = _record.manifest_fields(config, sim, market, resolved, policies, user_functions=probed)
-    return Prepared(config, opened, market, pack, capital, grid, knobs, sim, fields, probed)
+    held = json.loads(json.dumps(resolved, default=_record._scalar))  # a NumPy number's own
+    return Prepared(config, opened, market, pack, capital, grid, knobs, sim, fields, probed, held)

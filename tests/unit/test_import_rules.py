@@ -51,7 +51,7 @@ PENDING_3_1 = {
     " long_short portfolio size sizer risk risk_rule PortfolioContext SizingContext"
     " RiskContext TargetView RiskDecision Scalar exits ExitRule costs ml labels"
     " LabelTerm splits",
-    "Functions": "evaluate backtest live fill reconcile sweep compare"
+    "Functions": "evaluate live fill reconcile sweep compare"
     " explain check runs book override record_fills cash_flow acknowledge"
     " preregister",
     "Results": "FactorReport Run Orders BookUpdate ReconcileReport SweepResult Comparison"

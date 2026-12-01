@@ -81,6 +81,7 @@ BUILT = {
     "nexusbt.accounting.bridge",  # T3.3 (#910): a day without events
     "nexusbt.execution.step_session",  # T3.4 (#911): the skeleton of the seven phases
     "nexusbt.execution.simulate",  # T3.12 (#918): one sleeve, session by session
+    "nexusbt.api.backtest",  # T3.13c (#919): one market, long only
 }
 
 #: 6.6, the classes whose kind is block or fail: the sub-errors of `NexusBTError`. The warnings
