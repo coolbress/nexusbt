@@ -414,6 +414,8 @@ def _merge(
         schema = SCHEMA[_known(table, SCHEMA, "[", code=code)]
         if keys is None:  # not given, once its name is known to be one of 3.11's
             continue
+        if isinstance(keys, Mapping):  # a table given in code may be any mapping
+            keys = dict(keys)
         for key, value in _apply(f"[{table}]", is_(dict), keys, m, code).items():
             where = f"[{table}] {key}"
             if "*" in schema:

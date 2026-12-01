@@ -7,6 +7,7 @@ import json
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -116,6 +117,14 @@ def test_none_means_not_given(toml: Any) -> None:
             load_config(None, misspelt, markets=KR)
     # None is nothing written: a margin-only key left None on a cash account is no E16
     load_config(None, {"account": {"initial_margin": None}})
+
+
+def test_a_table_given_in_code_may_be_any_mapping() -> None:
+    table = MappingProxyType({"capital": 5, "end": None})
+    config = run(None, (BACKTEST, {"defaults": table}), strategy={"defaults": table})
+    assert (config.values["defaults"]["capital"], config.values["defaults"]["end"]) == (5, "latest")
+    with pytest.raises(ConfigError, match="not a dict"):
+        run(None, (BACKTEST, {"defaults": [("capital", 5)]}))
 
 
 def test_same_key_twice_at_one_height_E16(toml: Any) -> None:  # noqa: N802 - plan T3.13c's name
