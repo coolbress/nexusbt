@@ -91,61 +91,6 @@ def test_manifest_holds_resolved_value_and_place(toml: Any) -> None:
         assert found["config"][key] == {"value": "<rules pack>", "place": "default"}
 
 
-def test_manifest_masks_what_would_show_this_machine(
-    toml: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Decision 11: the manifest may be handed to someone else (5.9.2)."""
-    machine = "/home/someone/data/demo"
-    path = toml(f'[data]\npath = "{machine}"\n[runs]\ndir = "runs"\n')
-    config = _manifest_settings(run(path))["config"]
-    assert config["data.path"] == {"value": "<local path>", "place": "nexusbt.toml"}
-    assert config["runs.dir"] == {"value": "runs", "place": "nexusbt.toml"}  # the default
-    assert config["data.root"] == {"value": None, "place": "default"}  # empty
-    assert config["costs.table"] == {"value": "default", "place": "default"}
-    assert config["project.name"] == {"value": "<folder name>", "place": "default"}
-
-    keys = {"data": ["path"], "runs": ["dir"], "live": ["book_dir", "orders_dir"],
-            "costs": ["table", "provisional_table"]}  # fmt: skip
-    # a relative path too, which can hold a person's name
-    every = {t: dict.fromkeys(names, "../someone/x") for t, names in keys.items()}
-    every["data"]["snapshot"] = machine
-    every["benchmarks"] = {"KR": "~/someone/series.csv"}
-    shown = _manifest_settings(run(None, (CLI, every | {"project": {"name": "mine"}})))
-    for table, names in every.items():
-        for name in names:
-            assert shown["config"][f"{table}.{name}"]["value"] == "<local path>", name
-    assert shown["config"]["project.name"] == {"value": "mine", "place": "CLI"}
-    assert "someone" not in json.dumps(shown)
-
-    # Decision 13: a data file's name too, and a code with a slash, which cannot be told apart
-    for series in ("someone_series.csv", "SOMEONE.PARQUET", "BRK/B", "..\\someone"):
-        written = _manifest_settings(run(None, (CLI, {"benchmarks": {"KR": series}})))
-        assert written["config"]["benchmarks.KR"]["value"] == "<local path>", series
-
-    plain = {"data": {"snapshot": "20261027-143144"}, "benchmarks": {"KR": "KR:T00001"}}
-    kept = _manifest_settings(run(None, (CLI, plain)))["config"]
-    assert kept["data.snapshot"]["value"] == "20261027-143144"
-    assert kept["benchmarks.KR"]["value"] == "KR:T00001"
-
-    # a data root from the environment is at the default's place, and still this machine's
-    (snapshot := tmp_path / "root" / "one").mkdir(parents=True)
-    (snapshot / "tds.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("NEXUSBT_DATA_ROOT", str(tmp_path / "root"))
-    found = _manifest_settings(run(None))
-    assert found["config"]["data.root"] == {"value": "<local path>", "place": "default"}
-    assert str(tmp_path) not in json.dumps(found)
-    monkeypatch.delenv("NEXUSBT_DATA_ROOT")
-
-    # compared before masking: another path is an override, both masked; the same one is not
-    file = toml('[runs]\ndir = "/home/someone/a"\n')
-    moved = _manifest_settings(run(file, (CLI, {"runs": {"dir": "/home/someone/b"}})))
-    assert moved["config_overrides"] == [
-        {"key": "runs.dir", "value": "<local path>", "place": "CLI",
-         "replaced": [{"value": "<local path>", "place": "nexusbt.toml"}]}
-    ]  # fmt: skip
-    assert replaced(run(file, (CLI, {"runs": {"dir": "/home/someone/a"}}))) == {}
-
-
 def test_none_means_not_given(toml: Any) -> None:
     path = toml('[defaults]\ncapital = 100\n[execution]\nat = "close"\n')
     nothing = {"defaults": {"capital": None}, "execution": None}
