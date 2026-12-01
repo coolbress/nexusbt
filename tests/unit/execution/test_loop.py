@@ -503,15 +503,24 @@ def test_the_last_session_stops_after_its_valuation() -> None:
         [Side.SELL], [100])  # fmt: skip
 
 
-def test_unpaid_receivables_leave_out_a_payable() -> None:
-    # 5.6.14: a receivable of 5,000 on X still owed at the end is listed; a payable of 300 on
-    # Y (a negative row of the same table) is not a receivable.
-    state = replace(AccountState.start(2, 0), receivable_kind=np.zeros(2, np.int8),
-                    receivable_instrument_idx=np.array([0, 1], np.int32),
-                    receivable_amount_minor=np.array([5_000, -300]),
-                    receivable_pay_session=np.array([7, 8], np.int32),
-                    receivable_estimated=np.zeros(2, np.bool_),
-                    receivable_ts_known=np.zeros(2, np.int64))  # fmt: skip
+def test_the_end_of_the_run_lists_what_is_still_owed() -> None:
+    # 5.6.14 and #919 Decisions, 2: a receivable of 5,000 on X; a payable of 300 on Y, a row
+    # of negative amount; a receivable of 0, which owes nothing; and an entitlement on Y of
+    # 100 shares, whose amount found after the fact, 900, is not written.
+    state = replace(AccountState.start(2, 0), receivable_kind=np.zeros(3, np.int8),
+                    receivable_instrument_idx=np.array([0, 1, 0], np.int32),
+                    receivable_amount_minor=np.array([5_000, -300, 0]),
+                    receivable_pay_session=np.array([7, 8, 8], np.int32),
+                    receivable_estimated=np.zeros(3, np.bool_),
+                    receivable_ts_known=np.zeros(3, np.int64),
+                    entitlement_event_chain_id=pa.array(["E1"]),
+                    entitlement_instrument_idx=np.array([1], np.int32),
+                    entitlement_qty=np.array([100]),
+                    entitlement_ts_terms_expected=np.array([-1]),
+                    entitlement_amount_minor=np.array([900]))  # fmt: skip
     end = sim.SimResult(state, (), (), ("X", "Y"))
     assert end.unpaid_receivables == [
-        {"instrument_id": "X", "amount_minor": 5_000, "pay_session": 7}]  # fmt: skip
+        {"instrument_id": "X", "amount_minor": 5_000, "pay_session": 7},
+        {"instrument_id": "Y", "amount_minor": -300, "pay_session": 8}]  # fmt: skip
+    assert end.pending_entitlements == [
+        {"instrument_id": "Y", "qty": 100, "amount_minor": None}]  # fmt: skip

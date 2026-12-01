@@ -241,6 +241,9 @@ def test_a_run_returns_its_metrics_and_seals_its_files(flat: Path, project: Path
     text = (got.path / "manifest.json").read_text(encoding="utf-8")
     text += (got.path / "metrics.json").read_text(encoding="utf-8")
     assert "were not probed" not in text
+    written = json.loads((got.path / "metrics.json").read_text(encoding="utf-8"))
+    left = ("final_open_orders", "unpaid_receivables", "pending_entitlements")  # 5.6.14
+    assert [written[name] for name in left] == [[], [], []]
     for shown in (str(flat), str(project), project.name, str(Path.home())):
         assert shown not in text
 

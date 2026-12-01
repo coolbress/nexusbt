@@ -106,7 +106,8 @@ def run_backtest(
                                    user_functions=got.user_functions)  # fmt: skip
         table = found.table
         txn.write_table("targets", table, value_sha256=table_value_hash(table, _TARGET_KEY))
-        txn.write_json("metrics", _record.metrics_document(measured, said))
+        at_end = _record.end_of_run(result, view.calendar)
+        txn.write_json("metrics", _record.metrics_document(measured, said) | at_end)
         api._capture(txn, entry)
         level = str(config.values["data"]["verify"])
         if _rerun.ACTIVE is not None and level == "manifest":

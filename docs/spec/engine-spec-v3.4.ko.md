@@ -2069,7 +2069,7 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 - **정책값과 합병을 만들기 전까지** (주인, 2026-11-30, #916): `exit_value_status`가 `estimated`인 보유 종목의 상장폐지는 `unobserved`처럼 어떤 `policy`에서도, 그 줄들의 null 열에 대한 위의 E13 대신에 E18로 멈춘다: 표가 정책값을 줄 자리에서, 정책값이 만들어지기 전까지 엔진은 하나를 고르지 않는다. 보유 종목에서 효력이 생기는 `cash_merger`(5.6.12)는 E18로 멈춘다; 보유하지 않은 종목에서 효력이 생기는 것은 멈출 이유가 아니고, 그때 그 종목의 걸린 주문은 `CANCELLED(merged)`가 된다 (주인, 2026-11-30, #916).
 
 #### 5.6.14 실행 끝 [11.4.1]
-마지막 세션 종가 평가 뒤 멈춘다. 강제 청산 없음. 남은 주문(`final_open_orders`)과 미지급 미수금을 `metrics.json`에 적는다.
+마지막 세션 종가 평가 뒤 멈춘다. 강제 청산 없음. 남은 주문(`final_open_orders`)과 미지급 미수금을 `metrics.json`에 적는다. 남은 것은 최상위에 `metrics`와 나란히 목록으로 적는다: `final_open_orders`; `unpaid_receivables`(아직 갚지 않은 지급 의무는 금액이 음수인 줄); `pending_entitlements`(아직 기다리는 권리, 각 금액은 빔; `decision_value`는 이를 뺀다, 5.6.9). 지급일은 날짜로 적고, 달력 밖이면 비운다(주인, 2026-12-01, #919).
 
 #### 5.6.15 프리셋 `zipline` (시험 전용) [R-55, 8.1]
 `preset="zipline"`은 `tests/parity`와 `nx.backtest(..., preset="zipline")`에서만 쓰고 보고서 머리에 "parity preset (not a realistic model)"을 쓴다. toml에서 기본으로 둘 수 없다.

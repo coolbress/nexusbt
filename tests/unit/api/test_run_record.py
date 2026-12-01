@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -63,6 +64,25 @@ def test_metrics_json_writes_each_metric_with_its_status() -> None:
     year = metrics([DAYS[0], dt.date(2025, 1, 8)], [100, 110], [0.0], [1.0])
     over = _record.metrics_document(year, [])["metrics"]
     assert "label" not in over["turnover"] | over["volatility"]
+
+
+def test_the_end_of_the_run_writes_a_pay_day_as_its_date() -> None:
+    """#919 Decisions, 17: session 1 is the calendar's second day; session 6, one past its
+    last, has no date."""
+    rows = [{"instrument_id": "X", "amount_minor": 5_000, "pay_session": 1},
+            {"instrument_id": "Y", "amount_minor": -300, "pay_session": 6}]  # fmt: skip
+    waiting = [{"instrument_id": "Y", "qty": 100, "amount_minor": None}]
+    done: Any = SimpleNamespace(
+        final_open_orders=[], unpaid_receivables=rows, pending_entitlements=waiting
+    )
+    assert _record.end_of_run(done, DAYS) == {
+        "final_open_orders": [],
+        "unpaid_receivables": [
+            {"instrument_id": "X", "amount_minor": 5_000, "pay_date": "2024-01-09"},
+            {"instrument_id": "Y", "amount_minor": -300, "pay_date": None},
+        ],
+        "pending_entitlements": waiting,
+    }  # fmt: skip
 
 
 def test_run_metrics_is_one_row_a_metric() -> None:

@@ -26,8 +26,9 @@ if TYPE_CHECKING:
 @dataclasses.dataclass(frozen=True, slots=True)
 class SimResult:
     """The run: the state after its last session, and each session's `StepResult`, in order,
-    with its calendar position. The end of the run (5.6.14): what is left, `final_open_orders`
-    and `unpaid_receivables`, which `metrics.json` holds; no forced liquidation."""
+    with its calendar position. The end of the run (5.6.14): what is left, `final_open_orders`,
+    `unpaid_receivables` and `pending_entitlements`, which `metrics.json` holds; no forced
+    liquidation."""
 
     state: AccountState
     sessions: tuple[int, ...]
@@ -48,12 +49,23 @@ class SimResult:
     @property
     def unpaid_receivables(self) -> list[dict[str, Any]]:
         """The receivables not yet paid: instrument, amount in minor units, pay session. A
-        payable, a negative row of the same table, is not one."""
+        payable still owed is a row of negative amount (#919 Decisions, 2); an amount of 0
+        owes nothing and is not listed."""
         s = self.state
         return [{ID: self.instruments[s.receivable_instrument_idx[k]],
                  "amount_minor": int(s.receivable_amount_minor[k]),
                  "pay_session": int(s.receivable_pay_session[k])}
-                for k in np.flatnonzero(s.receivable_amount_minor > 0).tolist()]  # fmt: skip
+                for k in np.flatnonzero(s.receivable_amount_minor).tolist()]  # fmt: skip
+
+    @property
+    def pending_entitlements(self) -> list[dict[str, Any]]:
+        """The entitlements still waiting: instrument, shares, and an empty amount, the run
+        having known none. The amount found after the fact is for reports (5.6.9) and is
+        not written here."""
+        s = self.state
+        return [{ID: self.instruments[i], "qty": int(q), "amount_minor": None}
+                for i, q in zip(s.entitlement_instrument_idx.tolist(),
+                                s.entitlement_qty.tolist(), strict=True)]  # fmt: skip
 
 
 def _day(decision_id: str) -> dt.date:
