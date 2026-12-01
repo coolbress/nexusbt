@@ -11,7 +11,9 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
 
+from nexusbt.api._knobs import KNOBS
 from nexusbt.config import _manifest_settings
+from nexusbt.config._places import Place, _shared
 from nexusbt.research._metrics import ANNUAL
 
 if TYPE_CHECKING:
@@ -63,6 +65,12 @@ def metrics_document(found: Metrics, assumptions: Sequence[str]) -> dict[str, An
             "provenance": provenance}  # fmt: skip
 
 
+def _shown(key: str, value: Any, default: Any = None) -> Any:
+    """`value` as a file that may be shared writes it: masked as `config` is (5.9.2; #919
+    Decisions, 11 and 15). `key` is the setting's `table.key`, where one gives the value."""
+    return _shared(key, value, Place.DEFAULT, default)
+
+
 def sim_config(knobs: SimConfig, config: Config, market: str) -> dict[str, Any]:
     """The manifest's `sim_config`: every knob of appendix C, as JSON holds it. Two are the
     settings' values, which the loop is not given (`_knobs`): the targets' `tiebreak`, and
@@ -70,8 +78,10 @@ def sim_config(knobs: SimConfig, config: Config, market: str) -> dict[str, Any]:
     rate = config.values["account"]["cash_rate_bps"]
     given = {"tiebreak": config.values["portfolio"]["tiebreak"],
              "cash_rate_bps": rate.get(market, 0) if isinstance(rate, dict) else rate}  # fmt: skip
-    found: dict[str, Any] = json.loads(json.dumps(dataclasses.asdict(knobs) | given))
-    return found
+    found = json.loads(json.dumps(dataclasses.asdict(knobs) | given))
+    keys = {field: key for key, field in KNOBS.items()}
+    plain = type(knobs)()
+    return {f: _shown(keys.get(f, f), v, getattr(plain, f)) for f, v in found.items()}
 
 
 def assumptions(sim: Mapping[str, Any], data: Sequence[str]) -> list[str]:
@@ -105,7 +115,8 @@ def manifest_fields(
     return {
         "annualisation": ANNUAL, "clock": config.resolved["clock"], "sleeves": sleeves,
         "resolved_defaults": dict(config.resolved) | {"sleeves": sleeves},
-        "segment": config.values["split"]["default_segment"], "params": dict(params),
+        "segment": config.values["split"]["default_segment"],
+        "params": {name: _shown(f"params.{name}", v) for name, v in params.items()},
         "scenarios": {"run": False, "waits_for": "T3.13b"},
         "policies": engine | {"snapshot": dict(snapshot_policies or {})},
         "sim_config": dict(sim), **_manifest_settings(config), **dict.fromkeys(unmade),

@@ -94,6 +94,21 @@ def test_sim_config_holds_every_knob_with_the_settings_rate_and_tie_break(
     assert (set_["tiebreak"], set_["cash_rate_bps"]) == ("id", 365)
 
 
+@pytest.mark.parametrize("table", ["/home/someone/private/costs.csv", "my-table"])
+def test_no_field_of_the_manifest_shows_a_path(tmp_path: Path, table: str) -> None:
+    """A knob's or a parameter's value is masked as `config` masks it (#919 Decisions, 11
+    and 15): the table of a path key whatever its shape."""
+    text = f'[costs]\nprofile = "none"\nprovisional_table = "{table}"\n'
+    config = configured(tmp_path, text)
+    sim = _record.sim_config(SimConfig(provisional_table=table), config, "KR")
+    assert sim["provisional_table"] == "<local path>"
+    got = _record.manifest_fields(config, sim, "KR", {"file": "~/mine.csv", "n": 3}, None)
+    assert got["params"] == {"file": "<local path>", "n": 3}
+    written = json.dumps(got)
+    assert table not in written
+    assert "mine.csv" not in written
+
+
 def test_assumptions_are_the_lines_true_of_the_run() -> None:
     """#919 Decisions, 19."""
     always = [
