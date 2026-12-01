@@ -1,0 +1,234 @@
+"""The metric cases against the engine (spec 8.2, 5.7; T3.13c, #919).
+
+Each test compares every row of its case but those it names one by one as left: what another
+ticket, or a later pull request of this one, builds. A row it neither computes nor names fails
+it.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Collection, Mapping, Sequence
+from itertools import accumulate
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from nexusbt.research._metrics import ANNUAL, Metrics, Value, excess_rate, metrics, turnover
+
+pytestmark = pytest.mark.golden
+
+CASES = Path(__file__).parent / "cases"
+Key = tuple[str | None, str]  # a row's part and metric
+
+
+def load(case_id: str) -> dict[str, Any]:
+    found: dict[str, Any] = yaml.safe_load((CASES / f"{case_id}.yaml").read_text(encoding="utf-8"))
+    return found
+
+
+def compare(case: Mapping[str, Any], got: Mapping[Key, object], left: Collection[Key] = ()) -> None:
+    """Numbers to the case's 6 places. A `..._wrong` or `..._not_printed` row is a wrong
+    rule's number, and `got` holds the engine's, which must differ from it."""
+    keys = [(row.get("part"), row["metric"]) for row in case["expected"]]
+    assert sorted(map(str, keys)) == sorted(map(str, [*got, *left]))
+    for row, key in zip(case["expected"], keys, strict=True):
+        if key in left:
+            continue
+        want = row["value"]
+        if key[1].endswith(("_wrong", "_not_printed")):
+            assert got[key] != pytest.approx(want, abs=1e-3), key
+        elif isinstance(want, float | int | list):
+            assert got[key] == pytest.approx(want, abs=5e-7), key
+        else:
+            assert got[key] == want, key
+
+
+def shown(figure: Value) -> float | str:
+    return f"n/a ({figure.reason})" if figure.value is None else figure.value
+
+
+def day(text: str) -> dt.date:
+    return dt.date.fromisoformat(text)
+
+
+def series(rows: Sequence[Mapping[str, Any]], turnovers: Sequence[float] = ()) -> Metrics:
+    """A case's `{session, nav}` rows, the NAV in hundredths, at a cash rate of 0."""
+    nav = [round(row["nav"] * 100) for row in rows]
+    return metrics([day(r["session"]) for r in rows], nav, [0.0] * (len(nav) - 1), turnovers)
+
+
+def walk(returns: Sequence[float], dates: Sequence[dt.date] = (), nav_0: int = 10**12) -> Metrics:
+    """The series that `returns` make from `nav_0`, on consecutive days unless `dates`."""
+    nav = list(accumulate(returns, lambda v, r: round(v * (1 + r)), initial=nav_0))
+    dates = dates or [dt.date(2024, 1, 1) + dt.timedelta(t) for t in range(len(nav))]
+    return metrics(dates, nav, [0.0] * len(returns), [])
+
+
+def with_deviation(count: int, std: float) -> list[float]:
+    """`count` returns of sample standard deviation `std` around a mean of 0.2%, not 0, so
+    that a deviation taken from 0 shows: pairs one step above and below it, and the mean
+    itself once when `count` is odd."""
+    pairs, mean = count // 2, 0.002
+    step = std * ((count - 1) / (2 * pairs)) ** 0.5
+    return [mean + step, mean - step] * pairs + [mean] * (count % 2)
+
+
+def test_mdd_includes_inception_nav() -> None:
+    """G-61 (a): the first-day loss counts, since NAV_0 is among the peaks. A peak taken from
+    the first return would read 0."""
+    case = load("G-61")
+    got: dict[Key, object] = {
+        (part, "max_drawdown"): series(case["input"][part]).max_drawdown.value for part in "ab"
+    }
+    # the drawdowns' dates, durations and count: not among the six metrics, T3.20's
+    durations = {
+        "a": "peak_date trough_date drawdown_days recovery_date recovery_days",
+        "b": "drawdowns first_peak_date first_trough_date first_drawdown_days"
+        " first_recovery_date first_recovery_days second_peak_date second_trough_date"
+        " second_drawdown_days second_recovery",
+    }
+    compare(case, got, left=[(p, m) for p, names in durations.items() for m in names.split()])
+
+
+def test_G119_thin_metrics() -> None:  # noqa: N802 - plan T3.13c's name
+    """G-119 (a) to (e). (f), where a run's series starts, and the manifest's record of the
+    252 in (a) need the run: a later pull request of #919."""
+    case = load("G-119")
+    given = case["input"]
+    a = series(given["a"]["nav"])
+    vol = given["a"]["volatility"]
+    year = walk(with_deviation(vol["sessions"], vol["daily_return_std"])).volatility.value
+    got: dict[Key, object] = {
+        ("a", "calendar_days"): a.calendar_days,
+        ("a", "cagr"): a.cagr.value,
+        ("a", "cagr_linear_wrong"): a.cagr.value,
+        ("a", "volatility"): year,
+        ("a", "volatility_by_sessions_wrong"): year,
+        ("a", "annualisation"): ANNUAL,
+    }
+
+    flat = walk(given["b"]["returns"])
+    got |= {
+        ("b", "sharpe"): shown(flat.sharpe),
+        ("b", "volatility"): flat.volatility.value,
+        ("b", "volatility_label"): flat.label,
+        ("b", "max_drawdown"): flat.max_drawdown.value,
+        ("b", "total_return"): flat.period_return.value,
+        ("b", "cagr"): shown(flat.cagr),
+    }
+
+    c = given["c"]
+
+    def at_the_rate(dates: list[dt.date]) -> tuple[Metrics, list[float]]:
+        rf = excess_rate(dates, c["cash_rate_bps"], c["day_count"])
+        return metrics(dates, [c["nav_minor"]] * len(dates), rf, []), rf
+
+    held, rf = at_the_rate([day(s) for s in c["sessions"]])
+    excess = [r - f for r, f in zip(held.returns, rf, strict=True)]
+    even, _ = at_the_rate([dt.date(2024, 1, 8) + dt.timedelta(t) for t in range(6)])
+    got |= {
+        ("c", "excess_returns"): excess,
+        ("c", "excess_mean"): sum(excess) / len(excess),
+        ("c", "sharpe"): held.sharpe.value,
+        ("c", "sharpe_label"): held.label,
+        ("c", "sharpe_without_a_weekend"): shown(even.sharpe),
+    }
+
+    d = given["d"]
+    fell = walk(d["returns"], nav_0=d["nav_0"] * 10**6)  # exact in millionths
+    got["d", "max_drawdown"] = fell.max_drawdown.value
+
+    cash_in, two_in_one, drift = given["e"]
+    moved = {
+        name: weight * (1 + drift["price_change"][name])
+        for name, weight in drift["held_at_last_rebalance"].items()
+    }
+    drifted = {name: weight / sum(moved.values()) for name, weight in moved.items()}
+    for name, before, after in (
+        ("turnover_cash_into_four", cash_in["before"], cash_in["after"]),
+        ("turnover_two_into_one", two_in_one["before"], two_in_one["after"]),
+        ("turnover_drift_only", drifted, drift["after"]),
+    ):
+        names = sorted({*before, *after} - {"cash"})
+        was = [before.get(n, 0.0) for n in names]
+        now = [after.get(n, 0.0) for n in names]
+        got["e", name] = turnover(was, before.get("cash", 0.0), now, after.get("cash", 0.0))
+
+    of_the_run = "nav_0_session first_return_session cagr_days_counted_from variant_returns_kept"
+    compare(case, got, left=[("f", metric) for metric in of_the_run.split()])
+
+
+def test_G123_under_one_year_not_annualised() -> None:  # noqa: N802 - plan T3.13c's name
+    case = load("G-123")
+    a, b = series(case["input"]["a"]), series(case["input"]["b"])
+    got: dict[Key, object] = {
+        ("a", "calendar_days"): a.calendar_days,
+        ("a", "cagr"): shown(a.cagr),
+        ("a", "period_return"): a.period_return.value,
+        ("a", "period_start"): a.first.isoformat(),
+        ("a", "period_end"): a.last.isoformat(),
+        ("b", "calendar_days"): b.calendar_days,
+        ("b", "cagr"): b.cagr.value,
+    }
+    compare(case, got, left=[("a", "headline_return")])  # the first screen's line (T3.13d)
+
+
+def test_G124_under_one_year_label() -> None:  # noqa: N802 - plan T3.13c's name
+    """G-124 (a); (b), whose cash earns interest, is T4.19's."""
+    case = load("G-124")
+    given = case["input"]["a"]
+    count, span = given["sessions"], given["calendar_days"]
+    first = dt.date(2024, 1, 2)
+    dates = [first + dt.timedelta(t) for t in [*range(count), span]]
+    got_a = walk(with_deviation(count, given["daily_return_std"]), dates)
+    assert (got_a.calendar_days, len(got_a.returns)) == (span, count)
+    assert got_a.sharpe.value is not None  # a Sharpe is computed, and carries the label
+    got: dict[Key, object] = {
+        ("a", "volatility"): got_a.volatility.value,
+        ("a", "volatility_label"): got_a.label,
+        ("a", "sharpe_label"): got_a.label,
+    }
+    # (b)'s five session rows name no metric: counted here, and set aside before the compare
+    sessions = [r for r in case["expected"] if "metric" not in r]
+    assert [(r["part"], r["session"]) for r in sessions] == [
+        ("b", f"2024-01-{d}") for d in ("09", "10", "11", "12", "15")
+    ]
+    rows = [r for r in case["expected"] if "metric" in r]
+    summaries = "excess_std epsilon sharpe plain_ratio_not_printed"
+    compare(case | {"expected": rows}, got, left=[("b", m) for m in summaries.split()])
+
+
+def test_G127_turnover_under_one_year() -> None:  # noqa: N802 - plan T3.13c's name
+    """G-127: the sum over the period, not stretched to a year. Its three rows of printed
+    text are the first screen's (T3.13d); the number the last one forbids is checked here."""
+    case = load("G-127")
+    given = case["input"]
+    dates = [day(given["first_valuation"]), day(given["last_valuation"])]
+    run = metrics(dates, [100, 100], [0.0], given["rebalance_turnovers"])
+    got: dict[Key, object] = {
+        (None, "calendar_days"): run.calendar_days,
+        (None, "turnover_sum"): run.turnover.value,
+    }
+    assert run.turnover.value != pytest.approx(3.0, abs=0.05)  # 1.5 per year of 181 days
+    assert run.under_one_year
+    left = ["headline_costs_turnover", "details_turnover_per_year", "per_year_form_not_printed"]
+    compare(case, got, left=[(None, metric) for metric in left])
+
+
+def test_G131_one_return_or_one_date() -> None:  # noqa: N802 - plan T3.13c's name
+    case = load("G-131")
+    got: dict[Key, object] = {}
+    for part in ("a", "b"):
+        found = series(case["input"][part])  # nothing divides by zero
+        got |= {
+            (part, "returns"): len(found.returns),
+            (part, "volatility"): shown(found.volatility),
+            (part, "sharpe"): shown(found.sharpe),
+            (part, "cagr"): shown(found.cagr),
+            (part, "period_return"): found.period_return.value,
+        }
+    assert series(case["input"]["b"]).period_return.reason == "one valuation date"
+    compare(case, got, left=[("a", "sortino"), ("b", "sortino")])  # Sortino is T3.13a's
