@@ -92,8 +92,9 @@ DAYS_OF_F = tuple(dt.date(2020, 1, d) for d in (2, 3, 6, 7, 8, 9, 10, 13, 14, 15
 
 def a_run(given: Mapping[str, Any], scored: Mapping[dt.date, Mapping[str, float]],
           capital: int) -> Series:  # fmt: skip
-    """The series of a run over G-119 (f)'s sessions, two names at 100 every day, `scored`
-    each decision's scores."""
+    """The series of a run over G-119 (f)'s sessions, two names that open at 100 every day
+    and close at 100 to the first decision's session and at 110 after it, so a share bought
+    shows in the returns; `scored` each decision's scores."""
     assert (DAYS_OF_F[0], DAYS_OF_F[9]) == (day(given["data_from"]), day(given["first_decision"]))
     opens = tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in DAYS_OF_F)
     closes = {d: o + dt.timedelta(hours=7) for d, o in zip(DAYS_OF_F, opens, strict=True)}
@@ -104,10 +105,12 @@ def a_run(given: Mapping[str, Any], scored: Mapping[dt.date, Mapping[str, float]
                           tuple(closes[d] for d in days))  # fmt: skip
     targets, _ = build_targets(c.FactorFrame(pa.Table.from_pylist(rows)), nx.top(2), grid)
     prices = np.full((len(DAYS_OF_F), 2), 100.0)
+    closed = prices.copy()
+    closed[10:] = 110.0
     view = c.MarketView(
         market="KR", snapshot_id="s", producer="p", currency="KRW", minor_unit=0,
         calendar=DAYS_OF_F, ts_open=opens, first=0, instruments=("A", "B"),
-        lot=np.ones(2, np.int64), open_price=prices, close_price=prices,
+        lot=np.ones(2, np.int64), open_price=prices, close_price=closed,
         obs_status=np.zeros((len(DAYS_OF_F), 2), np.int8), halted_full_day=None,
         actions=lambda ts: c.ResolvedActions({}),
     )  # fmt: skip
@@ -207,6 +210,9 @@ def test_G119_thin_metrics() -> None:  # noqa: N802 - plan T3.13c's name
     waited = a_run(f, nothing | {DAYS_OF_F[12]: {"A": 2.0, "B": 1.0}}, capital)
     found = metrics(bought.dates, bought.nav, [0.0] * (len(bought.nav) - 1), bought.turnovers)
     kept = metrics(waited.dates, waited.nav, [0.0] * (len(waited.nav) - 1), waited.turnovers)
+    # bought at 100 at that open and valued at 110 at its close; with no score, nothing was
+    assert found.returns[0] == pytest.approx(0.10)
+    assert (waited.dates[0], waited.turnovers[:3]) == (first, (0.0, 0.0, 0.0))
     got |= {
         ("f", "nav_0_session"): bought.dates[0].isoformat(),
         ("f", "first_return_session"): bought.dates[1].isoformat(),

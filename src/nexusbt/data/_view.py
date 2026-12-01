@@ -70,7 +70,8 @@ def _lots(table: pa.Table | None, ids: tuple[str, ...], market: str, pack_lot: i
     run where neither gives one, and for a `lot_size` that is no positive whole number: a lot
     of 1 is never assumed. `source`: the snapshot's id and the producer's name, for E13."""
     given: Mapping[str, Any] = {}
-    if table is not None:
+    # a package with no lot known has no such column (TDS's CSV import leaves it out): null
+    if table is not None and "lot_size" in table.column_names:
         given = dict(zip(table[ID].to_pylist(), table["lot_size"].to_pylist(), strict=True))
     lots = [given.get(i) for i in ids]
     pairs = list(zip(ids, lots, strict=True))

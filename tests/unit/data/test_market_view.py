@@ -84,7 +84,7 @@ def test_market_view_reads_the_package(tmp_path: Path) -> None:
     assert all(r.event_id is None for r in early.values())
 
 
-def test_lot_from_the_pack_or_E13() -> None:  # noqa: N802 - the E13 of 5.6.1
+def test_lot_from_the_pack_where_the_instrument_has_none() -> None:
     def lots(sizes: Sequence[float | None], pack: int | None) -> tuple[list[int], tuple[str, ...]]:
         table = pa.table({"instrument_id": ["A", "B"][: len(sizes)], "lot_size": sizes})
         found, said = _view._lots(table, ("A", "B"), "KR", pack, ("snap", "synth"))
@@ -95,6 +95,9 @@ def test_lot_from_the_pack_or_E13() -> None:  # noqa: N802 - the E13 of 5.6.1
     for sizes in ([10.0, None], [10.0]):
         assert lots(sizes, 1) == ([10, 1], ("lot 1 from the KR pack (1 instruments)",))
     assert lots([None, None], 100)[1] == ("lot 100 from the KR pack (2 instruments)",)
+    bare = pa.table({"instrument_id": ["A", "B"]})  # no `lot_size` column: every lot is null
+    found, said = _view._lots(bare, ("A", "B"), "KR", 1, ("snap", "synth"))
+    assert (found.tolist(), said) == ([1, 1], ("lot 1 from the KR pack (2 instruments)",))
     with pytest.raises(AccountingDataError, match="lot_size unknown for 1 instruments in KR: B"):
         lots([10.0, None], None)
     for wrong in (0.0, 2.5, -10.0, np.nan, np.inf):  # E13 even with a pack lot to take
