@@ -39,7 +39,9 @@ def value(key: str, layer: Mapping[str, Any]) -> Any:
     return shown(None, layer)["config"][key]["value"]
 
 
-def test_the_seven_path_keys_show_only_a_default_or_empty_value(tmp_path: Path) -> None:
+def test_the_seven_path_keys_show_only_a_default_or_empty_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Decision 11."""
     found = shown(toml(tmp_path, f'[data]\npath = "{MACHINE}"\n[runs]\ndir = "runs"\n'))["config"]
     assert found["data.path"] == {"value": LOCAL, "place": "nexusbt.toml"}
@@ -48,9 +50,16 @@ def test_the_seven_path_keys_show_only_a_default_or_empty_value(tmp_path: Path) 
     assert (found["data.root"]["value"], found["costs.table"]["value"]) == (None, "default")
     assert found["project.name"] == {"value": "<folder name>", "place": "default"}
     assert shown(None, {"project": {"name": "mine"}})["config"]["project.name"]["value"] == "mine"
-    # without a path's shape too: a folder's name can be a person's. `data.root` has to be a
-    # folder that is there: the environment's test below has one
-    for key in sorted(PATHS - {"data.root"}):
+    assert value("runs.dir", {"runs": {"dir": ""}}) == ""  # an empty value is kept
+    # written out, so a key dropped from PATHS fails here; without a path's shape, since a
+    # folder's name can be a person's. `data.root` has to be a folder that is there
+    seven = ("data.root", "data.path", "runs.dir", "live.book_dir", "live.orders_dir",
+             "costs.table", "costs.provisional_table")  # fmt: skip
+    assert set(seven) == PATHS
+    (tmp_path / "someone").mkdir()
+    (tmp_path / "someone" / "LATEST").write_text("one", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    for key in seven:
         table, name = key.split(".")
         assert value(key, {table: {name: "someone"}}) == LOCAL, key
     # nothing else is hidden when nothing is given
@@ -104,7 +113,8 @@ def test_overrides_are_masked_and_compared_before_masking(tmp_path: Path) -> Non
 
 
 def test_no_key_of_the_schema_lets_a_path_through() -> None:
-    """Every key, in every shape its check takes, a key added later too."""
+    """Every key of the schema, a key added later too, in each of the shapes below that its
+    check takes: a key whose check takes only another shape is not covered."""
     taken = set()
     for path in ("/home/someone/x", "someone.csv"):
         shapes: list[Any] = [path, [path], [path, path], {"KR": path}, {"KRW": path},
