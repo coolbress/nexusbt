@@ -7,7 +7,9 @@ import datetime as dt
 import json
 import math
 import shutil
+import sqlite3
 import warnings
+from contextlib import closing
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -1098,6 +1100,11 @@ def test_G133_lot_from_pack_or_E13(  # noqa: N802 - plan T3.13c's name
     strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
                            rebalance=nx.daily(), portfolio=nx.top(1))  # fmt: skip
 
+    def recorded() -> list[int]:  # the index's run rows and pins
+        with closing(sqlite3.connect(tmp_path / "runs" / "index.sqlite")) as db:
+            asked = ("SELECT COUNT(*) FROM runs", "SELECT COUNT(*) FROM pins")
+            return [db.execute(q).fetchone()[0] for q in asked]
+
     def backtest(root: Path) -> Run:
         with warnings.catch_warnings():  # the package has no data root: E30, `retention`
             warnings.filterwarnings("ignore", message="DataProfileWarning")
@@ -1113,14 +1120,14 @@ def test_G133_lot_from_pack_or_E13(  # noqa: N802 - plan T3.13c's name
             own["orders"] = {k: v for k, v in pack["orders"].items() if k != "lot_size"}
         monkeypatch.setattr("nexusbt.data._view.load_pack", lambda _, own=own: own)
         looped.clear()
-        before = sorted(tmp_path.glob("runs/*/SEALED"))
         row: dict[str, Any] = {"part": part, "shares": None, "error": None, "assumptions": None}
         if wanted[part]["error"] is not None:
             row["lot"] = inputs["lot_size"]  # none was taken: the row's is the one given
+            before = recorded()  # (a) and (b) have run: the index is there
             with pytest.raises(AccountingDataError, match=name) as refused:  # naming it
                 backtest(root)
             assert not looped  # before any session
-            assert sorted(tmp_path.glob("runs/*/SEALED")) == before
+            assert recorded() == before  # before the run: no row, no pin (Decisions, 37)
             row["error"] = refused.value.code
         else:
             run = backtest(root)
