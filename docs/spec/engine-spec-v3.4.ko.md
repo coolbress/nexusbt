@@ -872,6 +872,8 @@ details   run.details() · nexusbt backtest … --full
 
 15. **`warnings` 개수** (주인, 2026-12-02, #920 결정 7): `warnings {n}`은 `run.warnings`의 줄 수이고, 자세히 보기의 `warnings {n} (run.warnings)`도 같은 수다. `run.warnings`는 manifest의 `warnings` 목록으로 한 줄씩이다: 먼저 런 저장소가 붙이는 줄(5.9.5, 가족 안내 줄 등), 다음에 열 때 센 코드마다 한 줄 `{code} ×{count}`(`A010 ×2`)를 코드 순서로, 다음에 읽는 동안 실행이 낸 E30마다 한 줄 `E30 {what}`(실행에서 빠진 봉, 양수가 아닌 가격; 4.4)를 낸 순서로. `data.warnings`는 열 때의 코드별 개수를 그대로 두고 E30 줄마다 `E30`을 1씩 더하므로 둘 다 냈으면 `E30: 2`다. 줄이 없는 실행은 `warnings` 목록이 없고 `warnings 0`이다. 예: 패키지에 `A010`이 둘 있고 가격 0인 봉 하나를 읽은 실행의 `run.warnings`는 `A010 ×2`와 `E30 1 bars with a price that is not positive read as no price (bars_1d: zero 1, negative 0)`이고 `warnings 2`다.
 
+16. **`checks` 줄** (주인, 2026-12-02, #920 결정 8): 자세히 보기에만 있고 머리글에는 없으며, 같은 단계의 모든 실행에서 같다. `data.unchecked`가 비어 있지 않고 실행의 `verify`가 `full`이 아닐 때(`manifest`나 `schema`: 행을 읽지 않았다) 쓴다. `full`에는 줄이 없다(패키지가 다른 이유로 판정하지 못한 TDS 코드가 남아 있어도). `{n}`은 패키지의 데이터셋 가운데 행이 하나라도 있는 것의 수(`tds.json`에서 읽고, manifest의 `data.unchecked_datasets`에 둔다), `{names}`는 그 이름의 이름순 앞의 둘이고 셋 이상이면 뒤에 `, …`을 붙인다; 하나면 `1 dataset (name)`이다. 예: `checks       verify = manifest · rows not checked in 9 datasets (bars_1d, calendar_sessions, …) · nexusbt doctor --full checks them`.
+
 **작은 값** [#874, 주인 2026-11-28]: 백분율로 찍는 비율은 위 규칙의 소수 첫째 자리를 지키고(`9.4%`), 0이 아닌데 `0.0%`로 찍힐 값(절댓값 0.05% 미만)은 대신 유효숫자 둘로 찍는다(`0.00004` → `0.0040%`, `−0.0003` → `−0.030%`): 0이 아닌 값이 `0.0%`로 읽히는 일이 없다; 정확히 0이면 `0.0%`. 저장하는 값은 반올림 없는 float64 그대로. 시험 G-137.
 
 reference가 있는 실행(6.3a)에서는 `return`이 primary 결과의 숫자를 싣고 그 이름을 대며(`primary: {method}{, {n} folds | , {n} paths}`), `trust`도 같은 primary 계열을 말한다; 그 계열에서 계산할 수 없는 값은 실패 표시(6.3a)를 찍는다. reference는 자세히 보기에 남는다.

@@ -32,7 +32,7 @@ from nexusbt.data._capabilities import DataCapabilities as DataCapabilities
 from nexusbt.data._capabilities import FallbackRecord as FallbackRecord
 from nexusbt.data._capabilities import _columns, check_fields, decide, said
 from nexusbt.data._coverage import BarsExtent
-from nexusbt.data._datasets import chosen, layer
+from nexusbt.data._datasets import _datasets, chosen, layer
 from nexusbt.data._outputs import table_value_hash as table_value_hash
 from nexusbt.data._ratios import RatioExclusion as RatioExclusion
 from nexusbt.data._ratios import check_ratios
@@ -310,6 +310,22 @@ def dropped_rows(
             subject="dropped bars",
         )), stacklevel=3)  # fmt: skip  # the caller of `run_pipeline` or `screen`
     return records
+
+
+def datasets_with_rows(snapshot: Snapshot) -> list[str]:
+    """3.9 `checks` line (#920 Decision 8): the names of the package's datasets that hold at
+    least one row, in name order, read from its `tds.json`; the datasets a level of `verify`
+    below `full` did not read the rows of."""
+
+    def rows(entry: Mapping[str, Any]) -> int:
+        files = entry.get("files")
+        found = (
+            [f.get("rows") for f in files if isinstance(f, dict)] if isinstance(files, list) else []
+        )
+        return sum(n for n in found if isinstance(n, int) and not isinstance(n, bool))
+
+    return sorted(str(d["name"]) for d in _datasets(snapshot._manifest.data)
+                  if "name" in d and rows(d) > 0)  # fmt: skip
 
 
 #: The causes of a bar kept with a price read as no price, which `dropped_rows` leaves out of its

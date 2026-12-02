@@ -1323,3 +1323,134 @@ def test_prices_not_positive_are_counted_by_every_read_of_bars(
     assert done.manifest["data"]["no_price"] == [
         {"dataset": "bars_1d", "cause": "price_zero", "count": 1}
     ]  # one bar, read twice
+
+
+# The details' `checks` line and `data` line's dropped bars (3.9; 4.4 step 5; #920 Decision 8).
+
+
+def read_at(root: Path, verify: str) -> Any:
+    """The run of a daily top-2 week over `root` with `[data] verify = {verify}`."""
+    strategy = nx.Strategy(
+        universe=nx.universe("KR"), signal=nx.Price.close.latest,
+        rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
+    )  # fmt: skip
+    window = {"start": "2019-01-07", "end": "2019-01-11"}
+    given = {"defaults": window, "data": {"path": str(root), "verify": verify}}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return run_backtest(strategy, given, {"n": 3})
+
+
+def lined(text: str, start: str) -> list[str]:
+    return [x for x in text.splitlines() if x.startswith(start)]
+
+
+def test_checks_line_names_rows_not_checked(flat: Path, project: Path, tmp_path: Path) -> None:
+    """3.9 `checks` (#920 Decision 8): below `verify = full` the details say how many datasets
+    of the package hold rows that were not read, the first two by name, `, …` for a third;
+    the first screen does not carry it; at `full` there is no line. The line's own wording
+    for one, two and three datasets is checked on the line's function."""
+    tds = json.loads((flat / "tds.json").read_text(encoding="utf-8"))
+    held = sorted(d["name"] for d in tds["datasets"] if sum(f["rows"] for f in d["files"]))
+    assert len(held) > 2
+    want = (f"checks       verify = manifest · rows not checked in {len(held)} datasets "
+            f"({held[0]}, {held[1]}, …) · nexusbt doctor --full checks them")  # fmt: skip
+    seen = read_at(flat, "manifest")
+    assert lined(seen.details(), "checks") == [want]
+    assert "checks " not in str(seen).replace("lines not built", "")  # not on the first screen
+    assert lined(read_at(flat, "schema").details(), "checks")[0].startswith(
+        "checks       verify = schema · rows not checked in "
+    )
+    plain = make_snapshot(tmp_path / "plain", preset="small", markets=("KR",), n_kr=4,
+                          start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    assert not lined(read_at(plain, "full").details(), "checks")  # `full` reads every row
+    from nexusbt.api._details import _checks
+
+    some = {"unchecked": ["TDS-S001"], "check_level": "manifest"}
+    for names, shown in ((["a"], "1 dataset (a)"), (["a", "b"], "2 datasets (a, b)"),
+                         (["a", "b", "c"], "3 datasets (a, b, …)")):  # fmt: skip
+        got = _checks({"data": some | {"unchecked_datasets": names}})
+        assert got == [f"checks       verify = manifest · rows not checked in {shown}"
+                       " · nexusbt doctor --full checks them"]  # fmt: skip
+    assert _checks({"data": some | {"unchecked": []}}) == []  # nothing was left unchecked
+    assert _checks({"data": some}) == []  # a run saved before the line has no names to give
+    assert _checks({"data": some | {"unchecked_datasets": []}}) == []  # no dataset has a row
+
+
+def test_headline_repeats_the_numbers_of_the_details(project: Path, tmp_path: Path) -> None:
+    """3.9 rule 1: the headline's CAGR, maximum drawdown, Sharpe and turnover are the numbers
+    the details print, to the digit, over a period of more than a year."""
+    root = make_snapshot(tmp_path / "long", preset="small", markets=("KR",), n_kr=4,
+                         start=dt.date(2018, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    done = backtested(root, "KR", None, start="2018-01-08", end="2019-03-22")
+    head, text = str(done), done.details()
+
+    def one(pattern: str, where: str) -> str:
+        (found,) = re.findall(pattern, where, flags=re.MULTILINE)
+        return str(found)
+
+    assert one(r"^CAGR\s+(\S+)", text) == one(r"^return\s+CAGR (\S+)", head) != "n/a"
+    assert one(r"^max drawdown\s+(\S+)", text) == one(r"max drawdown (\S+)", head)
+    assert one(r"^Sharpe\s+(\S+)", text) == one(r"^trust\s+Sharpe (\S+) ±", head)
+    assert one(r"^turnover / year\s+(\S+)", text) == one(r"turnover (\S+?)/yr", head)
+
+
+def test_first_screen_thin(flat: Path, project: Path) -> None:
+    """3.9 rules 1 and 5 on the thin backtest: the details keep every line of the template in
+    its order, and the same run prints the same screen, headline and details, with no clock
+    time, path or host name in them (INV-09)."""
+    import socket
+
+    done = backtested(flat)
+    text = done.details()
+    template = ["data ", "period ", "execution ", "benchmark ", "assumptions ", "overridden ",
+                "checks ", "CAGR", "vol", "Sharpe", "max drawdown", "under one year",
+                "gross · benchmark", "turnover / year", "cost drag / year", "cost sensitivity",
+                "holdings (median)", "vs benchmark", "target gap (median)", "signal-weight corr",
+                "exits while held", "hypothetical exits", "orders", "dividends",
+                "PSR(0) / DSR / MinTRL", "family", "evaluation research data",
+                "warnings "]  # fmt: skip
+    rows = text.splitlines()[1:]
+    at = [next(i for i, row in enumerate(rows) if row.startswith(first)) for first in template]
+    assert at == sorted(at)
+    assert text == done.details()
+    assert str(done) == str(done)
+    for shown in (str(done), text):
+        assert str(flat) not in shown
+        assert socket.gethostname() not in shown
+        assert not re.search(r"\b\d\d:\d\d:\d\d\b", shown)  # no clock time
+
+
+def with_extra_bars(flat: Path, tmp_path: Path, name: str) -> Path:
+    """A copy of `flat` with two more daily bars: one of an instrument `instruments` lacks
+    and one on a Saturday inside the calendar's span (4.4 step 5)."""
+    root = tmp_path / name
+    shutil.copytree(flat, root)
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    for dataset in (d for d in data["datasets"] if d["name"] == "bars_1d"):
+        for f in dataset["files"]:
+            table = pq.read_table(part := root / f["path"])
+            first = next(r for r in table.to_pylist() if r["session_date"] == dt.date(2019, 1, 9))
+            extra = [{**first, "instrument_id": "KR:T09999"},
+                     {**first, "session_date": dt.date(2019, 1, 5)}]  # fmt: skip
+            made = pa.Table.from_pylist([*table.to_pylist(), *extra], schema=table.schema)
+            pq.write_table(made, part)
+            f.update(bytes=part.stat().st_size, rows=made.num_rows)
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+    return root
+
+
+def test_data_line_names_dropped_bars_only_when_not_zero(
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """3.9, 4.4 step 5 (#866): the details' `data` line names the bars left out by cause, only
+    when not zero, and the first screen's `rows dropped {n}` is their number."""
+    quiet = read_at(flat, "manifest")
+    assert " dropped bars" not in lined(quiet.details(), "data ")[0]
+    assert " · rows dropped 0 · " in str(quiet)
+
+    loud = read_at(with_extra_bars(flat, tmp_path, "x"), "manifest")
+    first = lined(loud.details(), "data ")[0]
+    assert " · dropped bars: not a session 1, unknown instrument 1 · code " in first
+    assert " · rows dropped 2 · " in str(loud)
