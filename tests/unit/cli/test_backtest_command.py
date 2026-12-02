@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -51,8 +52,13 @@ def write(project: Path, *names: str) -> None:
     (project / "mine.py").write_text(text, encoding="utf-8")
 
 
+def last_id(out: str) -> str:
+    """The run id: the second word of the last line, `run {id}` (#920 Decision 4)."""
+    return out.strip().splitlines()[-1].split()[1]
+
+
 def kept(project: Path, line: str) -> dict[str, Any]:
-    text = (project / "runs" / line.split()[1] / "source/command.json").read_text("utf-8")
+    text = (project / "runs" / last_id(line) / "source/command.json").read_text("utf-8")
     return dict(json.loads(text))
 
 
@@ -63,8 +69,9 @@ def test_the_command_line_runs_a_strategy_file_and_keeps_its_command(
     sets = ["--set", "n=3", "--set", "defaults.capital=5e6"]
     assert main(["backtest", "mine.py", *_WEEK, *sets]) == 0
     out = capsys.readouterr().out
-    assert (out.count("\n"), out.startswith("run ")) == (1, True)  # Decision 21: the one line
-    folder = project / "runs" / out.split()[1]
+    assert re.fullmatch(r"run \S+", out.strip().splitlines()[-1])  # #920 Decision 4: last line
+    assert out.startswith("mine · ")  # and the first screen before it
+    folder = project / "runs" / last_id(out)
     manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
     assert (manifest["source"]["entry"], manifest["params"]) == ("mine.py", {"n": 3})
     assert manifest["config"]["defaults.capital"] == {"value": 5000000.0, "place": "CLI"}
@@ -140,7 +147,7 @@ def test_the_flags_reach_the_arguments_that_backtest_takes(
 @pytest.mark.parametrize(
     "flag",
     ["--scenarios a", "--offsets 3", "--preview", "--method cpcv", "--method-opt k=1",
-     "--grid n=2,3", "--save-detail", "--full"],
+     "--grid n=2,3", "--save-detail"],
 )  # fmt: skip
 def test_the_flags_not_built_yet_stop_by_name(project: Path, flag: str) -> None:
     write(project, "momentum")
@@ -149,13 +156,34 @@ def test_the_flags_not_built_yet_stop_by_name(project: Path, flag: str) -> None:
     assert not (project / "runs").exists()
 
 
+def test_full_prints_the_details_between_the_headline_and_the_run_line(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#920 Decision 4 and 3.9: the screen, with `--full` the details after it, `run {id}` last;
+    without `--full` the details are not printed."""
+    write(project, "momentum")
+    assert main(["backtest", "mine.py", *_WEEK]) == 0
+    plain = capsys.readouterr().out
+    assert main(["backtest", "mine.py", *_WEEK, "--full"]) == 0
+    full = capsys.readouterr().out
+    assert "assumptions " not in plain
+    assert plain.splitlines()[0] == full.splitlines()[0]
+    head, _, rest = full.partition("details   run.details() · nexusbt backtest … --full\n")
+    assert head.startswith("mine · ")
+    body, tail = rest.strip().rsplit("\n", 1)
+    assert re.fullmatch(r"run \S+", tail)
+    assert body.startswith("\nmine   run ") or body.startswith("mine   run ")
+    assert "assumptions " in body
+    assert re.search(r"lines not built (\d+)", head)  # the count already holds the details
+
+
 def test_a_file_outside_the_working_folder_is_the_entry_not_an_outside_module(
     project: Path, tmp_path_factory: pytest.TempPathFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
     far = tmp_path_factory.mktemp("far") / "far.py"
     far.write_text(_STRATEGY.format(name="momentum"), encoding="utf-8")
     assert main(["backtest", str(far), *_WEEK]) == 0
-    folder = project / "runs" / capsys.readouterr().out.split()[1]
+    folder = project / "runs" / last_id(capsys.readouterr().out)
     source = json.loads((folder / "manifest.json").read_text("utf-8"))["source"]
     assert source["entry"] == "_entry/far.py"
     assert "_nexusbt_file_far" not in source["outside"]  # pytest's own modules are in it
@@ -168,7 +196,7 @@ def test_a_run_from_the_command_line_is_rerun_with_identical_outputs(
     args = ["backtest", "mine.py:momentum", *_WEEK, "--set", "n=3", "--no-scenarios"]
     (project / "go.py").write_text(f"from nexusbt.cli.main import main\nmain({args!r})\n", "utf-8")
     made = subprocess.run([sys.executable, "go.py"], capture_output=True, text=True, check=True)
-    run_id = made.stdout.split()[1]  # a process of its own, as the command is
+    run_id = last_id(made.stdout)  # a process of its own, as the command is
     assert main(["rerun", run_id]) == 0
     first, second = capsys.readouterr().out.strip().split("\n")  # 3.10: `run {new} from {old}`
     assert first.endswith(f"from {run_id}")
@@ -182,7 +210,7 @@ def test_rerun_of_a_command_run_without_its_command_stops_and_runs_nothing(
 ) -> None:
     write(project, "momentum")
     assert main(["backtest", "mine.py", *_WEEK]) == 0
-    run_id = capsys.readouterr().out.split()[1]
+    run_id = last_id(capsys.readouterr().out)
     source = project / "runs" / run_id / "source"
     source.chmod(0o755)  # a sealed run is read-only
     (source / "command.json").unlink()
@@ -231,4 +259,4 @@ def test_a_guarded_call_or_one_that_saves_nothing_leaves_the_command_one_run(
     (project / "script.py").write_text(_STRATEGY.format(name="strategy") + tail + "\n", "utf-8")
     assert main(["backtest", "script.py", *_WEEK]) == 0
     assert len([p for p in (project / "runs").iterdir() if p.is_dir()]) == 1
-    assert capsys.readouterr().out.startswith("run ")
+    assert capsys.readouterr().out.strip().splitlines()[-1].startswith("run ")
