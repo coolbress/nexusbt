@@ -21,6 +21,7 @@ from nexusbt import api
 from nexusbt.accounting import AccountState
 from nexusbt.api import _backtest, _inputs, _record, _rerun
 from nexusbt.api._prepare import prepare
+from nexusbt.config._places import Place
 from nexusbt.contracts import ID_COLUMN, CollateralWarning, PinsPolicy
 from nexusbt.data import (
     DataConfig,
@@ -64,19 +65,29 @@ def _lines(opened: Snapshot, market: str, calendar: Calendar, lots: tuple[str, .
 
 
 def run_backtest(
-    strategy: Strategy, given: Mapping[str, Mapping[str, Any]], params: Mapping[str, Any]
+    strategy: Strategy,
+    given: Mapping[str, Mapping[str, Any]],
+    params: Mapping[str, Any],
+    *,
+    place: Place = Place.BACKTEST,
+    also: Mapping[str, Mapping[str, Any]] | None = None,
+    entry: Path | None = None,
+    command: Mapping[str, Any] | None = None,
 ) -> api.Run:
     """One linear run, sealed with `manifest.json`, `metrics.json`, `targets.parquet` and
     `source/` (#919 Decisions, 22). `given` are `backtest()`'s settings, table → key →
-    value."""
+    value. The command line gives its own `place`, its `--set`s as `also`, the file it ran
+    as `entry` and the `command` that `source/command.json` keeps (Decision 44); a call from
+    Python has `__main__`'s file as its entry and no command."""
     from nexusbt.artifacts import RunStore  # only a saved run opens the store
     from nexusbt.artifacts._runstore import run_h6
 
-    got = prepare(strategy, given, params)
+    got = prepare(strategy, given, params, place=place, also=also)
     config, opened, market, grid = got.config, got.snapshot, got.market, got.grid
     check_lots(opened, market, grid.start, grid.end)  # E13 before the run (Decisions, 37)
-    file = getattr(sys.modules.get("__main__"), "__file__", None)
-    entry = Path(file) if file else None
+    if entry is None:
+        file = getattr(sys.modules.get("__main__"), "__file__", None)
+        entry = Path(file) if file else None
     store = RunStore(Path(config.values["runs"]["dir"]),
                      family_id=config.values["research"]["family_id"])  # fmt: skip
     data = DataConfig(_snapshot_folder(opened), pins=PinsPolicy(config.values["data"]["pins"]))
@@ -108,7 +119,7 @@ def run_backtest(
         txn.write_table("targets", table, value_sha256=table_value_hash(table, _TARGET_KEY))
         at_end = _record.end_of_run(result, view.calendar)
         txn.write_json("metrics", _record.metrics_document(measured, said) | at_end)
-        api._capture(txn, entry)
+        api._capture(txn, entry, command)
         level = str(config.values["data"]["verify"])
         if _rerun.ACTIVE is not None and level == "manifest":
             level = "schema"  # `open_snapshot(sha256=True)` reads at no lower level (3.8)

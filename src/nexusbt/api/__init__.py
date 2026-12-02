@@ -379,13 +379,14 @@ def _save_pipeline(
     return _seal("pipeline", named, tables, opened, cfg, params, dropped=dropped)
 
 
-def _capture(txn: RunTxn, entry: Path | None) -> None:
-    """5.9.3: the entry file and the project's modules imported so far, into `source/`."""
+def _capture(txn: RunTxn, entry: Path | None, command: Mapping[str, Any] | None = None) -> None:
+    """5.9.3: the entry file and the project's modules imported so far, into `source/`, and
+    the command line's `command` as `source/command.json` where there is one."""
     files = {n: getattr(m, "__file__", None) for n, m in list(sys.modules.items())}
     modules = {n: Path(f) for n, f in files.items() if isinstance(f, str) and _project_file(f)}
     # a rerun's project is its `source/`, so the new run keeps the same paths (5.9.3)
     project = _rerun.project()
-    txn.capture_sources(modules.values(), project=project, entry=entry,
+    txn.capture_sources(modules.values(), project=project, entry=entry, command=command,
                         outside=_rerun.outside(modules, project))  # fmt: skip
 
 

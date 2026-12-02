@@ -381,8 +381,8 @@ def test_the_assumptions_hold_the_runs_markets_fallbacks_alone(
 ) -> None:
     """#919 Decisions, 19: another market's fallback is not a line of this run."""
 
-    def with_fallbacks(*given: Any) -> Any:
-        got = prepare(*given)
+    def with_fallbacks(*given: Any, **how: Any) -> Any:
+        got = prepare(*given, **how)
         profiles, capabilities, _ = got.snapshot._decided
         taken = [FallbackRecord("F-15", "market_rules", "US", 1),
                  FallbackRecord("F-16", "bars_1d", "KR", 1)]  # fmt: skip
@@ -484,8 +484,8 @@ def test_the_hash_and_source_params_read_the_values_as_given(
     ids = []
     for path in ("/somewhere/one", "/somewhere/two"):
 
-        def with_path(*given: Any, held: str = path) -> Any:
-            return dataclasses.replace(prepare(*given), params={"table": held})
+        def with_path(*given: Any, held: str = path, **how: Any) -> Any:
+            return dataclasses.replace(prepare(*given, **how), params={"table": held})
 
         monkeypatch.setattr("nexusbt.api._run.prepare", with_path)
         got = run(flat)
