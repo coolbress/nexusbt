@@ -1061,7 +1061,7 @@ Validation: an unknown key → `ConfigError` (suggesting similar keys). A key wh
 | `[data] history_mode` | str | `"economic"` | v1 economic only. `"system"` is `CapabilityError` | 11.5, OI-08 |
 | `[defaults] universe` | str | `"all"` | snapshot `markets` keys joined by `+`, or `"all"` (every market of the snapshot that has a rules pack) | |
 | `[defaults] base_ccy` | str | the currency of the first market (first of the `markets` keys in UTF-8 byte order) (`"KRW"` for a KR+US package) | ISO 4217; there must be an exchange-rate series from the other markets' currencies into this currency | Q1 |
-| `[defaults] capital` | float | `1_000_000_000` | > 0, in base_ccy units | |
+| `[defaults] capital` | float | by base currency: `1_000_000_000` (KRW), `1_000_000` (USD) | > 0, in base_ccy units | A base currency not in this table and no capital given is E16, naming `[defaults] capital` and the currency; nothing is guessed. The two are of one scale (1,000,000,000 KRW is about 700,000 USD), so lot rounding acts alike in the two markets (the owner, 2026-12-02, #1013). |
 | `[defaults] start` | date | `"1995-01-01"` | | |
 | `[defaults] end` | date | `"latest"` | ≥ start | |
 | `[defaults] clock` | str | `"<first market>_close"` (first market = first of the `markets` keys in UTF-8 byte order; `"KR_close"` for a KR+US package; the resolved value is fixed in the manifest) | `"<MARKET>_close"` (MARKET a key of the snapshot's `markets`) / market_local (`utc:HH:MM` reserved, E18) | 9.0 Q23, Q1, SC-25 |

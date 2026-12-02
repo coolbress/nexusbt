@@ -287,6 +287,9 @@ def _group(v: Any, m: tuple[str, ...]) -> Any:
     return {**_UNWRITTEN, **_GROUP(v, m)}
 
 
+#: 3.11 `[defaults] capital`: the default by base currency (the owner, 2026-12-02, #1013);
+#: 1,000,000,000 KRW is about 700,000 USD, so lot rounding acts alike in the two markets.
+CAPITAL_BY_CURRENCY: Mapping[str, int] = MappingProxyType({"KRW": 1_000_000_000, "USD": 1_000_000})
 SEGMENTS = named(list_of(DATE), match("[a-z0-9_]+"))
 SPLIT = {"train": ["start", "2021-12-31"], "validation": ["2022-01-01", "latest"]}
 
@@ -705,6 +708,13 @@ def _load_layers(
         d["clock"] = f"{m[0]}_close"  # the first market by UTF-8 bytes (5.1.3, R3-18)
     if d["base_ccy"] is None and isinstance(markets, Mapping) and m:
         d["base_ccy"] = _apply("[defaults] base_ccy", CCY, markets[m[0]], m)
+    if "defaults.capital" not in places and d["base_ccy"] is not None:
+        if d["base_ccy"] not in CAPITAL_BY_CURRENCY:  # nothing is guessed (3.11)
+            what = f"[defaults] capital has no default for base currency {d['base_ccy']}"
+            fix = f"write [defaults] capital in {d['base_ccy']} units"
+            why = "the default is given for " + " and ".join(CAPITAL_BY_CURRENCY) + " only"
+            _raise(what, "[defaults] capital", fix, why, code=code)
+        d["capital"] = CAPITAL_BY_CURRENCY[d["base_ccy"]]
     values["taxes"]["currency"] = values["taxes"]["currency"] or d["base_ccy"]
     for kv in values.values():  # "the same in every market", once the markets are known
         kv.update(
