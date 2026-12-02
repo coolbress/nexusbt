@@ -14,7 +14,7 @@ import numpy as np
 from nexusbt import pipeline
 from nexusbt.api import _pipeline
 from nexusbt.config._places import Place
-from nexusbt.contracts import ConfigError, DecisionGrid, FactorFrame, Param
+from nexusbt.contracts import ID_COLUMN, ConfigError, DecisionGrid, FactorFrame, Param
 from nexusbt.data import decision_grid
 from nexusbt.portfolio import build_targets
 
@@ -150,10 +150,12 @@ def _size(strategy: Strategy, params: Mapping[str, Any]) -> int:
 def targets(strategy: Strategy, snapshot: Snapshot, config: Config, grid: DecisionGrid,
             params: Mapping[str, Any],
             registry: Callable[[Snapshot, Config], SchemaRegistry],
+            members: set[str] | None = None,
 ) -> tuple[TargetFrame, frozenset[tuple[str, str, str, int]]]:  # fmt: skip
     """The canonical targets of the grid's decisions, and the bars the read left out. Ties
     break by the settings' `[portfolio] tiebreak`, which holds the strategy's where it gives
-    one (#908)."""
+    one (#908). `members`, where given, is filled with the instruments the universe held at
+    any decision (5.7's `u`)."""
     n = _size(strategy, params)
     columns: dict[str, pipeline.Term] = {"score": strategy.signal, "universe": strategy.universe}
     result = _pipeline.run(
@@ -164,4 +166,7 @@ def targets(strategy: Strategy, snapshot: Snapshot, config: Config, grid: Decisi
         strategy.portfolio, n=n, tiebreak=config.values["portfolio"]["tiebreak"]
     )
     found, _ = build_targets(FactorFrame(result.table), rule, grid)
+    if members is not None:
+        held = result.table.filter(result.table["universe"])
+        members.update(held[ID_COLUMN].to_pylist())
     return found, result._dropped

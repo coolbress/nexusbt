@@ -28,6 +28,7 @@ from nexusbt.data import (
     _snapshot_folder,
     check_lots,
     check_pay_dates,
+    delisted_in_period,
     dropped_rows,
     market_view,
     table_value_hash,
@@ -105,7 +106,10 @@ def run_backtest(
         **_rerun.index_columns("backtest", h6),
     )  # fmt: skip
     try:
-        found, left = _inputs.targets(strategy, opened, config, grid, params, api.schema_registry)
+        held: set[str] = set()  # the universe's instruments at any decision (5.7)
+        found, left = _inputs.targets(
+            strategy, opened, config, grid, params, api.schema_registry, members=held
+        )
         dropped = dropped_rows(opened, set(left))  # one E30 (4.4 step 5, #866)
         view = market_view(opened, market, grid.start, grid.end)
         start = AccountState.start(len(view.instruments), got.capital)
@@ -132,6 +136,8 @@ def run_backtest(
         }  # fmt: skip
         if dropped:
             kept["dropped"] = [dict(r) for r in dropped]
+        gone, universe = delisted_in_period(opened, held, valued.dates[0], valued.dates[-1])
+        kept["delisted_in_period"] = {"delisted": gone, "universe": universe}  # always (5.7)
         info = opened.markets[market]
         txn.set_manifest(dict(got.fields) | {
             "kind": "backtest", "snapshot_id": opened.id,
