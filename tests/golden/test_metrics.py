@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import warnings
 from collections.abc import Collection, Mapping, Sequence
 from itertools import accumulate
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Any
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import yaml
 
@@ -24,10 +26,12 @@ import nexusbt.contracts as c
 from nexusbt.accounting import AccountState
 from nexusbt.api._backtest import Series
 from nexusbt.api._backtest import series as run_series
+from nexusbt.api._run import run_backtest
 from nexusbt.api._text import pct
 from nexusbt.execution import SimConfig, simulate
 from nexusbt.portfolio import build_targets
 from nexusbt.research._metrics import ANNUAL, Metrics, Value, excess_rate, metrics, turnover
+from nexusbt.testing.synth import make_snapshot
 
 pytestmark = pytest.mark.golden
 
@@ -301,3 +305,55 @@ def test_G137_small_values() -> None:  # noqa: N802 - plan T3.13d's name
     for row, given in zip(case["expected"], case["input"]["total_returns"], strict=True):
         assert row["stored"] == given  # the stored value is the unrounded number
         assert pct(given) == row["printed"]
+
+
+def test_G135_delisted_in_period_always_shown(  # noqa: N802 - plan T3.13d's name
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G-135: d and u of the run, in its manifest (`data.delisted_in_period`), where the first
+    screen reads them. The case's 412 names cannot be made by the generator with none delisted
+    at random, so the rule is run on the `tiny` package (6 KR names, no `delistings` row, no
+    `delisted_on`): (b) it records 0 of 6, the zero shown all the same; (a) with two names
+    given a `delistings` row inside the period it records 2 of 6, and one outside it, none."""
+    case = load("G-135")
+    assert (case["expected"][0]["d"], case["expected"][1]["d"]) == (7, 0)  # the case's own rule
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
+    family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
+    (tmp_path / "nexusbt.toml").write_text(family, encoding="utf-8")
+
+    def backtest(name: str, events: Sequence[Mapping[str, Any]] = ()) -> Any:
+        root = make_snapshot(tmp_path / name, preset="tiny", markets=("KR",), events=events)
+        strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
+                               rebalance=nx.daily(), portfolio=nx.top(1))  # fmt: skip
+        given = {"defaults": {"start": "2020-01-02", "end": "2020-03-31"},
+                 "data": {"path": str(root)}}  # fmt: skip
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return run_backtest(strategy, given, {})
+
+    def counted(run: Any) -> Any:
+        return run.manifest["data"]["delisted_in_period"]
+
+    plain = backtest("b")
+    assert counted(plain) == {"delisted": 0, "universe": 6}
+    held = set(pq.read_table(plain.path / "targets.parquet")["instrument_id"].to_pylist())
+    spare = [f"KR:T{n:05d}" for n in range(1, 7) if f"KR:T{n:05d}" not in held]
+    assert len(spare) >= 3  # names the top-1 strategy never holds: a delisting cannot touch it
+
+    def exits(names: Sequence[str], day: dt.date) -> list[Mapping[str, Any]]:
+        return [{"dataset": "delistings", "instrument_id": i, "exit_date": day} for i in names]
+
+    inside = backtest("a", exits(spare[:2], dt.date(2020, 2, 10)))
+    assert counted(inside) == {"delisted": 2, "universe": 6}
+    after = backtest("c", exits(spare[:1], dt.date(2020, 3, 31)))  # the period's last session
+    assert counted(after) == {"delisted": 1, "universe": 6}  # the day itself is in the period
+    short = {"defaults": {"start": "2020-01-02", "end": "2020-01-31"}}
+    strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
+                           rebalance=nx.daily(), portfolio=nx.top(1))  # fmt: skip
+    root = make_snapshot(tmp_path / "d", preset="tiny", markets=("KR",),
+                         events=exits(spare[:2], dt.date(2020, 2, 10)))  # fmt: skip
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        early = run_backtest(strategy, short | {"data": {"path": str(root)}}, {})
+    assert counted(early)["delisted"] == 0  # delisted after this run's period

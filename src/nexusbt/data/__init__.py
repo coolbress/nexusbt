@@ -48,6 +48,7 @@ from nexusbt.data._schedule import weekly as weekly
 from nexusbt.data._stamp import check_files
 from nexusbt.data._view import check_lots as check_lots
 from nexusbt.data._view import check_pay_dates as check_pay_dates
+from nexusbt.data._view import delisted_in_period as delisted_in_period
 from nexusbt.data._view import market_view as market_view
 from nexusbt_tds.hash import (
     declared_semantic_hash,

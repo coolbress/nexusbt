@@ -7,7 +7,7 @@ from __future__ import annotations
 import datetime as dt
 import functools
 import math
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -185,6 +185,28 @@ def check_pay_dates(snapshot: Snapshot, market: str) -> None:
             more="spec 5.6.11 and TDS 5.11",
             layer=f"data — snapshot {snapshot.id} / corporate_actions / pay_date / producer -",
         )  # fmt: skip
+
+
+def delisted_in_period(
+    snapshot: Snapshot, members: Collection[str], start: dt.date, end: dt.date
+) -> tuple[int, int]:
+    """5.7's "Delisted in the period" row: `(d, u)`, `u` the instruments the universe held at
+    any decision (`members`) and `d` those whose delisting, the `delistings` row's `exit_date`
+    or `instruments.delisted_on` (equal, TDS R008), falls from `start` to `end`, both days
+    included; the caller gives the run's first and last valuation dates. A name is counted once
+    if either source has a date in the period. Zero is a number: a package with neither gives
+    `d = 0` (3.9 headline rule 11, G-135)."""
+    manifest = snapshot._manifest
+    held = set(members)
+    gone: set[str] = set()
+    for kind, column in (("instruments", "delisted_on"), ("delistings", "exit_date")):
+        rows = _rows(manifest, kind)
+        if rows is None or column not in rows.column_names:
+            continue
+        for iid, day in zip(rows[ID].to_pylist(), rows[column].to_pylist(), strict=True):
+            if iid in held and day is not None and start <= day <= end:
+                gone.add(iid)
+    return len(gone), len(held)
 
 
 def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -> MarketView:
