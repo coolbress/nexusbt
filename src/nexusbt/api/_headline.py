@@ -30,7 +30,7 @@ SIMULATED = (
 #: is cut. The thin backtest of M1b has no cost code (#858).
 WAITS = {
     "benchmark": "T4.6", "excess": "T4.12", "psr": "T3.13a", "family": "#860", "luck": "#860",
-    "costs": "T3.8", "break_even": "#841", "delisted": "T3.13d",
+    "costs": "T3.8", "break_even": "#841",
 }  # fmt: skip
 UNDER_ONE_YEAR = "under one year"  # the CAGR row's status where #919's metrics switch (5.7)
 _PAD = " " * 10
@@ -141,15 +141,17 @@ def _assumed(sim: Mapping[str, Any]) -> str:
 
 def _data(manifest: Mapping[str, Any]) -> str:
     """`data` line: the snapshot, the warnings the open counted, the rows the blocks left out
-    (4.4 step 5), and `delisted` (rule 11, built by a later piece of #920)."""
+    (4.4 step 5), and `delisted {d} of {u} in the period` (rule 11), zero included."""
     data = manifest["data"]
     warned = sum(data["warnings"].values())
     dropped = sum(r["count"] for r in data.get("dropped", []))
     overridden = len(manifest["config_overrides"])
     extra = f" · overridden {overridden}" * bool(overridden)
+    gone = data["delisted_in_period"]  # always written, zero included (5.7, #1017)
+    delisted = f"delisted {count(gone['delisted'])} of {count(gone['universe'])} in the period"
     return (
         f"data      {manifest['snapshot_id']} · warnings {count(warned)} · rows dropped "
-        f"{count(dropped)} · delisted {_later('delisted')}{extra}"
+        f"{count(dropped)} · {delisted}{extra}"
     )
 
 

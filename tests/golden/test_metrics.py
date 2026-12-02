@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import re
 import warnings
 from collections.abc import Collection, Mapping, Sequence
 from itertools import accumulate
@@ -310,9 +311,9 @@ def test_G137_small_values() -> None:  # noqa: N802 - plan T3.13d's name
 def test_G135_delisted_in_period_always_shown(  # noqa: N802 - plan T3.13d's name
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """G-135: d and u of the run, in its manifest (`data.delisted_in_period`), where the first
-    screen reads them. The case's 412 names cannot be made by the generator with none delisted
-    at random, so the rule is run on the `tiny` package (6 KR names, no `delistings` row, no
+    """G-135: d and u of the run, in its manifest (`data.delisted_in_period`), and the first
+    screen's `data` line that says them, zero included. The case's 412 names cannot be made by
+    the generator with none delisted at random, so the rule is run on the `tiny` package (6 KR names, no `delistings` row, no
     `delisted_on`): (b) it records 0 of 6, the zero shown all the same; (a) with two names
     given a `delistings` row inside the period it records 2 of 6, and one outside it, none."""
     case = load("G-135")
@@ -335,8 +336,14 @@ def test_G135_delisted_in_period_always_shown(  # noqa: N802 - plan T3.13d's nam
     def counted(run: Any) -> Any:
         return run.manifest["data"]["delisted_in_period"]
 
+    def said(run: Any) -> str:
+        """What the headline's `data` line says of it (3.9 rule 11)."""
+        line = next(x for x in str(run).splitlines() if x.startswith("data "))
+        return re.search(r"delisted .*? in the period", line).group()  # type: ignore[union-attr]
+
     plain = backtest("b")
     assert counted(plain) == {"delisted": 0, "universe": 6}
+    assert said(plain) == "delisted 0 of 6 in the period"  # the zero is shown all the same
     held = set(pq.read_table(plain.path / "targets.parquet")["instrument_id"].to_pylist())
     spare = [f"KR:T{n:05d}" for n in range(1, 7) if f"KR:T{n:05d}" not in held]
     assert len(spare) >= 3  # names the top-1 strategy never holds: a delisting cannot touch it
@@ -346,6 +353,7 @@ def test_G135_delisted_in_period_always_shown(  # noqa: N802 - plan T3.13d's nam
 
     inside = backtest("a", exits(spare[:2], dt.date(2020, 2, 10)))
     assert counted(inside) == {"delisted": 2, "universe": 6}
+    assert said(inside) == "delisted 2 of 6 in the period"
     after = backtest("c", exits(spare[:1], dt.date(2020, 3, 31)))  # the period's last session
     assert counted(after) == {"delisted": 1, "universe": 6}  # the day itself is in the period
     short = {"defaults": {"start": "2020-01-02", "end": "2020-01-31"}}
