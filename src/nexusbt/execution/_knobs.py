@@ -139,27 +139,40 @@ def _shown(value: object) -> str:
     return repr(value.value if isinstance(value, enum.Enum) else value)
 
 
-def refuse_unapplied(config: SimConfig) -> None:
+#: What the loop reads but only for a market order with no information lag: a limit order or
+#: a lag stops its first decision, so a thin backtest names them before the run (`thin`).
+_MARKET_ONLY = frozenset({"order_type", "information_lag_sessions"})
+
+
+def refuse_unapplied(
+    config: SimConfig, *, thin: bool = False, also: Sequence[tuple[str, str]] = ()
+) -> None:
     """E18 before the run where a knob the loop does not read is set away from its default to
     a value that asks for other than what the loop does, naming every such knob at once with
-    its value and its default (#918 Decisions, 2 and 3)."""
+    its value and its default (#918 Decisions, 2 and 3). `thin` is a thin backtest's, which
+    names a limit order and an information lag too, and `also` the other requests it does not
+    do, as (name, line): they are in the same E18 (#919 Decision 46)."""
+    held = APPLIED - _MARKET_ONLY if thin else APPLIED
     off = [(f.name, getattr(config, f.name), f.default) for f in dataclasses.fields(config)
-           if f.name not in APPLIED and getattr(config, f.name) != f.default
+           if f.name not in held and getattr(config, f.name) != f.default
            and not _runs_as_set(f.name, config)]  # fmt: skip
-    if not off:
+    if not off and not also:
         return
-    lines = [f"{name}={_shown(value)} is set but this version does not apply it (default"
-             f" {_shown(default)}); set it back to {_shown(default)} or wait for the ticket that"
-             " adds it" for name, value, default in off]  # fmt: skip
-    names = ", ".join(name for name, _, _ in off)
+    lines = [line for _, line in also]
+    lines += [f"{name}={_shown(value)} is set but this version does not apply it (default"
+              f" {_shown(default)}); set it back to {_shown(default)} or wait for the ticket that"
+              " adds it" for name, value, default in off]  # fmt: skip
+    names = ", ".join([name for name, _ in also] + [name for name, _, _ in off])
     raise CapabilityError(
         what="\n".join(lines),
-        where=f"SimConfig, before the first session: {names}",
+        where=("" if also else "SimConfig, ") + f"before the first session: {names}",
         why="the run would go on as if each were at its default, a result the settings did not"
             " ask for",
-        fix="set each knob named above back to its default",
+        fix=("take each request named above out of the strategy and the settings: one market,"
+             " no costs= or execution=, each knob at its default" if also
+             else "set each knob named above back to its default"),
         more="spec appendix C and 6.6 E18",
-        layer=f"config — SimConfig {names}",
+        layer=f"config — {'' if also else 'SimConfig '}{names}",
     )  # fmt: skip
 
 
