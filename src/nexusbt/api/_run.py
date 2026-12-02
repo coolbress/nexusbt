@@ -76,9 +76,8 @@ def run_backtest(
 ) -> api.Run:
     """One linear run, sealed with `manifest.json`, `metrics.json`, `targets.parquet` and
     `source/` (#919 Decisions, 22). `given` are `backtest()`'s settings, table → key →
-    value. The command line gives its own `place`, its `--set`s as `also`, the file it ran
-    as `entry` and the `command` that `source/command.json` keeps (Decision 44); a call from
-    Python has `__main__`'s file as its entry and no command."""
+    value. The command line gives `place`, `also` (its `--set`s), `entry` and the `command` that
+    `source/command.json` keeps (Decision 44); Python's entry is `__main__`'s file."""
     from nexusbt.artifacts import RunStore  # only a saved run opens the store
     from nexusbt.artifacts._runstore import run_h6
 

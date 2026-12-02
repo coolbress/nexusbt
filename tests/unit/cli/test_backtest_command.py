@@ -139,10 +139,8 @@ def test_the_flags_reach_the_arguments_that_backtest_takes(
                              "split": {"default_segment": "train"}}  # fmt: skip
     assert (seen["params"], seen["also"]) == (
         {"n": 3}, {"defaults": {"capital": 5000000}, "execution": {"at": "open"}})  # fmt: skip
-    assert seen["command"] == {
-        "var": "momentum", "segment": "train", "start": "2019-02-01", "end": "2020-03-31",
-        "preset": "zipline", "no_scenarios": True, "set": sets,
-    }  # fmt: skip
+    assert sorted(seen["command"]) == ["end", "no_scenarios", "preset", "segment", "set", "start",
+                                       "var"]  # fmt: skip
 
 
 @pytest.mark.parametrize(

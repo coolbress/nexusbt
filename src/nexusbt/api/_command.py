@@ -26,7 +26,7 @@ def _refuse(what: str, argument: str, why: str, fix: str) -> ConfigError:
 
 
 def split(target: str) -> tuple[Path, str | None]:
-    """`FILE[:VAR]`: a name after the last colon is the variable, as `C:\\x.py` has none."""
+    """`FILE[:VAR]`: a name after the last colon is the variable (`C:\\x.py` has none)."""
     head, colon, var = target.rpartition(":")
     return (Path(head), var) if colon and head and var.isidentifier() else (Path(target), None)
 
@@ -82,8 +82,7 @@ def _value(text: str) -> Any:
 
 
 def _sets(items: Sequence[str]) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    """`--set k=v`, Decision 21: a dotted key is a setting (table → key → value), an undotted
-    one a strategy parameter. One key given twice differently is E16."""
+    """`--set k=v` (Decision 21): a dotted key is a setting, an undotted one a parameter."""
     settings: dict[str, dict[str, Any]] = {}
     params: dict[str, Any] = {}
     for item in items:
@@ -112,8 +111,7 @@ def backtest(
     preset: str | None = None,
     no_scenarios: bool = False,
 ) -> api.Run:
-    """Run the strategy of `target` (`FILE[:VAR]`) with the flags as the command line's place;
-    the run's `source/command.json` holds the variable chosen and the flags given."""
+    """Run `target`'s strategy; `source/command.json` keeps the variable and the flags given."""
     from nexusbt.api._run import run_backtest  # the loop and `compute`: only a run needs them
 
     path, var = split(target)

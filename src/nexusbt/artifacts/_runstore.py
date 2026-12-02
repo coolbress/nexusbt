@@ -314,8 +314,8 @@ class RunTxn:
         outside: Mapping[str, str] | None = None,
         command: Mapping[str, object] | None = None,
     ) -> None:
-        """5.9.3: the files inside `project` (paths kept), its toml and lock, params, git state,
-        and `command.json`, what the command line gave, where a run came from it (#919, 44).
+        """5.9.3: the files inside `project` (paths kept), its toml and lock, params, git state;
+        `command` is `command.json`, as the command line gave it (#919, 44).
 
         `entry` is the file the run started from (#283): one outside `project` goes to
         `source/_entry/<name>`, and the manifest's `source.entry` is its path under `source/`.

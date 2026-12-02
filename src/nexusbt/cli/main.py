@@ -44,10 +44,11 @@ COMMANDS: tuple[tuple[str, str], ...] = (
 )
 
 
-#: 3.10's `backtest` flags not built yet, in the row's order: whether each takes a value.
+#: 3.10's `backtest` flags not built yet, in the row's order, with how argparse takes each.
 _NOT_BUILT = {
-    "--scenarios": True, "--offsets": True, "--preview": False, "--method": True,
-    "--method-opt": True, "--grid": True, "--save-detail": False, "--full": False,
+    "--scenarios": "append", "--offsets": "append", "--preview": "store_true",
+    "--method": "append", "--method-opt": "append", "--grid": "append",
+    "--save-detail": "store_true", "--full": "store_true",
 }  # fmt: skip
 
 #: `demo`'s reproduction: the sample engine bug of 6.6 E46.
@@ -93,11 +94,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         run.add_argument(flag, metavar=flag[2:].upper())
     run.add_argument("--set", action="append", default=[], metavar="k=v")
     run.add_argument("--no-scenarios", action="store_true")
-    for flag, takes in _NOT_BUILT.items():  # taken by name, so as not to be "unrecognized" (2)
-        if takes:
-            run.add_argument(flag, action="append", metavar="VALUE")
-        else:
-            run.add_argument(flag, action="store_true")
+    for flag, action in _NOT_BUILT.items():  # taken by name, not "unrecognized" (exit code 2)
+        run.add_argument(flag, action=action)
     commands.add_parser("bugreport", help="bundle a run for a bug report").add_argument("run_id")
     with warnings.catch_warnings():  # the printer is put back when the command returns
         warnings.showwarning = _printer(warnings.showwarning)
