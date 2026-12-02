@@ -3,8 +3,10 @@ counted from the orders' events, the one source the order table (T3.14a) will wr
 
 Each order is counted once, by how it ended: `filled` is the end status `FILLED`; `partial` is
 some quantity filled and an end status that is not `FILLED`; `expired` and `cancelled` are
-nothing filled and that end status. An order still open at the run's end is none of the four
-(`open`), and one `REJECTED` is `rejected` (the line has no place for it, the manifest does).
+nothing filled and that end status. An order still open at the run's end with some quantity
+filled is `partial` (its end status is not `FILLED`); one open with nothing filled is none of
+the four (`open`), and one `REJECTED` is `rejected` (the line has no place for it, the
+manifest does).
 `insufficient_cash` marks the orders that had quantity cut for lack of cash, whatever their end
 status, with the money not spent (the cut quantity at the price the allocation used, costs not
 included). `not filled` counts, per reason name of 5.6.2, the (order, session) pairs where the
