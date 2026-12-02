@@ -33,6 +33,7 @@ WAITS = {
     "costs": "T3.8", "break_even": "#841",
 }  # fmt: skip
 UNDER_ONE_YEAR = "under one year"  # the CAGR row's status where #919's metrics switch (5.7)
+ONE_DATE = "one valuation date"  # the CAGR row's status of a run of a single valuation date
 _PAD = " " * 10
 
 
@@ -117,6 +118,13 @@ def _return_and_trust(got: Mapping[str, Value], span: tuple[Any, Any], sessions:
     ]
 
 
+def under_a_year(got: Mapping[str, Value]) -> bool:
+    """3.9 rule 8: no figure per year where the run has not a year to its name: its CAGR is
+    `under one year`, or it has one valuation date, which is a day (#920 Cases to cover 1).
+    The turnover is then of the period, never `/yr`."""
+    return got["cagr"].reason in (UNDER_ONE_YEAR, ONE_DATE)
+
+
 def _costs(turnover: Value, short: bool) -> list[str]:
     if turnover.value is None:
         traded = f"turnover {figure(turnover)}"
@@ -174,10 +182,9 @@ def headline(run: Run, details_not_built: int = 0) -> str:
     names = ("period_return", "cagr", "sharpe", "sharpe_se", "max_drawdown", "turnover")
     got = {n: _row(metrics, n) for n in names}
     sessions = int(metrics.column("n_valid")[0].as_py())
-    short = got["cagr"].reason == UNDER_ONE_YEAR
     body = [
         *_return_and_trust(got, span, sessions),
-        *_costs(got["turnover"], short),
+        *_costs(got["turnover"], under_a_year(got)),
         _assumed(manifest["sim_config"]),
         _data(manifest),
     ]

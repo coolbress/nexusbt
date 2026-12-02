@@ -957,6 +957,19 @@ def test_a_run_under_one_year_prints_the_period_return_not_a_cagr(
     assert re.search(r"turnover \d+\.\dx/yr", over)
 
 
+def test_a_run_of_one_valuation_date_prints_no_figure_per_year(flat: Path, project: Path) -> None:
+    """3.9 rule 8, #920 Cases to cover 1: a day is under a year, so its turnover is of the
+    period on the headline and in the details, and no `/yr` is on either screen; a run of a
+    few days says the same."""
+    for window in (("2019-01-09", "2019-01-09"), ("2019-01-07", "2019-01-11")):
+        done = backtested(flat, "KR", None, start=window[0], end=window[1])
+        assert re.search(r"turnover \d+\.\dx over the period", str(done))
+        (row,) = lined(done.details(), "turnover / year")
+        assert re.search(r"\d+\.\dx over the period \(under one year, 5\.7\)$", row)
+        assert "/yr" not in str(done)
+        assert "/yr" not in done.details()
+
+
 def test_the_same_run_prints_the_same_screen(flat: Path, project: Path) -> None:
     """INV-09: `str(run)` twice is the same text, with no clock time, path or run id in it."""
     done = run(flat)
