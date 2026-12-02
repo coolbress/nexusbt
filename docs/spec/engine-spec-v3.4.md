@@ -839,7 +839,7 @@ saved  runs/{run_id}/report.html
 **The headline** (owner decision 2026-11-28, #870): the first screen of a Run opens with this block, which answers three questions first: did it make money, how far can it be trusted, what was assumed.
 
 ```
-{name} · {start} → {end} ({years} y, {n} decisions) · capital {amount} {base_ccy}{ (default)}
+{name} · {start} → {end} ({years} y, {n} decisions{ · asked …}) · capital {amount} {base_ccy}{ (default)}
 {the simulated-result line}
 
 return    CAGR {x} (benchmark {b}, excess {e}/yr geom) · max drawdown {m}
@@ -864,6 +864,8 @@ details   run.details() · nexusbt backtest … --full
 10. **Prices not positive** (4.4, #874): `prices not positive {p}` appears on the `data` line when the read found bars whose price it read as no price, p being their count in `data.no_price`; it is left out when p = 0.
 11. **Delisted in the period** (5.7, #874): `delisted {d} of {u} in the period` is always on the `data` line, zero included, d and u being the 5.7 row's numbers; no threshold is set, the count is shown and the reader judges.
 12. **The capital** (the owner, 2026-12-02, #920): the first line ends with the run's capital, the resolved `defaults.capital`, as `capital {amount} {base_ccy}` with the amount in that currency's form (KRW an integer with commas, USD two decimals), and ` (default)` after it where the value's place in the manifest's `config` is `default` (3.11); a capital given at any other place has no mark. No line is added; the details' `period` line carries the same text.
+
+13. **The period asked for** (the owner, 2026-12-02, #920): where the period a person asked for is not the period valued, the first line's parentheses say so after the decisions: ` · asked from {start}` where only the start differs, ` · asked to {end}` where only the end does, ` · asked {start} → {end}` where both do, with the dates as given (the manifest `config`'s `defaults.start` and `defaults.end`). A date that equals the valued one, one nobody gave (its place is `default`) or one given as `start` or `latest` adds nothing. A start on a day that is not a session is valued from the next session and reads `asked from` the day given.
 
 **Small values** [#874, the owner 2026-11-28]: a ratio printed as a percentage keeps the one decimal of the rule above (`9.4%`), and a value that is not 0 but would print as `0.0%` (its absolute size below 0.05%) is printed with two significant digits instead (`0.00004` → `0.0040%`, `−0.0003` → `−0.030%`), so a non-zero value never reads as `0.0%`; an exact 0 is `0.0%`. Stored values stay unrounded float64. Test G-137.
 
@@ -898,7 +900,7 @@ The details print these lines, in this order:
 ```
 {name}   run {run_id}   study: {study}  candidate #{k} ({N} candidates in study)
 data {snapshot_id}{ · dropped bars: unknown instrument {a}, not a session {b}} · code {graph_hash6} (git {sha}, {clean|dirty}) · params {k=v, …}   (the `dropped bars` part only when not zero, 4.4 step 5) [#866]
-period {start} → {end} · segment {segment} · base {base_ccy} · clock {clock} · sleeves KR {w}/US {w}
+period {start} → {end} · segment {segment} · base {base_ccy} · capital {amount} {base_ccy}{ (default)} · clock {clock} · sleeves KR {w}/US {w}
 execution {order} at next {open|close} · costs {profile}{ (provisional) } · markets {KR: rules KR@1 | ZZ: untested market rules}
 benchmark {index} ({TR|PR}, {cap|equal|…}-weighted) · portfolio weighting {equal|value|inverse_vol}
 {shorting: on · borrow {bp}/yr KR {a} US {b} · collateral {m} · no borrow-availability data; uptick rule not modeled}   (only when shorting is on)

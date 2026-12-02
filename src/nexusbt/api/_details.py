@@ -1,0 +1,199 @@
+"""The details of a Run's first screen (spec 3.9, "The details print these lines, in this
+order"; T3.13d, #920): `Run.details()` and what `nexusbt backtest … --full` prints after the
+headline. Every line of the template is here, in its order, or is absent only where 3.9 says
+the line is conditional; a place whose source is not built yet is printed in the not-built
+form with its ticket (3.9, #858), and the headline's `lines not built` counts those of both
+(rule 1). Read from the Run's `metrics`, manifest and folder; nothing is recomputed."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
+
+from nexusbt.api._headline import UNDER_ONE_YEAR, _name, _row, not_built_places
+from nexusbt.api._text import count, decimals, figure, money, pct
+from nexusbt.api._text import not_built as not_built_form
+from nexusbt.research._metrics import Value
+
+if TYPE_CHECKING:
+    from nexusbt.api import Run
+
+#: What each place waits for: its ticket, or the issue where none is cut (3.9 rule 3). `T3.13d`
+#: is this ticket's own, for the lines a later piece of it builds.
+WAITS = {
+    "study": "T2.9", "costs": "T3.8", "benchmark": "T4.6", "cash": "T4.19", "gross": "T3.13b",
+    "relative": "T4.12", "sensitivity": "T3.13b", "scenarios": "T3.13a", "family": "T2.9",
+    "orders": "T3.13d", "dividends": "T3.13d", "reconciled": "T3.13a",
+}  # fmt: skip
+#: The sentences `_record.assumptions` writes for what the details print in their own form.
+_OWN = frozenset({
+    "immediate settlement research model", "intraday sale proceeds usable from close phase",
+    "longs fully cash-funded; no margin loan", "dividends pre-withholding", "no fill cap",
+    "no costs and no statutory charges included",
+})  # fmt: skip
+_CASH_RATE = "cash interest not booked"
+
+
+def _later(place: str) -> str:
+    return not_built_form(WAITS[place])
+
+
+def _dropped(data: Mapping[str, Any]) -> str:
+    """` · dropped bars: unknown instrument {a}, not a session {b}`, only when not zero (4.4
+    step 5, #866)."""
+    names = {"unknown_instrument": "unknown instrument", "not_a_session": "not a session"}
+    found: dict[str, int] = {}
+    for row in data.get("dropped", []):
+        found[row["cause"]] = found.get(row["cause"], 0) + row["count"]
+    parts = [f"{names.get(c, c.replace('_', ' '))} {count(n)}" for c, n in sorted(found.items())]
+    return f" · dropped bars: {', '.join(parts)}" if parts else ""
+
+
+def _code(run: Run) -> str:
+    """The git state the run kept in `source/git.json`: its head and whether it was clean."""
+    if run.path is None:
+        raise ValueError("details need the run's folder")
+    kept = json.loads((run.path / "source" / "git.json").read_text(encoding="utf-8"))
+    if not kept.get("head"):
+        return "git none"
+    return f"git {kept['head'][:7]} ({'dirty' if kept.get('status') else 'clean'})"
+
+
+def _params(manifest: Mapping[str, Any]) -> str:
+    given = manifest["params"]
+    return ", ".join(f"{k}={given[k]}" for k in sorted(given)) or "none"
+
+
+def _period(manifest: Mapping[str, Any], span: tuple[Any, Any]) -> str:
+    resolved = manifest["resolved_defaults"]
+    ccy = resolved["base_ccy"]
+    setting = manifest["config"]["defaults.capital"]
+    mark = " (default)" * (setting["place"] == "default")
+    sleeves = "/".join(f"{m} {pct(w)}" for m, w in resolved["sleeves"].items())
+    return (
+        f"period {span[0].isoformat()} → {span[1].isoformat()} · segment {manifest['segment']}"
+        f" · base {ccy} · capital {money(setting['value'], ccy)} {ccy}{mark}"
+        f" · clock {resolved['clock']} · sleeves {sleeves}"
+    )
+
+
+def _markets(manifest: Mapping[str, Any]) -> str:
+    said = {m: v["rules_pack"] for m, v in manifest["markets"].items()}
+    return " · ".join(
+        f"{m}: " + ("untested market rules" if pack == "untested" else f"rules {pack}")
+        for m, pack in said.items()
+    )
+
+
+def _assumptions(manifest: Mapping[str, Any]) -> str:
+    """3.9's `assumptions` line, the items a thin backtest has (5.6.11, 5.6.11a, #313): the
+    cash item (a rate other than 0 is booked by nothing yet), dividends before withholding,
+    and before tax, settlement, the fill cap, and what the data added (the calendar rows
+    inferred from bar dates, the lots, the fallbacks, the probe the run did not make)."""
+    rate = manifest["sim_config"]["cash_rate_bps"]
+    cash = "cash earns 0%" if not rate else f"cash {_later('cash')}"
+    tax = "pre-tax" if manifest["config"]["taxes.profile"]["value"] == "none" else "taxes booked"
+    own = [cash, "dividends pre-withholding", tax, "immediate settlement", "no fill cap"]
+    gross = f"gross {_later('gross')}"
+    said = manifest["assumptions"]
+    extra = [s for s in said if s not in _OWN and not s.startswith(_CASH_RATE)]
+    return "assumptions  " + " · ".join([*own, gross, *extra])
+
+
+def _overridden(manifest: Mapping[str, Any]) -> str:
+    """3.11: `overridden {n}: {key} {value} ({place}) over {value} ({place}) · …`."""
+    found = manifest["config_overrides"]
+    if not found:
+        return "overridden   none"
+    each = [
+        f"{o['key']} {o['value']} ({o['place']}) over "
+        + " over ".join(f"{r['value']} ({r['place']})" for r in o["replaced"])
+        for o in found
+    ]
+    return f"overridden   {len(found)}: " + " · ".join(each)
+
+
+def _table(got: Mapping[str, Value]) -> list[str]:
+    """The metric table, the net column; the gross, per-sleeve and benchmark columns wait for
+    their tickets, said once below it."""
+    rows = [("CAGR", figure(got["cagr"])), ("vol", figure(got["volatility"])),
+            ("Sharpe", figure(got["sharpe"], "dec2")),
+            ("max drawdown", figure(got["max_drawdown"]))]  # fmt: skip
+    return ["", f"{'':22}net", *(f"{name:<22}{text}" for name, text in rows)]
+
+
+def _wide(label: str, text: str) -> str:
+    """A row of the table-like part: its label in 22 columns, then its text."""
+    return f"{label:<22}{text}"
+
+
+def _turnover(turnover: Value, short: bool) -> str:
+    if turnover.value is None:
+        return _wide("turnover / year", figure(turnover))
+    text = f"{decimals(turnover.value, 1)}x"
+    return _wide("turnover / year", text + (" over the period (under one year, 5.7)" * short))
+
+
+def lines(run: Run) -> list[str]:
+    """The details, a line each (the table's rows are lines too), in 3.9's order."""
+    manifest, metrics = run.manifest, run.metrics
+    if manifest is None or metrics is None or run.path is None:
+        raise ValueError("details need the manifest, the folder and the metrics of a backtest")
+    names = ("period_return", "cagr", "volatility", "sharpe", "sharpe_se", "max_drawdown",
+             "turnover")  # fmt: skip
+    got = {n: _row(metrics, n) for n in names}
+    span = (metrics.column("period_first")[0].as_py(), metrics.column("period_last")[0].as_py())
+    short = got["cagr"].reason == UNDER_ONE_YEAR
+    sessions = int(metrics.column("n_valid")[0].as_py())
+    data = manifest["data"]
+    sim = manifest["sim_config"]
+    out = [
+        f"{_name(manifest)}   run {run.run_id}   study: {_later('study')}",
+        f"data {manifest['snapshot_id']}{_dropped(data)} · code {_code(run)}"
+        f" · params {_params(manifest)}",
+        _period(manifest, span),
+        f"execution market at next {sim['at']} · costs {_later('costs')}"
+        f" · markets {_markets(manifest)}",
+        f"benchmark {_later('benchmark')} · portfolio weighting equal",
+        _assumptions(manifest),
+        _overridden(manifest),
+        *_table(got),
+    ]
+    if short:  # 3.9 rule 8: the form 5.7 gives under one year
+        text = pct(got["period_return"].value or 0)
+        under = f"return {text} {span[0].isoformat()} → {span[1].isoformat()}, not annualised"
+        under += " · CAGR n/a (under one year)"
+        under += f" · vol, Sharpe: under one year: {count(sessions)} sessions"
+        out.append(_wide("under one year", under))
+    out += [
+        _wide("gross · benchmark", f"{_later('gross')} · {_later('benchmark')}"),
+        _turnover(got["turnover"], short),
+        _wide("cost drag / year", _later("scenarios")),
+        _wide("cost sensitivity", _later("sensitivity")),
+        _wide("holdings (median)", _later("scenarios")),
+        _wide("vs benchmark", _later("relative")),
+        _wide("target gap (median)", _later("scenarios")),
+        _wide("signal-weight corr", _later("scenarios")),
+        "",
+        _wide("exits while held", _later("scenarios")),
+        _wide("hypothetical exits", _later("scenarios")),
+        _wide("orders", _later("orders")),
+        _wide("dividends", _later("dividends")),
+        _wide("PSR(0) / DSR / MinTRL", _later("scenarios")),
+        _wide("family", _later("family")),
+        f"evaluation research data · comparison set: {_later('family')}",
+        f"warnings {count(sum(data['warnings'].values()))} (run.warnings) · data fallbacks "
+        f"{len(data['fallbacks'])} · reconciled: {_later('reconciled')}",
+    ]
+    return out
+
+
+def details(run: Run) -> str:
+    """`Run.details()`: the details block of 3.9."""
+    return "\n".join(lines(run))
+
+
+def not_built_count(run: Run) -> int:
+    """The details' places printed in the not-built form, for the headline's count."""
+    return sum(map(not_built_places, lines(run)))
