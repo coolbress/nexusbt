@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from nexusbt import api
 from nexusbt.accounting import AccountState
-from nexusbt.api import _backtest, _inputs, _record, _rerun
+from nexusbt.api import _backtest, _inputs, _orders, _record, _rerun
 from nexusbt.api._prepare import prepare
 from nexusbt.config._places import Place
 from nexusbt.contracts import ID_COLUMN, CollateralWarning, PinsPolicy
@@ -138,6 +138,7 @@ def run_backtest(
             kept["dropped"] = [dict(r) for r in dropped]
         gone, universe = delisted_in_period(opened, held, valued.dates[0], valued.dates[-1])
         kept["delisted_in_period"] = {"delisted": gone, "universe": universe}  # always (5.7)
+        kept["orders"] = _orders.counts(result)  # the details' `orders` line (3.9, #920)
         info = opened.markets[market]
         txn.set_manifest(dict(got.fields) | {
             "kind": "backtest", "snapshot_id": opened.id,

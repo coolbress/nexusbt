@@ -11,8 +11,9 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import types
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -28,12 +29,14 @@ import nexusbt_tds
 from nexusbt.accounting import AccountState
 from nexusbt.accounting._actions import add_row
 from nexusbt.api import _inputs
+from nexusbt.api import _orders as orders
 from nexusbt.api._backtest import Series, series
 from nexusbt.api._prepare import prepare
 from nexusbt.api._record import masked_text
 from nexusbt.api._run import run_backtest
 from nexusbt.data._capabilities import FallbackRecord
 from nexusbt.execution import SimConfig, SimResult, StepResult, simulate
+from nexusbt.execution._orders import OrderEvent, Status
 from nexusbt.research._metrics import excess_rate
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.actions import resolve
@@ -1082,3 +1085,121 @@ def test_the_first_line_says_what_was_asked_where_it_differs(flat: Path, project
     assert "asked" not in same  # given and equal to the period valued
     default = str(backtested(flat, start="2019-01-07", end="2019-01-11")).splitlines()[0]
     assert "asked" not in default
+
+
+# The details' `orders` line (3.9; T3.13d, #920 Decision 5).
+
+
+def orders_of(*steps: Sequence[tuple[Any, ...]]) -> Any:
+    """The result of a run, as far as `orders.counts` reads it: each step is the events of one
+    session, as `(order_seq, kind, reason, qty, status after, price)`."""
+    made = [
+        types.SimpleNamespace(events=[(None, OrderEvent(s, k, r, q, Status[st], price=p))
+                                      for s, k, r, q, st, p in events])
+        for events in steps
+    ]  # fmt: skip
+    return types.SimpleNamespace(steps=made)
+
+
+def test_orders_line_counts_halt_and_cash_trim_by_how_each_order_ended() -> None:
+    """Decision 5's example, and a halt: A asks 100 and fills 100 (filled); B fills 60, is held
+    back by the cap for 40 and expires (partial, `capacity 0/1`); C has 40 cut for cash at
+    50,000 and fills the other 60 (partial, and `insufficient_cash 1, 2,000,000 KRW`); D is
+    halted, then expires with nothing filled (expired, `halted 1/0`); E is rejected (none of
+    the four)."""
+    new = [(n, "ACCEPTED", None, 100, "ACCEPTED", float("nan")) for n in range(5)]
+    day = [
+        (0, "fill", None, 100, "FILLED", 1.0),
+        (1, "fill", None, 60, "PARTIALLY_FILLED", 1.0),
+        (1, "blocked", "capacity", 40, "PARTIALLY_FILLED", float("nan")),
+        (1, "EXPIRED", "day_end", 40, "EXPIRED", float("nan")),  # the expiry keeps the cause
+        (2, "fill", None, 60, "PARTIALLY_FILLED", 1.0),
+        (2, "qty_cancelled", "insufficient_cash", 40, "CANCELLED", 50_000.0),
+        (3, "blocked", "halted", 100, "ACCEPTED", float("nan")),
+        (3, "EXPIRED", "day_end", 100, "EXPIRED", float("nan")),
+        (4, "REJECTED", "no_instrument", 0, "REJECTED", float("nan")),
+    ]
+    got = orders.counts(orders_of(new, day))
+    assert {
+        k: got[k] for k in ("filled", "partial", "expired", "cancelled", "rejected", "open")
+    } == {"filled": 1, "partial": 2, "expired": 1, "cancelled": 0, "rejected": 1, "open": 0}
+    assert got["insufficient_cash"] == {"orders": 1, "amount": 2_000_000.0}
+    assert got["not_filled"] == {
+        "capacity": [0, 1],
+        "halted": [1, 0],
+        "insufficient_cash": [0, 1],
+        "no_instrument": [1, 0],  # E's rejection is a reason too (5.6.2's table)
+    }  # u / p
+    assert orders.line(got, "KRW") == (
+        "filled 1 · partial 2 · expired 1 · cancelled 0 (insufficient_cash 1, 2,000,000 KRW)"
+        " · not filled: capacity 0/1, halted 1/0, insufficient_cash 0/1, no_instrument 1/0"
+        " · ψ-bound fills 0/3 · suppressed: small 0, band 0"
+    )  # fmt: skip
+
+
+def test_orders_line_names_the_five_largest_reasons_and_none_when_all_filled() -> None:
+    """3.9: `not filled` lists at most five names, the largest first (ties by name), and reads
+    `none` when every order filled; a run that ordered nothing reads zeros."""
+    names = ["halted", "missing_bar", "no_trade", "no_open", "limit_up", "limit_down"]
+    steps = [[(n, "blocked", name, 1, "ACCEPTED", 1.0) for n, name in enumerate(names)],
+             [(0, "blocked", "halted", 1, "ACCEPTED", 1.0)]]  # fmt: skip
+    got = orders.counts(orders_of(*steps))
+    shown = orders.line(got, "KRW").split("not filled: ")[1].split(" · ")[0]
+    assert shown == "halted 2/0, limit_down 1/0, limit_up 1/0, missing_bar 1/0, no_open 1/0"
+    nothing = orders.line(orders.counts(orders_of()), "KRW")
+    assert nothing == (
+        "filled 0 · partial 0 · expired 0 · cancelled 0 (insufficient_cash 0, 0 KRW)"
+        " · not filled: none · ψ-bound fills 0/0 · suppressed: small 0, band 0"
+    )  # fmt: skip
+
+
+def test_the_orders_line_of_a_run_is_read_from_its_manifest(tmp_path: Path, project: Path) -> None:
+    """The details' `orders` line of a real run (moving prices, a capital too small for every
+    buy): cash cut some orders, and the line is the manifest's `data.orders`, nothing else."""
+    moving = make_snapshot(tmp_path / "moving", preset="small", markets=("KR",), n_kr=4,
+                           start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    given = {"defaults": {"capital": 10_000_000, "start": "2019-01-07", "end": "2019-03-28"}}
+    done = backtested(moving, settings=given)
+    found = done.manifest["data"]["orders"]
+    assert found["insufficient_cash"]["orders"] > 0
+    assert found["not_filled"]["insufficient_cash"]
+    line = next(x for x in done.details().splitlines() if x.startswith("orders"))
+    assert line.split(maxsplit=1)[1].strip() == orders.line(found, "KRW")
+    assert "n/a" not in line  # the place is built
+
+
+def test_a_halted_session_is_counted_under_halted(
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """5.6.5: a session whose bars say `halted` blocks the order due on it; the line counts the
+    (order, session) pair under `halted`."""
+    root = tmp_path / "halted"
+    shutil.copytree(flat, root)
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    for dataset in data["datasets"]:
+        if dataset["name"] != "bars_1d":
+            continue
+        for f in dataset["files"]:
+            table = pq.read_table(part := root / f["path"])
+            day = table["session_date"].to_pylist()
+            was = table["obs_status"].to_pylist()
+            # the monthly decision of 31 January fills at the open of 1 February
+            gone = dt.date(2019, 2, 1)
+            status = ["halted" if d == gone else s for d, s in zip(day, was, strict=True)]
+            at = table.schema.get_field_index("obs_status")
+            pq.write_table(table.set_column(at, "obs_status", pa.array(status)), part)
+            f.update(bytes=part.stat().st_size)
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+    # one decision in the window, so that no newer decision replaces the orders the same
+    # session: that session's reason is then the halt, not `replaced`
+    once = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
+                       rebalance=nx.monthly(), portfolio=nx.top(2))  # fmt: skip
+    window = {"start": "2019-01-07", "end": "2019-02-08"}
+    given = {"defaults": window, "data": {"path": str(root)}}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        done: Any = run_backtest(once, given, {})
+    found = done.manifest["data"]["orders"]
+    assert found["not_filled"] == {"halted": [2, 0]}  # the two orders, that one session
+    assert (found["filled"], found["partial"], found["cancelled"]) == (2, 0, 0)  # filled next day

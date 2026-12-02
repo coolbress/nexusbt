@@ -11,6 +11,7 @@ import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from nexusbt.api import _orders
 from nexusbt.api._headline import UNDER_ONE_YEAR, _name, _row, not_built_places
 from nexusbt.api._text import count, decimals, figure, money, pct
 from nexusbt.api._text import not_built as not_built_form
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
 WAITS = {
     "study": "T2.9", "costs": "T3.8", "benchmark": "T4.6", "cash": "T4.19", "gross": "T3.13b",
     "relative": "T4.12", "sensitivity": "T3.13b", "scenarios": "T3.13a", "family": "T2.9",
-    "orders": "T3.13d", "dividends": "T3.13d", "reconciled": "T3.13a",
+    "dividends": "T3.13d", "reconciled": "T3.13a",
 }  # fmt: skip
 #: The sentences `_record.assumptions` writes for what the details print in their own form.
 _OWN = frozenset({
@@ -178,7 +179,7 @@ def lines(run: Run) -> list[str]:
         "",
         _wide("exits while held", _later("scenarios")),
         _wide("hypothetical exits", _later("scenarios")),
-        _wide("orders", _later("orders")),
+        _wide("orders", _orders.line(data["orders"], manifest["resolved_defaults"]["base_ccy"])),
         _wide("dividends", _later("dividends")),
         _wide("PSR(0) / DSR / MinTRL", _later("scenarios")),
         _wide("family", _later("family")),
