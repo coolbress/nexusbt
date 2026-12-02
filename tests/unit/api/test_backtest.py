@@ -989,7 +989,7 @@ def backtested(
 
 def test_details_and_full_print_the_details_after_the_headline(flat: Path, project: Path) -> None:
     """`Run.details()` is the details of 3.9, in its order, the run's id on the first line;
-    the headline's last line points to it. (`--full` is the command line's, in test_backtest_command.)"""
+    the headline's last line points to it. (`--full` is tested in test_backtest_command.)"""
     done = backtested(flat)
     got = done.details().splitlines()
     assert re.fullmatch(r"\w+ {3}run \S+ {3}study: n/a \(not built yet; .*", got[0])
