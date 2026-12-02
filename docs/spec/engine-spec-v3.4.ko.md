@@ -1062,7 +1062,7 @@ write: orders.to_csv("orders/{date}.csv")   apply to paper book: nx.fill(book, o
 | `[data] history_mode` | str | `"economic"` | v1은 economic만. `"system"`이면 `CapabilityError` | 11.5, OI-08 |
 | `[defaults] universe` | str | `"all"` | 스냅숏 `markets` 키를 `+`로 이은 것 또는 `"all"`(스냅숏의 규칙 팩 있는 모든 시장) | |
 | `[defaults] base_ccy` | str | 첫 시장(`markets` 키 UTF-8 바이트 순 첫째)의 통화(KR+US 패키지면 `"KRW"`) | ISO 4217; 다른 시장 통화에서 이 통화로 가는 환율 계열이 있어야 | Q1 |
-| `[defaults] capital` | float | `1_000_000_000` | > 0, base_ccy 단위 | |
+| `[defaults] capital` | float | 기준 통화별: `1_000_000_000`(KRW), `1_000_000`(USD) | > 0, base_ccy 단위 | 이 표에 없는 기준 통화이고 자본금도 주지 않으면 `[defaults] capital`과 그 통화를 이름 댄 E16이며, 아무것도 짐작하지 않는다. 둘은 같은 규모(1,000,000,000 KRW는 약 700,000 USD)여서 두 시장에서 주 단위 반올림이 비슷하게 작용한다(주인, 2026-12-02, #1013). |
 | `[defaults] start` | date | `"1995-01-01"` | | |
 | `[defaults] end` | date | `"latest"` | ≥ start | |
 | `[defaults] clock` | str | `"<첫 시장>_close"`(첫 시장 = `markets` 키 UTF-8 바이트 순 첫째; KR+US 패키지면 `"KR_close"`; 해석값을 매니페스트에 고정) | `"<MARKET>_close"`(MARKET은 스냅숏 `markets` 키) / market_local (`utc:HH:MM` 예약, E18) | 9.0 Q23, Q1, SC-25 |
