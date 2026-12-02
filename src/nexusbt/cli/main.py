@@ -48,7 +48,7 @@ COMMANDS: tuple[tuple[str, str], ...] = (
 _NOT_BUILT = {
     "--scenarios": "append", "--offsets": "append", "--preview": "store_true",
     "--method": "append", "--method-opt": "append", "--grid": "append",
-    "--save-detail": "store_true", "--full": "store_true",
+    "--save-detail": "store_true",
 }  # fmt: skip
 
 #: `demo`'s reproduction: the sample engine bug of 6.6 E46.
@@ -94,6 +94,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         run.add_argument(flag, metavar=flag[2:].upper())
     run.add_argument("--set", action="append", default=[], metavar="k=v")
     run.add_argument("--no-scenarios", action="store_true")
+    run.add_argument("--full", action="store_true")  # 3.9: the details after the headline
     for flag, action in _NOT_BUILT.items():  # taken by name, not "unrecognized" (exit code 2)
         run.add_argument(flag, action=action)
     commands.add_parser("bugreport", help="bundle a run for a bug report").add_argument("run_id")
@@ -151,7 +152,7 @@ def _run(args: argparse.Namespace) -> int:
         # #637: after "environment differs (…); ", outputs differ beyond the tolerance is 4 too
         differ = "outputs differ" in str(run.comparison)
         return 4 if differ and not args.new_snapshot else 0
-    if args.command == "backtest":  # 3.10; Decisions 21, 42, 43 of #919: one line, `run {id}`
+    if args.command == "backtest":  # 3.10; Decisions 42 and 43 of #919; #920 Decision 4
         if stops := [f for f in _NOT_BUILT if getattr(args, f[2:].replace("-", "_"))]:
             raise NotImplementedError(
                 f"nexusbt backtest {' '.join(stops)}: not built yet (its ticket is in spec 10.1)"
@@ -159,6 +160,10 @@ def _run(args: argparse.Namespace) -> int:
         run = backtest_file(args.target, sets=args.set, segment=args.segment, start=args.start,
                             end=args.end, preset=args.preset,
                             no_scenarios=args.no_scenarios)  # fmt: skip
+        # 3.9, #920 Decision 4: the headline, with `--full` the details, then the run's id last
+        print(run)
+        if args.full:
+            print(f"\n{run.details()}")
         print(f"run {run.run_id}")
         return 0
     raise NotImplementedError(f"nexusbt {args.command}: not built yet (its ticket is in spec 10.1)")
