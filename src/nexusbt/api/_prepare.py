@@ -89,11 +89,11 @@ def _user_functions(strategy: Strategy) -> int:
 
 def _settings(
     strategy: Strategy, run: Sequence[tuple[Place, Mapping[str, Mapping[str, Any]]]]
-) -> tuple[Config, Snapshot, str]:
-    """The settings of 3.11's places, the run's market, and the snapshot they name, opened
-    for `backtest` and for that market: E18 where it has no rules pack and
-    `[markets] allow_untested` is off (4.4 step 4), and a `decimal_ratio` reads its rows
-    alone. The file is the working folder's, in a rerun the one its `source/` keeps."""
+) -> tuple[Config, Snapshot, list[str]]:
+    """The settings of 3.11's places, the markets the strategy names (the run's is the first)
+    and the snapshot they name, opened for `backtest` and for the first: E18 where it has no
+    rules pack and `[markets] allow_untested` is off (4.4 step 4), and a `decimal_ratio` reads
+    its rows alone. The file is the working folder's, in a rerun the one its `source/` keeps."""
     here = Path("nexusbt.toml") if Path("nexusbt.toml").is_file() else None
     path = _rerun.config_file() or here
     layers: dict[str, Any] = {"strategy": _inputs.strategy_layer(strategy),
@@ -105,17 +105,17 @@ def _settings(
     except SnapshotError as unread:
         _rerun.not_opened(unread, source.path)
         raise
-    market = ""
+    markets = [""]
     if declared:  # a package that declares none fails the open's check
         config = _load_layers(path, markets=declared, **layers)
         named = cast("Snapshot", SimpleNamespace(markets=declared))
-        market = _inputs.market_of(strategy, named, config)
-        source = dataclasses.replace(DataConfig.from_config(config), markets=(market,))
+        markets = _inputs.markets_of(strategy, named, config)
+        source = dataclasses.replace(DataConfig.from_config(config), markets=(markets[0],))
     needed = CapabilityRequest(frozenset({"backtest"}))
     exact = _rerun.ACTIVE is not None  # a rerun reads at least each file's sha256 (3.8)
     opened = _rerun.open_data(source, sha256=exact, required=needed)
     _rerun.check_snapshot(opened)
-    return config, opened, market
+    return config, opened, markets
 
 
 def _sleeve(config: Config, market: str) -> None:
@@ -163,7 +163,17 @@ def prepare(
     command line's `--set`s, a second layer of it. A base currency other than the market's
     stops: nothing converts yet."""
     layers = [(place, given), *([(place, also)] if also else [])]
-    config, opened, market = _settings(strategy, layers)
+    config, opened, markets = _settings(strategy, layers)
+    market = markets[0]
+    knobs = _knobs.loop_knobs(config, market)
+    outside = []
+    if len(markets) > 1:
+        rest = ", ".join(markets[1:])
+        outside.append(("a second market", f"a second market is asked for ({rest}) but this"
+                        f" version runs one market, {market}"))  # fmt: skip
+    outside += [(f"Strategy {s}=", f"Strategy({s}=) is set but this version does not apply it")
+                for s in ("costs", "execution") if getattr(strategy, s) is not None]  # fmt: skip
+    refuse_unapplied(knobs, thin=True, also=outside)  # Decision 46: all of them, before the run
     _refuse_unread(config)
     _sleeve(config, market)
     info = opened.markets[market]
@@ -177,8 +187,6 @@ def prepare(
         )
     rows = _inputs.period(config, opened.calendar(market))
     grid = _inputs.decisions(strategy, opened, config, market, rows)
-    knobs = _knobs.loop_knobs(config, market)
-    refuse_unapplied(knobs)
     _inputs._size(strategy, params)  # E16 for a name or a value that is no parameter's
     resolved = {name: params.get(name, p.default) for name, p in strategy.params.items()}
     sim = _record.sim_config(knobs, config, market)

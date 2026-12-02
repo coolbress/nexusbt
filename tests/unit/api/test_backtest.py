@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -662,6 +663,45 @@ def test_what_backtest_does_not_take_yet(flat: Path, project: Path) -> None:
         called(flat, snapshot=opened)
     assert str(held.value) == "backtest does not take an opened Snapshot yet: give its path"
     assert not (project / "runs").exists()
+
+
+def test_outside_thin_backtest_E18(  # noqa: N802 - plan T3.13c's name
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """#919 Decision 46: a second market, a limit order and a cost setting (and a strategy's
+    `costs=`) are one E18 before the run, each named; the boundary is `none` and the default."""
+    two = make_snapshot(tmp_path / "two", preset="small", markets=("KR", "US"), n_kr=2, n_us=2,
+                        start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    both = nx.Strategy(universe=nx.universe("KR+US"), signal=nx.Price.close.latest,
+                       rebalance=nx.daily(), portfolio=nx.top(2), costs="mine")  # fmt: skip
+    days = {"start": "2019-01-07", "end": "2019-01-11"}
+    given = {"defaults": days, "data": {"path": str(two)}, "execution": {"order": "limit"},
+             "costs": {"profile": "realistic"}}  # fmt: skip
+    with pytest.raises(c.CapabilityError) as stopped:
+        run_backtest(both, given, {})
+    text = str(stopped.value)
+    for named in (
+        "a second market is asked for (US)",
+        "Strategy(costs=) is set",
+        "order_type='limit'",
+        "cost_profile='realistic'",
+    ):
+        assert named in text
+    assert not (project / "runs").exists()  # a refusal records nothing: no row, no pin
+    kr: dict[str, Any] = {"defaults": days, "data": {"path": str(flat)}}
+    for costs, named in [
+        ({"sensitivity": [0, 1]}, "cost_sensitivity=(0, 1)"),
+        ({"profile": "realistic"}, "cost_profile='realistic'"),
+    ]:
+        with pytest.raises(c.CapabilityError, match=re.escape(named)):
+            run_backtest(strategy(), kr | {"costs": costs}, {})
+    assert not (project / "runs").exists()
+    with warnings.catch_warnings():  # the package has no data root: E30, `retention`
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        for costs in ({}, {"profile": "none"}):  # no cost is what the thin backtest runs
+            run_backtest(strategy(), kr | {"costs": costs}, {})
+    assert len(sealed(project)) == 2
 
 
 def test_no_cash_interest_is_booked_whatever_the_rate(
