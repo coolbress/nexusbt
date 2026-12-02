@@ -728,6 +728,29 @@ def _by_name(entries: object) -> dict[str, Any]:  # tds.json `columns`, `partiti
     return {str(e["name"]): e.get("type") for e in items if isinstance(e, dict) and "name" in e}
 
 
+def column_types(root: Path, rel: str, ds: Mapping[str, Any]) -> list[Finding]:
+    """S002 and S004 of one file's columns, from its footer alone: the types the engine
+    refuses to read at open at every level (engine specification 4.4). A column of Arrow's
+    `null` type holds no value, so it gives no number to widen: it is left out (#919, 49).
+    Only the value columns (`f64`) and the instants are looked at, as that decision says."""
+    from .hash import resolved_columns
+    from .schemas.verify import load_schemas
+
+    schema = load_schemas().get(str(ds.get("kind")))
+    meta = pq.ParquetFile(root / rel).metadata
+    arrow, declared = meta.schema.to_arrow_schema(), _by_name(ds.get("columns"))
+    columns = resolved_columns(ds, schema.columns) if schema is not None else []
+    return [
+        f
+        for c in columns
+        if c.name in arrow.names
+        and not pa.types.is_null(arrow.field(c.name).type)
+        and (c.type or declared.get(c.name)) in _UNITS | {"f64": None}
+        for f in _check_column(meta, arrow, c, False, declared.get(c.name), set())
+        if f.code in ("TDS-S002", "TDS-S004")
+    ]
+
+
 def _check_declared(ds: Mapping[str, Any], schema: Any) -> list[Finding]:
     """S002 of each tds.json `columns[].type` that differs from the type the schema file states.
 

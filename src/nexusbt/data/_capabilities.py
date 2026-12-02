@@ -27,7 +27,7 @@ from nexusbt.data._block import gone as _gone
 from nexusbt.data._coverage import BarsExtent
 from nexusbt.data._datasets import chosen, dataset, doubled
 from nexusbt.data._datasets import layer as _layer
-from nexusbt_tds.check import Finding
+from nexusbt_tds.check import Finding, column_types
 from nexusbt_tds.manifest import Manifest
 from nexusbt_tds.profiles import PROFILES, meets, profile_id
 from nexusbt_tds.profiles import TRADED as EQUITIES  # the asset classes
@@ -352,6 +352,7 @@ def _breaks_profile(
     files = [(folder / f["path"], pq.ParquetFile(folder / f["path"]).metadata)
              for f in bars["files"]]  # fmt: skip
     _same_columns(data, bars, files)
+    _wrong_types(folder, data, bars)
     lacks = functools.cache(functools.partial(_no_value, files))
     try:
         lacking = [(c, why) for c, why in need.items() if lacks(c)]
@@ -406,6 +407,24 @@ def _names_traded(folder: Path, instruments: Mapping[str, Any] | None, files: Fo
             if pc.any(pc.is_in(ids, value_set=want)).as_py():
                 return True
     return False
+
+
+def _wrong_types(folder: Path, data: Mapping[str, Any], bars: Mapping[str, Any]) -> None:
+    """E14 at open, at every level of `data.verify`, for a bars column whose type is not TDS's
+    (S002, S004): refused, not widened and used (#875; #919 Decision 47). Only the footers."""
+    for f in bars["files"]:
+        if found := column_types(folder, f["path"], bars):
+            code, message = found[0].code, found[0].message
+            raise SnapshotError(
+                what=f"a bars column is not the TDS type: {message} ({code})",
+                where=f"dataset {bars['name']}, file {f['path']}, column {message.split()[0]}",
+                why="a wrong type is refused when the package is opened, not widened and used "
+                    "(4.4 step 3)",
+                fix=f"write the column in the TDS type; tds check {folder} --level schema names "
+                    "every column of the package that is not",
+                more="spec 4.4 and TDS 3.2",
+                layer=_layer(data, str(bars["name"])),
+            )  # fmt: skip
 
 
 def _same_columns(data: Mapping[str, Any], bars: Mapping[str, Any], files: Footers) -> None:

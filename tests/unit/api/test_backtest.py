@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import warnings
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -758,3 +759,54 @@ def test_manifest_lists_rows_not_checked_at_the_default_level(flat: Path, projec
     assert {"TDS-S001", "TDS-D001", "TDS-V001"} <= set(left)
     assert sorted(data["unchecked"]) == sorted(left)  # all of them, not a few
     assert {p["result"] for p in data["profiles"].values()} == {"not_checked"}
+
+
+def retyped(flat: Path, at: Path, change: Any) -> Path:
+    """A copy of `flat` whose `bars` files are `change` of each table."""
+    root = shutil.copytree(flat, at)
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    for f in next(d for d in data["datasets"] if d["kind"] == "bars")["files"]:
+        table = change(pq.read_table(part := root / f["path"]))
+        pq.write_table(table, part)
+        f.update(bytes=part.stat().st_size, rows=table.num_rows)
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+    return root
+
+
+def refused_at_the_open(root: Path, project: Path, said: str) -> None:
+    """E14 at the open, at the default level, for a backtest, a pipeline and `screen`, and
+    nothing is recorded (#919 Decision 47)."""
+    pipe = nx.Pipeline({"c": nx.Price.close.latest})
+    where = str(root)
+    calls: list[Callable[[], Any]] = [
+        lambda: run(root),
+        lambda: nx.run_pipeline(pipe, start="2019-01-07", end="2019-01-11", snapshot=where),
+        lambda: nx.screen(nx.Price.close.latest, snapshot=str(root)),
+    ]
+    for call in calls:
+        with pytest.raises(c.SnapshotError) as stopped:
+            call()
+        assert said in str(stopped.value)
+    assert not (project / "runs").exists()
+
+
+def test_close_column_float32_refused_E14(  # noqa: N802 - plan T3.13c's name
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """1000.1 stored as float32 reads as 1000.0999755859375: refused when the package is
+    opened, not widened and used."""
+    root = retyped(flat, tmp_path / "f32", lambda t: t.set_column(
+        t.schema.get_field_index("close"), "close", t["close"].cast(pa.float32())))  # fmt: skip
+    refused_at_the_open(root, project, "close is float, TDS type f64 (TDS-S002)")
+
+
+def test_tzless_time_column_refused_E14(  # noqa: N802 - plan T3.13c's name
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    def naive(table: pa.Table) -> pa.Table:
+        at = table.schema.get_field_index("ts_start")
+        return table.set_column(at, "ts_start", table["ts_start"].cast(pa.timestamp("us")))
+
+    refused_at_the_open(retyped(flat, tmp_path / "naive", naive), project,
+                        "ts_start is timestamp[us], wants UTC us (TDS-S004)")  # fmt: skip
