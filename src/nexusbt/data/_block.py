@@ -118,9 +118,12 @@ def build_block(
     # A chunk with no listed instrument opens its files too: a bar of an unknown instrument
     # dated in its span is named only by a block that opens that bar's file (#888).
     for path in _files(bars, calendar.market, dates):
-        meta = pq.read_metadata(manifest.root / path)
-        rows, cols, table, left = _cells(manifest.root / path, meta, ids, dates, wanted,
-                                         optional, (known, calendar.dates, span))  # fmt: skip
+        try:
+            meta = pq.read_metadata(manifest.root / path)
+            rows, cols, table, left = _cells(manifest.root / path, meta, ids, dates, wanted,
+                                             optional, (known, calendar.dates, span))  # fmt: skip
+        except OSError as failed:  # a file that went away after the open (G-132)
+            raise _unreadable(manifest, bars, path, failed) from failed
         dropped |= {(str(bars["name"]), cause, path, int(i)) for cause, at in left for i in at}
         if not n:  # no cell to fill
             continue
@@ -215,6 +218,24 @@ def _axis(
     meets = (listed <= given[-1]) & ~(delisted < given[0])
     ids = tuple(str(i) for i in np.array(t[ID].to_pylist(), dtype=object)[meets])
     return ids, listed[meets], delisted[meets], known, ended[meets]
+
+
+def _unreadable(
+    manifest: Manifest, bars: Mapping[str, Any], path: str, failed: OSError
+) -> SnapshotError:
+    """E14 `TDS-M004` (5.9.1, G-132): a listed file that cannot be read after the run began.
+    The run is aborted, not sealed, and nothing read before the failure is used."""
+    data, producer = manifest.data, manifest.data.get("producer")
+    said = (
+        "listed file is missing"
+        if isinstance(failed, FileNotFoundError)
+        else (f"listed file cannot be read ({type(failed).__name__})")
+    )
+    return SnapshotError.from_check(
+        path=str(manifest.root), counts={"TDS-M004": 1}, dataset=str(bars["name"]), file=path,
+        key="-", hint=said, snapshot_id=str(data["snapshot_id"]),
+        producer=str(producer.get("name", "-")) if isinstance(producer, dict) else "-",
+    )  # fmt: skip
 
 
 def _absent(manifest: Manifest, bars: Mapping[str, Any], path: str, column: str) -> SnapshotError:
