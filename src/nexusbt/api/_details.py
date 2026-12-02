@@ -12,7 +12,13 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from nexusbt.api import _orders
-from nexusbt.api._headline import UNDER_ONE_YEAR, _name, _row, not_built_places
+from nexusbt.api._headline import (
+    UNDER_ONE_YEAR,
+    _name,
+    _row,
+    not_built_places,
+    under_a_year,
+)
 from nexusbt.api._text import count, decimals, figure, money, pct
 from nexusbt.api._text import not_built as not_built_form
 from nexusbt.research._metrics import Value
@@ -189,7 +195,7 @@ def lines(run: Run) -> list[str]:
         out.append(_wide("under one year", under))
     out += [
         _wide("gross · benchmark", f"{_later('gross')} · {_later('benchmark')}"),
-        _turnover(got["turnover"], short),
+        _turnover(got["turnover"], under_a_year(span)),
         _wide("cost drag / year", _later("scenarios")),
         _wide("cost sensitivity", _later("sensitivity")),
         _wide("holdings (median)", _later("scenarios")),

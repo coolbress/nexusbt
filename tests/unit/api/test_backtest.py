@@ -962,6 +962,39 @@ def test_a_run_under_one_year_prints_the_period_return_not_a_cagr(
     assert re.search(r"turnover \d+\.\dx/yr", over)
 
 
+def test_a_run_of_one_valuation_date_prints_no_figure_per_year(flat: Path, project: Path) -> None:
+    """3.9 rule 8, #920 Cases to cover 1: a day is under a year, so its turnover is of the
+    period on the headline and in the details, and no `/yr` is on either screen; a run of a
+    few days says the same."""
+    for window in (("2019-01-09", "2019-01-09"), ("2019-01-07", "2019-01-11")):
+        done = backtested(flat, "KR", None, start=window[0], end=window[1])
+        assert re.search(r"turnover \d+\.\dx over the period", str(done))
+        (row,) = lined(done.details(), "turnover / year")
+        assert re.search(r"\d+\.\dx over the period \(under one year, 5\.7\)$", row)
+        assert "/yr" not in str(done)
+        assert "/yr" not in done.details()
+
+
+def test_a_ruined_run_under_a_year_prints_its_turnover_of_the_period() -> None:
+    """3.9 rule 8: the turnover is of the period wherever the span is under a year, which the
+    span says, not the CAGR's text: a ruined run's CAGR reads `n/a (ruin)`, not `under one
+    year`, and its turnover is the period's sum all the same (#920 Cases to cover 1)."""
+    from nexusbt.api._headline import _costs, _row, under_a_year
+    from nexusbt.api._record import metric_table
+    from nexusbt.research._metrics import metrics
+
+    day = dt.date(2024, 1, 2)
+    assert under_a_year((day, day))
+    assert under_a_year((day, day + dt.timedelta(days=364)))
+    assert not under_a_year((day, day + dt.timedelta(days=365)))
+    nav = [1_000_000, 500_000, 0, 0]
+    days = [day + dt.timedelta(days=i) for i in range(len(nav))]
+    table = metric_table(metrics(days, nav, [0.0] * 3, [1.0, 0.5], ruined=True), len(nav))
+    assert _row(table, "cagr").reason == "ruin"
+    shown = _costs(_row(table, "turnover"), under_a_year((days[0], days[-1])))[0]
+    assert shown.endswith("turnover 1.5x over the period")
+
+
 def test_a_metric_with_no_value_prints_its_reason_never_nan_or_inf(
     flat: Path, project: Path
 ) -> None:

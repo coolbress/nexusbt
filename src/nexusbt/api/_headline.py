@@ -15,7 +15,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from nexusbt.api._text import count, decimals, figure, money, not_built
-from nexusbt.research._metrics import YEAR_DAYS, Value
+from nexusbt.research._metrics import ONE_YEAR, YEAR_DAYS, Value
 
 if TYPE_CHECKING:
     from nexusbt.api import Run
@@ -117,6 +117,15 @@ def _return_and_trust(got: Mapping[str, Value], span: tuple[Any, Any], sessions:
     ]
 
 
+def under_a_year(span: tuple[Any, Any]) -> bool:
+    """3.9 rule 8: no figure per year where the run's span is under a year, as the metrics
+    reckon it (`ONE_YEAR` calendar days), one valuation date included and whatever the CAGR
+    says (a ruined run's is `ruin`, not `under one year`): the turnover is then the period's,
+    never `/yr` (#920 Cases to cover 1)."""
+    days: int = (span[1] - span[0]).days
+    return days < ONE_YEAR
+
+
 def _costs(turnover: Value, short: bool) -> list[str]:
     if turnover.value is None:
         traded = f"turnover {figure(turnover)}"
@@ -174,10 +183,9 @@ def headline(run: Run, details_not_built: int = 0) -> str:
     names = ("period_return", "cagr", "sharpe", "sharpe_se", "max_drawdown", "turnover")
     got = {n: _row(metrics, n) for n in names}
     sessions = int(metrics.column("n_valid")[0].as_py())
-    short = got["cagr"].reason == UNDER_ONE_YEAR
     body = [
         *_return_and_trust(got, span, sessions),
-        *_costs(got["turnover"], short),
+        *_costs(got["turnover"], under_a_year(span)),
         _assumed(manifest["sim_config"]),
         _data(manifest),
     ]
