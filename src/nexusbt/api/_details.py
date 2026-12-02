@@ -115,6 +115,23 @@ def _overridden(manifest: Mapping[str, Any]) -> str:
     return f"overridden   {len(found)}: " + " · ".join(each)
 
 
+def _checks(manifest: Mapping[str, Any]) -> list[str]:
+    """3.9 `checks` (#920 Decision 8): where the run's `verify` level left rows unread
+    (`data.unchecked`), `verify = {level} · rows not checked in {n} datasets ({names}) ·
+    nexusbt doctor --full checks them`; the names are the first two in name order, then `, …`
+    for a third or more. No line at `verify = full`, nor where nothing was left unchecked."""
+    data = manifest["data"]
+    if not data["unchecked"] or data["check_level"] == "full":
+        return []  # `full` reads every row; the codes it still lists (T006, D003) are not rows
+    names = data["unchecked_datasets"]
+    shown = ", ".join(names[:2]) + (", …" if len(names) > 2 else "")
+    noun = "dataset" if len(names) == 1 else "datasets"
+    return [
+        f"checks       verify = {data['check_level']} · rows not checked in {len(names)} "
+        f"{noun} ({shown}) · nexusbt doctor --full checks them"
+    ]
+
+
 def _table(got: Mapping[str, Value]) -> list[str]:
     """The metric table, the net column; the gross, per-sleeve and benchmark columns wait for
     their tickets, said once below it."""
@@ -159,6 +176,7 @@ def lines(run: Run) -> list[str]:
         f"benchmark {_later('benchmark')} · portfolio weighting equal",
         _assumptions(manifest),
         _overridden(manifest),
+        *_checks(manifest),
         *_table(got),
     ]
     if short:  # 3.9 rule 8: the form 5.7 gives under one year

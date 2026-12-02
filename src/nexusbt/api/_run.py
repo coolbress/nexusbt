@@ -28,6 +28,7 @@ from nexusbt.data import (
     _snapshot_folder,
     check_lots,
     check_pay_dates,
+    datasets_with_rows,
     delisted_in_period,
     dropped_rows,
     market_view,
@@ -138,6 +139,8 @@ def run_backtest(
             "check_level": level,
             "warnings": counts, "verified_stamp": None,
         }  # fmt: skip
+        if opened.unchecked and level != "full":  # the details' `checks` line (3.9)
+            kept["unchecked_datasets"] = datasets_with_rows(opened)
         if dropped:
             kept["dropped"] = [dict(r) for r in dropped]
         if no_price:
