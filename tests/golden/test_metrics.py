@@ -24,6 +24,7 @@ import nexusbt.contracts as c
 from nexusbt.accounting import AccountState
 from nexusbt.api._backtest import Series
 from nexusbt.api._backtest import series as run_series
+from nexusbt.api._text import pct
 from nexusbt.execution import SimConfig, simulate
 from nexusbt.portfolio import build_targets
 from nexusbt.research._metrics import ANNUAL, Metrics, Value, excess_rate, metrics, turnover
@@ -293,3 +294,10 @@ def test_G131_one_return_or_one_date() -> None:  # noqa: N802 - plan T3.13c's na
         }
     assert series(case["input"]["b"]).period_return.reason == "one valuation date"
     compare(case, got, left=[("a", "sortino"), ("b", "sortino")])  # Sortino is T3.13a's
+
+
+def test_G137_small_values() -> None:  # noqa: N802 - plan T3.13d's name
+    case = load("G-137")
+    for row, given in zip(case["expected"], case["input"]["total_returns"], strict=True):
+        assert row["stored"] == given  # the stored value is the unrounded number
+        assert pct(given) == row["printed"]
