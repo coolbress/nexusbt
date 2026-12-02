@@ -1377,6 +1377,38 @@ def test_checks_line_names_rows_not_checked(flat: Path, project: Path, tmp_path:
     assert _checks({"data": some | {"unchecked_datasets": []}}) == []  # no dataset has a row
 
 
+def test_assumptions_count_the_inferred_calendar_rows(
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """3.9 `assumptions`, 4.4 step 5 (#884): a calendar that has rows inferred from bar dates
+    says how many sessions are inferred and from which date to which, over those rows only;
+    a calendar with none says nothing of it."""
+    root = tmp_path / "inferred"
+    shutil.copytree(flat, root)
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    ((entry,),) = (d["files"] for d in data["datasets"] if d["name"] == "calendar_sessions")
+    part = root / entry["path"]
+    table = pq.read_table(part)
+    rows = table.to_pylist()
+    ours = sorted((r["session_date"], i) for i, r in enumerate(rows)
+                  if r["calendar_id"] == data["markets"]["KR"]["calendar_id"])  # fmt: skip
+    for _, i in ours[10:13]:  # the middle of the calendar, neither end
+        rows[i].update(source="inferred_from_bar_dates", is_half_day=None)
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), part)
+    entry.update(bytes=part.stat().st_size)
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+
+    first, last = ours[10][0], ours[12][0]
+    want = (
+        f"calendar KR inferred from bar dates (3 sessions, {first}..{last}): not compared "
+        "with an exchange calendar; a day with no bar for any instrument cannot be seen"
+    )
+    (line,) = lined(backtested(root).details(), "assumptions")
+    assert f" · {want}" in line
+    assert "inferred from bar dates" not in backtested(flat).details()
+
+
 def test_headline_repeats_the_numbers_of_the_details(project: Path, tmp_path: Path) -> None:
     """3.9 rule 1: the headline's CAGR, maximum drawdown, Sharpe and turnover are the numbers
     the details print, to the digit, over a period of more than a year."""

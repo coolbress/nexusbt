@@ -3,9 +3,11 @@ printed line, is T3.13d's. The decisions named are #919's."""
 
 from __future__ import annotations
 
+import datetime as dt
 import inspect
 import json
 import re
+import warnings
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -13,7 +15,9 @@ from typing import Any
 
 import pytest
 
+import nexusbt as nx
 from nexusbt import api
+from nexusbt.api._run import run_backtest
 from nexusbt.config import (
     _ARGUMENTS,
     DEFAULTS,
@@ -24,6 +28,7 @@ from nexusbt.config import (
 )
 from nexusbt.config._places import BY_MARKET, Place
 from nexusbt.contracts import ConfigError
+from nexusbt.testing.synth import make_snapshot
 
 pytestmark = pytest.mark.unit
 
@@ -52,6 +57,46 @@ def run(path: Path | None, *layers: tuple[Place, Mapping[str, Any]], **more: Any
 def replaced(config: Config) -> dict[str, list[tuple[Any, str]]]:
     found = _manifest_settings(config)["config_overrides"]
     return {o["key"]: [(r["value"], r["place"]) for r in o["replaced"]] for o in found}
+
+
+def test_override_named_in_details_and_headline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """3.11's fifth rule, 3.9 rule 9 (#874): a value given in one place and replaced by one
+    given in another is named in the details' `overridden` line with both places, and the
+    headline's `data` line says how many (`overridden {k}`); with none, the details say
+    `overridden   none` and the headline says nothing."""
+    (tmp_path / "nexusbt.toml").write_text(
+        '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
+        "[defaults]\ncapital = 1500000000\n", encoding="utf-8")  # fmt: skip
+    monkeypatch.chdir(tmp_path)
+    root = make_snapshot(tmp_path / "data", preset="small", markets=("KR",), n_kr=4,
+                         start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    strategy = nx.Strategy(
+        universe=nx.universe("KR"), signal=nx.Price.close.latest,
+        rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
+    )  # fmt: skip
+    window = {"start": "2019-01-07", "end": "2019-01-11"}
+
+    def made(capital: int | None) -> Any:
+        given: dict[str, Mapping[str, Any]] = {
+            "defaults": window | ({} if capital is None else {"capital": capital}),
+            "data": {"path": str(root)},
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return run_backtest(strategy, given, {"n": 3})
+
+    over = made(2_000_000_000)
+    (named,) = [x for x in over.details().splitlines() if x.startswith("overridden")]
+    assert named == ("overridden   1: defaults.capital 2000000000 (backtest()) over "
+                     "1500000000 (nexusbt.toml)")  # fmt: skip
+    (data,) = [x for x in str(over).splitlines() if x.startswith("data ")]
+    assert " · overridden 1 · lines not built " in data
+
+    none = made(None)  # the file's value alone replaces nothing given elsewhere
+    assert "overridden   none" in none.details().splitlines()
+    assert "overridden" not in str(none)
 
 
 def test_closer_place_wins(toml: Any) -> None:
