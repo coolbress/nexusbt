@@ -1,0 +1,156 @@
+"""The headline of a Run's first screen (spec 3.9; T3.13d, #920; #870, #901): what a person
+reads first. It repeats numbers the Run holds (`metrics`, the manifest, `targets.parquet`) and
+adds none, except those 3.9 names: the run's years and decisions, the Sharpe's standard error
+and `lines not built`. A place whose source is not built yet is printed in the not-built form,
+never left out (3.9, #858)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+from nexusbt.api._text import count, decimals, figure, money, not_built
+from nexusbt.research._metrics import YEAR_DAYS, Value
+
+if TYPE_CHECKING:
+    from nexusbt.api import Run
+
+#: 3.9, the simulated-result line (the owner, 2026-11-25, #764): always, with no setting that
+#: turns it off.
+SIMULATED = (
+    "simulated from past data: no trade was actually executed, and this result is no statement"
+    " that the same result will recur"
+)
+#: What each place of the headline waits for (3.9 rule 3): its ticket, or the issue where none
+#: is cut. The thin backtest of M1b has no cost code (#858).
+WAITS = {
+    "benchmark": "T4.6", "excess": "T4.12", "psr": "T3.13a", "family": "#860", "luck": "#860",
+    "costs": "T3.8", "break_even": "#841", "delisted": "T3.13d",
+}  # fmt: skip
+UNDER_ONE_YEAR = "under one year"  # the CAGR row's status where #919's metrics switch (5.7)
+_NOT_BUILT = "(not built yet;"
+_PAD = " " * 10
+
+
+def _later(place: str) -> str:
+    return not_built(WAITS[place])
+
+
+def _decisions(path: Path) -> int:
+    """The decisions of the run, as `targets.parquet` holds them."""
+    column = pq.read_table(path / "targets.parquet", columns=["decision_id"])["decision_id"]
+    return int(pc.count_distinct(column).as_py())
+
+
+def _name(manifest: Mapping[str, Any]) -> str:
+    entry = (manifest.get("source") or {}).get("entry")
+    return Path(entry).stem if entry else "interactive"
+
+
+def _first(manifest: Mapping[str, Any], span: tuple[Any, Any], decisions: int) -> str:
+    """`{name} · {start} → {end} ({years} y, {n} decisions) · capital {amount} {ccy}`: the
+    capital is the resolved `defaults.capital`, marked where its place is `default`
+    (#920 Decision 1; the owner, 2026-12-02)."""
+    first, last = span
+    ccy = manifest["resolved_defaults"]["base_ccy"]
+    setting = manifest["config"]["defaults.capital"]
+    mark = " (default)" * (setting["place"] == "default")
+    shape = f"{(last - first).days / YEAR_DAYS:.1f} y, {count(decisions)} decisions"
+    capital = f"capital {money(setting['value'], ccy)} {ccy}{mark}"
+    return f"{_name(manifest)} · {first.isoformat()} → {last.isoformat()} ({shape}) · {capital}"
+
+
+def _return_and_trust(got: Mapping[str, Value], span: tuple[Any, Any], sessions: int) -> list[str]:
+    """`return`, `trust` and `costs`' turnover (3.9 rules 3, 4 and 8): under one year the
+    period's return stands in the CAGR, the benchmark and the excess are of the period, and
+    `trust` names the sessions."""
+    short = got["cagr"].reason == UNDER_ONE_YEAR
+    benchmark, excess = _later("benchmark"), _later("excess")
+    fall = f"max drawdown {figure(got['max_drawdown'])}"
+    if short:
+        text = f"{span[0].isoformat()} → {span[1].isoformat()}, not annualised"
+        over = f"benchmark {benchmark}, excess {excess} over the period"
+        made = f"{figure(got['period_return'])} {text} · {over} · {fall}"
+    else:
+        over = f"benchmark {benchmark}, excess {excess}/yr geom"
+        made = f"CAGR {figure(got['cagr'])} ({over}) · {fall}"
+    sharpe = f"Sharpe {figure(got['sharpe'], 'dec2')} ± {figure(got['sharpe_se'], 'dec2')}"
+    label = f" · under one year: {count(sessions)} sessions" * short
+    family = f"candidates in the family: {_later('family')}"
+    return [
+        f"return    {made}",
+        f"trust     {sharpe} (IID-based){label} · PSR(0) {_later('psr')} · {family}",
+        f"{_PAD}luck: {_later('luck')} · evaluation research data",
+    ]
+
+
+def _costs(turnover: Value, short: bool) -> list[str]:
+    if turnover.value is None:
+        traded = f"turnover {figure(turnover)}"
+    else:
+        unit = "x over the period" if short else "x/yr"
+        traded = f"turnover {decimals(turnover.value, 1)}{unit}"
+    return [
+        f"costs     {_later('costs')} · no costs and no statutory charges included · {traded}",
+        f"{_PAD}break-even: {_later('break_even')}",
+    ]
+
+
+def _assumed(sim: Mapping[str, Any]) -> str:
+    """3.9 rule 5: the order and its fill time, settlement, dividends and the fill cap. The
+    thin backtest takes nothing else (E18 before the run), so a run that says otherwise is a
+    bug, not a line to print."""
+    if sim["settlement"] != "immediate" or sim["withholding"] is not None:
+        raise NotImplementedError("the headline of a run with settlement or withholding")
+    order = f"market at next {sim['at']}"
+    return f"assumed   {order} · immediate settlement · dividends pre-withholding · no fill cap"
+
+
+def _data(manifest: Mapping[str, Any]) -> str:
+    """`data` line: the snapshot, the warnings the open counted, the rows the blocks left out
+    (4.4 step 5), and `delisted` (rule 11, built by a later piece of #920)."""
+    data = manifest["data"]
+    warned = sum(data["warnings"].values())
+    dropped = sum(r["count"] for r in data.get("dropped", []))
+    overridden = len(manifest["config_overrides"])
+    extra = f" · overridden {overridden}" * bool(overridden)
+    return (
+        f"data      {manifest['snapshot_id']} · warnings {count(warned)} · rows dropped "
+        f"{count(dropped)} · delisted {_later('delisted')}{extra}"
+    )
+
+
+def _row(metrics: pa.Table, name: str) -> Value:
+    """A row of `Run.metrics` (6.3a): its value, or the status that says why it has none."""
+    row = next(r for r in metrics.to_pylist() if r["metric"] == name)
+    return Value(row["value"], row["status"])
+
+
+def headline(run: Run, details_not_built: int = 0) -> str:
+    """3.9's headline block. `details_not_built` is the count of not-built places in the
+    details; `lines not built` counts both (rule 1). A run with no manifest, folder or metrics
+    is not a backtest's."""
+    manifest, path, metrics = run.manifest, run.path, run.metrics
+    if manifest is None or path is None or metrics is None:
+        raise ValueError("a headline needs the manifest, the folder and the metrics of a backtest")
+    span = (metrics.column("period_first")[0].as_py(), metrics.column("period_last")[0].as_py())
+    names = ("period_return", "cagr", "sharpe", "sharpe_se", "max_drawdown", "turnover")
+    got = {n: _row(metrics, n) for n in names}
+    sessions = int(metrics.column("n_valid")[0].as_py())
+    short = got["cagr"].reason == UNDER_ONE_YEAR
+    body = [
+        *_return_and_trust(got, span, sessions),
+        *_costs(got["turnover"], short),
+        _assumed(manifest["sim_config"]),
+        _data(manifest),
+    ]
+    built = sum(line.count(_NOT_BUILT) for line in body) + details_not_built
+    body[-1] += f" · lines not built {built}"
+    first = _first(manifest, span, _decisions(path))
+    last = "details   run.details() · nexusbt backtest … --full"
+    return "\n".join([first, SIMULATED, "", *body, last])
