@@ -33,7 +33,7 @@ import pyarrow.parquet as pq
 
 from nexusbt import contracts
 from nexusbt.api._pipeline import COUNT_KEYS, KEYS
-from nexusbt.contracts import NexusBTError, ReplayError, SnapshotError
+from nexusbt.contracts import ConfigError, NexusBTError, ReplayError, SnapshotError
 from nexusbt.data import CapabilityRequest, DataConfig, _package, open_snapshot
 
 if TYPE_CHECKING:
@@ -92,6 +92,27 @@ def _sha256(path: Path) -> str:
 #: The entry file's own names: `__mp_main__` is the one `import multiprocessing` gives it. The
 #: entry is kept in `source/` (5.9.3), so neither is an outside module (#644 Decisions).
 _ENTRY_NAMES = ("__main__", "__mp_main__")
+
+#: The file `nexusbt backtest` is loading, while it loads (#919, 45).
+LOADING: Path | None = None
+
+
+def _saved(folder: Path) -> Path:
+    """`source/command.json` of a run, which a run of `nexusbt backtest` keeps (#919, 44)."""
+    return folder / "source" / "command.json"
+
+
+def refuse_while_loading(call: str) -> None:
+    """E16 for `call`, which would save a run, made while `nexusbt backtest` loads its file:
+    that run's entry file would be the `nexusbt` program, so it could not be rerun (#919, 45)."""
+    if LOADING is not None:
+        name = LOADING.name
+        raise ConfigError(
+            what=f"{name} calls {call} while `nexusbt backtest` loads it", where=f"file {name}",
+            why="the call would save a run of its own, which `rerun` could not run again",
+            fix=f'put the call under `if __name__ == "__main__":`, or run it with `python {name}`',
+            more="spec 3.10", layer=f"your code — file {name}",
+        )  # fmt: skip
 
 
 def outside(modules: Mapping[str, Path], project: Path) -> dict[str, str]:
@@ -216,7 +237,14 @@ def child(folder: Path, out: Path, new_snapshot: bool) -> int:
         if not new_snapshot:  # a new run is not a reproduction: its code is today's (3.8)
             _check_outside(replay)
         try:
-            runpy.run_path(str(entry), run_name="__main__")
+            if _saved(
+                folder
+            ).is_file():  # made by `nexusbt backtest`: its command, again (#919, 44)
+                from nexusbt.api import _command
+
+                _command.again(entry, json.loads(_saved(folder).read_text(encoding="utf-8")))
+            else:
+                runpy.run_path(str(entry), run_name="__main__")
         except SnapshotError as unread:  # E15 when it is about the run's snapshot (#636)
             not_opened(unread)
             raise
@@ -359,11 +387,14 @@ def within(old: Path, new: Path, fields: Sequence[str], *, new_snapshot: bool) -
 def rerun(folder: Path, *, new_snapshot: bool) -> tuple[str, str]:
     """The new run's id and the comparison line (5.9.4) once `folder`'s run ran again."""
     manifest = read(folder)
-    if (folder / "source" / "command.json").is_file():  # #919, 44: its rerun is the next piece
-        raise NotImplementedError(
-            f"rerun of run {folder.name}, made by `nexusbt backtest`: not built yet;"
-            " nothing was run"
-        )
+    if "source/command.json" in manifest["outputs"] and not _saved(folder).is_file():  # #919, 44
+        raise ReplayError(
+            what=f"run {folder.name} was made by `nexusbt backtest`, and source/command.json is"
+            " not in it", where=f"run {folder.name}", subject=f"run {folder.name}",
+            why="rerun calls the command that source/command.json keeps (5.9.3)",
+            fix="restore the file, or run the command again", more="spec 5.9.3",
+            layer=f"your code — run {folder.name} source/command.json",
+        )  # fmt: skip
     entry = (manifest.get("source") or {}).get("entry")
     if not entry or not (folder / "source" / entry).is_file():
         raise unavailable(folder.name, manifest, f"run {folder.name} kept no entry file in source/")
