@@ -840,7 +840,7 @@ saved  runs/{run_id}/report.html
 **머리글** (소유자 결정 2026-11-28, #870): Run의 첫 화면은 이 묶음으로 시작하며, 세 질문에 먼저 답한다: 돈을 벌었는가, 얼마나 믿을 수 있는가, 무엇을 가정했는가.
 
 ```
-{name} · {start} → {end} ({years} y, {n} decisions) · {base_ccy}
+{name} · {start} → {end} ({years} y, {n} decisions) · capital {amount} {base_ccy}{ (default)}
 {the simulated-result line}
 
 return    CAGR {x} (benchmark {b}, excess {e}/yr geom) · max drawdown {m}
@@ -864,6 +864,7 @@ details   run.details() · nexusbt backtest … --full
 9. **덮어쓴 값** (3.11, #874): 한 자리에서 준 값이 다른 자리의 값으로 바뀌었으면 `data` 줄에 `overridden {k}`가 나오고, k는 details의 `overridden` 줄의 건수다; k = 0이면 빠진다.
 10. **양수가 아닌 가격** (4.4, #874): 읽기가 가격을 가격 없음으로 읽은 봉을 찾았으면 `data` 줄에 `prices not positive {p}`가 나오고, p는 `data.no_price`의 그 수다; p = 0이면 빠진다.
 11. **기간 중 상장폐지** (5.7, #874): `delisted {d} of {u} in the period`는 0이어도 늘 `data` 줄에 있고, d와 u는 5.7 행의 수다; 문턱은 두지 않는다: 수를 보이고 판단은 읽는 사람이 한다.
+12. **자본금** (주인, 2026-12-02, #920): 첫 줄은 실행의 자본금, 곧 정해진 `defaults.capital`을 `capital {amount} {base_ccy}`로 끝내며, 금액은 그 통화의 모양이다(KRW는 쉼표 있는 정수, USD는 소수 둘). 매니페스트 `config`에서 그 값의 자리가 `default`이면 뒤에 ` (default)`를 붙이고(3.11), 다른 자리에서 준 자본금에는 표시가 없다. 줄을 더하지 않으며, 세부의 `period` 줄이 같은 글을 담는다.
 
 **작은 값** [#874, 주인 2026-11-28]: 백분율로 찍는 비율은 위 규칙의 소수 첫째 자리를 지키고(`9.4%`), 0이 아닌데 `0.0%`로 찍힐 값(절댓값 0.05% 미만)은 대신 유효숫자 둘로 찍는다(`0.00004` → `0.0040%`, `−0.0003` → `−0.030%`): 0이 아닌 값이 `0.0%`로 읽히는 일이 없다; 정확히 0이면 `0.0%`. 저장하는 값은 반올림 없는 float64 그대로. 시험 G-137.
 
@@ -874,7 +875,7 @@ reference가 있는 실행(6.3a)에서는 `return`이 primary 결과의 숫자�
 채운 예, #841·#860·#866이 들어오기 전에 만든 비용 프로필 `none`의 KR 실행:
 
 ```
-mom_kr · 2015-01-02 → 2024-12-30 (10.0 y, 120 decisions) · KRW
+mom_kr · 2015-01-02 → 2024-12-30 (10.0 y, 120 decisions) · capital 1,000,000,000 KRW (default)
 {the simulated-result line}
 
 return    CAGR 9.4% (benchmark 5.1%, excess 4.1%/yr geom) · max drawdown −31.7%

@@ -85,6 +85,15 @@ class Run:
     manifest: Mapping[str, Any] | None = None
     comparison: str | None = None  # `rerun` only: its outputs against the reproduced run's
     metrics: pa.Table | None = None  # 6.3a's table, one row a metric (`backtest`)
+
+    def __str__(self) -> str:
+        """3.9's first screen: the headline of a `backtest`; the details come with #920's
+        later pieces. A run with no `metrics` (a `rerun`'s) has its id only."""
+        if self.metrics is None:
+            return f"run {self.run_id}"
+        from nexusbt.api._headline import headline
+
+        return headline(self)
 @dataclass(frozen=True, slots=True)
 class Orders: ...
 @dataclass(frozen=True, slots=True)

@@ -810,3 +810,150 @@ def test_tzless_time_column_refused_E14(  # noqa: N802 - plan T3.13c's name
 
     refused_at_the_open(retyped(flat, tmp_path / "naive", naive), project,
                         "ts_start is timestamp[us], wants UTC us (TDS-S004)")  # fmt: skip
+
+
+# The headline of the first screen (3.9; T3.13d, #920), the first piece of it.
+
+
+def screen(root: Path, market: str = "KR", **days: str) -> str:
+    """`str(run)` of a daily top-2 backtest of `market` over `days` (a week by default)."""
+    strategy = nx.Strategy(
+        universe=nx.universe(market), signal=nx.Price.close.latest,
+        rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
+    )  # fmt: skip
+    window = days or {"start": "2019-01-07", "end": "2019-01-11"}
+    given = {"defaults": window, "data": {"path": str(root)}}
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        return str(run_backtest(strategy, given, {"n": 3}))
+
+
+def places(text: str) -> dict[str, str]:
+    """The headline's lines by their first word; an indented line continues the one above."""
+    found: dict[str, str] = {}
+    last = ""
+    for line in text.splitlines()[3:]:
+        if line.startswith(" "):
+            found[last] += "\n" + line
+        else:
+            last = line.split()[0]
+            found[last] = line
+    return found
+
+
+def test_headline_opens_the_first_screen_in_its_order(flat: Path, project: Path) -> None:
+    text = screen(flat)
+    first, simulated, blank, *_ = text.splitlines()
+    assert re.fullmatch(
+        r"\w+ · 2019-01-07 → 2019-01-11 \(0\.0 y, 5 decisions\) · capital .*", first
+    )  # the name is the entry file's: pytest's, here
+    assert simulated.startswith("simulated from past data")
+    assert blank == ""
+    assert list(places(text)) == ["return", "trust", "costs", "assumed", "data", "details"]
+    assert places(text)["details"] == "details   run.details() · nexusbt backtest … --full"
+
+
+def test_costs_not_included_line(flat: Path, project: Path) -> None:
+    assert "no costs and no statutory charges included" in places(screen(flat))["costs"]
+
+
+def test_headline_costs_place_in_the_thin_backtest(flat: Path, project: Path) -> None:
+    costs = places(screen(flat))["costs"]
+    assert costs.startswith(
+        "costs     n/a (not built yet; available after ticket T3.8) · "
+        "no costs and no statutory charges included · turnover ")  # fmt: skip
+
+
+def test_headline_places_not_built_take_the_not_built_form(flat: Path, project: Path) -> None:
+    got = places(screen(flat))
+    soon = "n/a (not built yet; available after ticket {})"
+    assert f"PSR(0) {soon.format('T3.13a')}" in got["trust"]
+    assert f"candidates in the family: {soon.format('#860')}" in got["trust"]
+    assert f"luck: {soon.format('#860')}" in got["trust"]
+    assert f"break-even: {soon.format('#841')}" in got["costs"]
+
+
+def test_headline_benchmark_and_excess_not_built(flat: Path, project: Path) -> None:
+    under = places(screen(flat))["return"]
+    assert "benchmark n/a (not built yet; available after ticket T4.6)" in under
+    assert "excess n/a (not built yet; available after ticket T4.12) over the period" in under
+
+
+def test_headline_assumed_names_the_order_settlement_and_dividends(
+    flat: Path, project: Path
+) -> None:
+    assert places(screen(flat))["assumed"] == (
+        "assumed   market at next open · immediate settlement · dividends pre-withholding"
+        " · no fill cap"
+    )
+
+
+def test_fill_cap_place_reads_no_fill_cap(flat: Path, project: Path) -> None:
+    """The headline's `assumed` (the details' `assumptions` come with the details)."""
+    assert places(screen(flat))["assumed"].endswith("· no fill cap")
+
+
+def test_evaluation_label_is_research_data(flat: Path, project: Path) -> None:
+    assert "evaluation research data" in places(screen(flat))["trust"]
+
+
+def test_headline_trust_prints_the_sharpe_with_its_standard_error(
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """Over 50 sessions of moving prices: `Sharpe {s} ± {se} (IID-based)`, and under one year it
+    says so. (The `flat` package's prices do not move: its Sharpe has no variance.)"""
+    moving = make_snapshot(tmp_path / "moving", preset="small", markets=("KR",), n_kr=4,
+                           start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    text = screen(moving, start="2019-01-07", end="2019-03-28")
+    trust = places(text)["trust"].splitlines()[0]
+    assert re.match(
+        r"trust {5}Sharpe \S*\d+\.\d\d ± \d+\.\d\d \(IID-based\) · "
+        r"under one year: \d+ sessions · PSR\(0\)", trust)  # fmt: skip
+    assert "Sharpe n/a (zero variance) ± n/a (T < 30)" in places(screen(flat))["trust"]
+    few = make_snapshot(tmp_path / "few", preset="small", markets=("KR",), n_kr=4,
+                        start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    short = screen(few, start="2019-01-07", end="2019-01-11")  # 4 returns: fewer than 30
+    assert "± n/a (T < 30) (IID-based)" in places(short)["trust"]
+
+
+def test_first_screen_prints_the_capital_and_marks_a_default(
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """#920 Decision 1 and its place (2026-12-02): the end of the first line, in the currency's
+    form, marked `(default)` only where nobody chose it."""
+    first = screen(flat).splitlines()[0]
+    assert first.endswith(" · capital 1,000,000,000 KRW (default)")
+    chosen = run(flat, capital=50_000_000)
+    assert str(chosen).splitlines()[0].endswith(" · capital 50,000,000 KRW")
+    us = make_snapshot(tmp_path / "us", preset="small", markets=("US",), n_us=4,
+                       start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    got = screen(us, "US").splitlines()[0]
+    assert got.endswith(" · capital 1,000,000.00 USD (default)")  # USD has two decimals
+
+
+def test_a_run_under_one_year_prints_the_period_return_not_a_cagr(
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """3.9 rule 8: no annualised figure anywhere on the screen; the form switches where the
+    metrics' own CAGR status does, one year of calendar days."""
+    under = screen(flat, start="2019-01-07", end="2019-03-28")
+    assert "not annualised" in under
+    assert not re.search(r"CAGR|/yr", under)
+    assert re.search(r"turnover \d+\.\dx over the period", under)
+    long = make_snapshot(tmp_path / "long", preset="small", markets=("KR",), n_kr=4,
+                         start=dt.date(2018, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    over = screen(long, start="2018-01-08", end="2019-03-28")
+    assert re.search(r"return {4}CAGR \S*\d+\.\d%", over)
+    assert "not annualised" not in over
+    assert re.search(r"turnover \d+\.\dx/yr", over)
+
+
+def test_the_same_run_prints_the_same_screen(flat: Path, project: Path) -> None:
+    """INV-09: `str(run)` twice is the same text, with no clock time, path or run id in it."""
+    done = run(flat)
+    text = str(done)
+    assert text == str(done)
+    for shown in (done.run_id, str(done.path), str(project), str(flat), str(Path.home())):
+        assert shown not in text
+    assert not re.search(r"\d\d:\d\d", text)
