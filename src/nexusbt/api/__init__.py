@@ -23,7 +23,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from nexusbt import pipeline
-from nexusbt.api import _pipeline, _rerun
+from nexusbt.api import _pipeline, _record, _rerun
 from nexusbt.api._pipeline import PipelineResult as PipelineResult
 from nexusbt.api._screen import Screen as Screen
 from nexusbt.api._strategy import Strategy as Strategy
@@ -86,6 +86,13 @@ class Run:
     manifest: Mapping[str, Any] | None = None
     comparison: str | None = None  # `rerun` only: its outputs against the reproduced run's
     metrics: pa.Table | None = None  # 6.3a's table, one row a metric (`backtest`)
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        """3.8, 3.9: the run's warnings, one line each, as the manifest's `warnings` list keeps
+        them (the store's lines, the open's one line per code, the E30 the run said);
+        the first screen's `warnings {n}` is their number (6.6 (c), #920 decision 7)."""
+        return tuple((self.manifest or {}).get("warnings") or ())
 
     def __str__(self) -> str:
         """3.9's first screen: the headline of a `backtest`; the details come with #920's
@@ -314,8 +321,9 @@ def screen(
         selected[m] = kept.num_rows
         picked.append(kept.select(["market", "session_date", "rank", ID_COLUMN, "score"]))
     table = _ranked(pa.concat_tables(picked))
-    dropped = dropped_rows(opened, left)  # one E30 for every market (4.4 step 5, #866)
-    no_price = no_price_rows(opened, left)  # and one for the prices not positive (4.4, #874)
+    said: list[str] = []  # the E30 lines the run says, its warnings (6.6 (c))
+    dropped = dropped_rows(opened, left, said)  # one E30 for every market (4.4 step 5, #866)
+    no_price = no_price_rows(opened, left, said)  # and one for the prices not positive (#874)
     # the universe is part of what the run is: two default universes are two runs (5.9.1 h6)
     named = {"factor": pipeline.graph_hash(obj), "top": top,
              "universe": pipeline.graph_hash(among)}  # fmt: skip
@@ -323,7 +331,7 @@ def screen(
     if not common.get("save", True):
         return Screen(table, True, days, sizes, selected, opened.id)
     run_id = _seal("screen", named, {}, opened, cfg, params_ | {"markets": None}, dropped,
-                   no_price)  # fmt: skip
+                   no_price, said)  # fmt: skip
     return Screen(table, True, days, sizes, selected, opened.id, run_id)
 
 
@@ -383,20 +391,21 @@ def run_pipeline(
         _rerun.check_snapshot(opened)
     result = _pipeline.run(pipeline, start=start, end=end, freq=freq, markets=markets,
                            snapshot=opened, cfg=cfg, registry=schema_registry)  # fmt: skip
-    dropped = dropped_rows(opened, result._dropped)  # E30 when any (4.4 step 5, #866)
-    no_price = no_price_rows(opened, result._dropped)  # E30 when any (4.4, #874)
+    said: list[str] = []  # the E30 lines the run says, its warnings (6.6 (c))
+    dropped = dropped_rows(opened, result._dropped, said)  # E30 when any (4.4 step 5, #866)
+    no_price = no_price_rows(opened, result._dropped, said)  # E30 when any (4.4, #874)
     if not save:
         return result
     params = {"start": str(start), "end": str(end), "freq": freq,
               "markets": list(markets) if markets is not None else None}  # fmt: skip
-    run_id = _save_pipeline(result, pipeline, opened, cfg, params, dropped, no_price)
+    run_id = _save_pipeline(result, pipeline, opened, cfg, params, dropped, no_price, said)
     return dataclasses.replace(result, run_id=run_id)
 
 
 def _save_pipeline(
     result: PipelineResult, pipe: Pipeline, opened: Snapshot, cfg: Config,
     params: dict[str, Any], dropped: Sequence[Mapping[str, Any]],
-    no_price: Sequence[Mapping[str, Any]],
+    no_price: Sequence[Mapping[str, Any]], said: Sequence[str],
 ) -> str:  # fmt: skip
     """3.8's `kind="pipeline"`: `pipeline.parquet` and `term_diagnostics.parquet` (5.9.1)."""
     columns = {n: pipeline.graph_hash(t) for n, t in pipe.columns.items()}
@@ -404,7 +413,7 @@ def _save_pipeline(
     tables = {"pipeline": (result.table, _pipeline.KEYS),
               "term_diagnostics": (result.term_diagnostics, _pipeline.COUNT_KEYS)}  # fmt: skip
     return _seal("pipeline", named, tables, opened, cfg, params, dropped=dropped,
-                 no_price=no_price)  # fmt: skip
+                 no_price=no_price, said=said)  # fmt: skip
 
 
 def _capture(txn: RunTxn, entry: Path | None, command: Mapping[str, Any] | None = None) -> None:
@@ -424,6 +433,7 @@ def _seal(
     kind: str, named: dict[str, Any], tables: Mapping[str, tuple[pa.Table, Sequence[str]]],
     opened: Snapshot, cfg: Config, params: dict[str, Any],
     dropped: Sequence[Mapping[str, Any]] = (), no_price: Sequence[Mapping[str, Any]] = (),
+    said: Sequence[str] = (),
 ) -> str:  # fmt: skip
     """A run of `kind` (3.8) with `tables` (5.9.1), each with the key its value hash orders rows
     by (5.9.2 `outputs`, TDS 4.5), and `source/` with the entry file,
@@ -432,7 +442,9 @@ def _seal(
     the package the snapshot was opened from (4.2). `dropped`, the bars the read left out by
     dataset and cause, is the manifest's `data.dropped`, written only when not empty (#866);
     `no_price`, the bars read with a price of 0 or below, its `data.no_price` (4.4, #874).
-    Each market records its calendar's `source` values, and a calendar inferred from bar dates
+    `said` is the run's E30 lines: with the open's warnings they are `data.warnings` and the
+    manifest's `warnings` (3.9, 6.6 (c)). Each market records its calendar's `source` values,
+    and a calendar inferred from bar dates
     adds its sentence to `assumptions` (#866)."""
     from nexusbt.artifacts import RunStore  # only a saved run opens the store
     from nexusbt.artifacts._runstore import run_h6
@@ -463,6 +475,10 @@ def _seal(
             recorded["data"]["dropped"] = [dict(r) for r in dropped]
         if no_price:
             recorded["data"]["no_price"] = [dict(r) for r in no_price]
+        counts, lines = _record.run_warnings(opened.warnings, said)
+        recorded["data"]["warnings"] = counts
+        if lines:
+            recorded["warnings"] = lines
         txn.set_manifest({"kind": kind, "snapshot_id": opened.id, "markets": markets,
                           "snapshot_semantic_hash": opened.semantic_hash,
                           "snapshot_value_hash": opened.value_hash,

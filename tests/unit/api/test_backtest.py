@@ -1271,6 +1271,26 @@ def test_G129_first_screen_counts_prices_not_positive(  # noqa: N802 - plan T3.1
     assert "no_price" not in run(flat).manifest["data"]  # none: absent
 
 
+def test_first_screen_warnings_is_the_number_of_lines_of_run_warnings(
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """3.9 `warnings {n} (run.warnings)`, 6.6 (c), #920 decision 7: the E30 a run says is a
+    line `E30 {what}` of `run.warnings` and 1 of `data.warnings`'s `E30`; the first screen's
+    `n` and the details' are `len(run.warnings)`. A run that said nothing has none."""
+    quiet = run(flat)
+    assert quiet.warnings == ()
+    assert "warnings" not in quiet.manifest  # no list for no line
+    assert quiet.manifest["data"]["warnings"] == {}
+    assert " · warnings 0 · " in str(quiet)
+
+    done, _ = read_prices(priced(flat, tmp_path, "w", close=0.0))
+    assert len(done.warnings) == 1
+    assert done.warnings[0].startswith("E30 1 bars with a price that is not positive")
+    assert done.manifest["data"]["warnings"] == {"E30": 1}
+    assert " · warnings 1 · " in str(done)
+    assert "warnings 1 (run.warnings)" in done.details()
+
+
 def test_prices_not_positive_are_counted_by_every_read_of_bars(
     flat: Path, project: Path, tmp_path: Path
 ) -> None:
@@ -1288,6 +1308,8 @@ def test_prices_not_positive_are_counted_by_every_read_of_bars(
         {"dataset": "bars_1d", "cause": "price_zero", "count": 1}
     ]
     assert len([w for w in seen if "not positive" in str(w.message)]) == 1
+    assert manifest["data"]["warnings"] == {"E30": 1}  # the pipeline's run says it too
+    assert len(manifest["warnings"]) == 1
     both = priced(flat, tmp_path, "both", open=0.0, high=0.0)  # `open` also read by the view
     strategy = nx.Strategy(
         universe=nx.universe("KR"), signal=nx.Price.high.latest,

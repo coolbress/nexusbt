@@ -184,7 +184,7 @@ def lines(run: Run) -> list[str]:
         _wide("PSR(0) / DSR / MinTRL", _later("scenarios")),
         _wide("family", _later("family")),
         f"evaluation research data · comparison set: {_later('family')}",
-        f"warnings {count(sum(data['warnings'].values()))} (run.warnings) · data fallbacks "
+        f"warnings {count(len(run.warnings))} (run.warnings) · data fallbacks "
         f"{len(data['fallbacks'])} · reconciled: {_later('reconciled')}",
     ]
     return out

@@ -140,10 +140,10 @@ def _assumed(sim: Mapping[str, Any]) -> str:
 
 
 def _data(manifest: Mapping[str, Any]) -> str:
-    """`data` line: the snapshot, the warnings the open counted, the rows the blocks left out
+    """`data` line: the snapshot, the run's warnings, the rows the blocks left out
     (4.4 step 5), and `delisted {d} of {u} in the period` (rule 11), zero included."""
     data = manifest["data"]
-    warned = sum(data["warnings"].values())
+    warned = len(manifest.get("warnings") or ())  # `Run.warnings`, one line each (3.9)
     dropped = sum(r["count"] for r in data.get("dropped", []))
     overridden = len(manifest["config_overrides"])
     extra = f" · overridden {overridden}" * bool(overridden)

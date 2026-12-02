@@ -286,18 +286,23 @@ class Snapshot:
 
 
 def dropped_rows(
-    snapshot: Snapshot, found: Collection[tuple[str, str, str, int]]
-) -> list[dict[str, Any]]:
+    snapshot: Snapshot, found: Collection[tuple[str, str, str, int]],
+    said: list[str] | None = None,
+) -> list[dict[str, Any]]:  # fmt: skip
     """#866, INV-12: the bars a run's blocks left out (`MarketBlock.dropped`), counted by
-    dataset and cause, as the run manifest's `data.dropped` keeps them; one E30 when any."""
+    dataset and cause, as the run manifest's `data.dropped` keeps them; one E30 when any,
+    whose line `E30 {what}` is added to `said`, the run's warnings (3.9, 6.6 (c))."""
     counts = Counter((dataset, cause) for dataset, cause, _, _ in found if cause not in NO_PRICE)
     records = [{"dataset": d, "cause": c, "count": n} for (d, c), n in sorted(counts.items())]
     if records:
         named = "; ".join(f"dataset {d}: " + ", ".join(f"{r['cause']} {r['count']}" for r in
                           records if r["dataset"] == d)
                           for d in dict.fromkeys(r["dataset"] for r in records))  # fmt: skip
+        what = f"bars left out of the run: {named}"
+        if said is not None:
+            said.append(f"E30 {what}")
         warnings.warn(str(DataProfileWarning(
-            what=f"bars left out of the run: {named}", where=named,
+            what=what, where=named,
             why="a bar of an instrument `instruments` lacks, or on a day that is no session of "
                 "its market's calendar, is not read (4.4)",
             fix="tds check <package> --level full names each row",
@@ -313,12 +318,13 @@ NO_PRICE = ("price_zero", "price_negative")
 
 
 def no_price_rows(
-    snapshot: Snapshot, found: Collection[tuple[str, str, str, int]]
-) -> list[dict[str, Any]]:
+    snapshot: Snapshot, found: Collection[tuple[str, str, str, int]],
+    said: list[str] | None = None,
+) -> list[dict[str, Any]]:  # fmt: skip
     """#874, 4.4 "a price that is not positive": the bars a run's blocks read with a price of 0
     or below, counted by dataset and cause, each bar once however many blocks read it (it is
     `price_negative` where one of its prices is below 0), as the run manifest's `data.no_price`
-    keeps them; one E30 when any."""
+    keeps them; one E30 when any, whose line `E30 {what}` is added to `said` (3.9, 6.6 (c))."""
     bars: dict[tuple[str, str, int], str] = {}
     for dataset, cause, file, row in found:
         if cause in NO_PRICE and bars.get((dataset, file, row)) != "price_negative":
@@ -333,8 +339,11 @@ def no_price_rows(
             f"{d}: zero {c.get('price_zero', 0)}, negative {c.get('price_negative', 0)}"
             for d, c in by.items()
         )
+        what = f"{total} bars with a price that is not positive read as no price ({named})"
+        if said is not None:
+            said.append(f"E30 {what}")
         warnings.warn(str(DataProfileWarning(
-            what=f"{total} bars with a price that is not positive read as no price ({named})",
+            what=what,
             where=named,
             why="a price of 0 or below is no price: nothing fills at it, nothing is valued from "
                 "it (4.4)",
