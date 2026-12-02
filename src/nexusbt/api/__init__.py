@@ -195,6 +195,7 @@ def backtest(
     `[runs] dir`. What it does not do yet is `NotImplementedError`; a setting its session
     loop does not apply is E18. The scenarios are not run, whether `scenarios` is True or
     False, and the manifest says so (#919 Decisions, 20)."""
+    _rerun.refuse_while_loading("nx.backtest")
     if not isinstance(strategy, Strategy):
         raise NotImplementedError(f"backtest of a {type(strategy).__name__}")
     snapshot = common.get("snapshot")
@@ -252,6 +253,8 @@ def screen(
     """3.8 `screen(factor, top=n)`: the top n of one factor per market on `asof` (default each
     market's last snapshot session), within the default universe (3.6, `[defaults] universe`);
     sealed as a `kind="screen"` run (3.8: an exposure record, whose rows are T2.9's)."""
+    if common.get("save", True) is not False:
+        _rerun.refuse_while_loading("nx.screen")
     if not isinstance(obj, pipeline.Factor):
         what = type(obj).__name__
         raise NotImplementedError(f"screen of a {what} comes with its ticket; a Factor screens")
@@ -348,6 +351,8 @@ def run_pipeline(
     """3.5: the pipeline's columns at each market's decisions from `start` to `end`, the rows
     its screen keeps; `markets` are keys of the snapshot's markets, all of them by default.
     `save=True` seals a run of `kind="pipeline"` (3.8) and gives its id as `run_id`."""
+    if save:
+        _rerun.refuse_while_loading("nx.run_pipeline(save=True)")
     cfg = config()
     if isinstance(snapshot, _Snapshot) and _rerun.ACTIVE is None:
         opened = snapshot

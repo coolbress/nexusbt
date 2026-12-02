@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from nexusbt.api import Run
+from nexusbt.api import Run, _rerun
 from nexusbt.api._strategy import Strategy
 from nexusbt.config._places import Place
 from nexusbt.contracts import ConfigError
@@ -40,7 +40,11 @@ def _load(file: Path) -> Any:
     sys.path.insert(0, str(file.resolve().parent))
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    _rerun.LOADING = file  # a call of the file that saves a run is E16 (Decision 45)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        _rerun.LOADING = None
     return module
 
 
@@ -127,3 +131,11 @@ def backtest(
     command: Mapping[str, Any] = {"var": chosen, **{k: v for k, v in flags.items() if v}}
     return run_backtest(strategy, given, params, place=Place.CLI, also=settings or None,
                         entry=path.resolve(), command=command)  # fmt: skip
+
+
+def again(file: Path, saved: Mapping[str, Any]) -> Run:
+    """`rerun` of a run made by the command: `saved`, its `command.json`, called again on its
+    kept `file` (Decision 44)."""
+    return backtest(f"{file}:{saved['var']}", sets=saved.get("set", ()),
+                    no_scenarios=saved.get("no_scenarios", False),
+                    **{k: saved.get(k) for k in ("segment", "start", "end", "preset")})  # fmt: skip

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -160,13 +161,74 @@ def test_a_file_outside_the_working_folder_is_the_entry_not_an_outside_module(
     assert "_nexusbt_file_far" not in source["outside"]  # pytest's own modules are in it
 
 
-def test_rerun_of_a_run_from_the_command_line_runs_nothing_yet(
+def test_a_run_from_the_command_line_is_rerun_with_identical_outputs(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(project, "momentum")
+    args = ["backtest", "mine.py:momentum", *_WEEK, "--set", "n=3", "--no-scenarios"]
+    (project / "go.py").write_text(f"from nexusbt.cli.main import main\nmain({args!r})\n", "utf-8")
+    made = subprocess.run([sys.executable, "go.py"], capture_output=True, text=True, check=True)
+    run_id = made.stdout.split()[1]  # a process of its own, as the command is
+    assert main(["rerun", run_id]) == 0
+    first, second = capsys.readouterr().out.strip().split("\n")  # 3.10: `run {new} from {old}`
+    assert first.endswith(f"from {run_id}")
+    assert second == "outputs identical (value, physical)"
+    new = first.split()[1]
+    assert kept(project, f"run {new}") == kept(project, f"run {run_id}")  # the command, again
+
+
+def test_rerun_of_a_command_run_without_its_command_stops_and_runs_nothing(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write(project, "momentum")
     assert main(["backtest", "mine.py", *_WEEK]) == 0
     run_id = capsys.readouterr().out.split()[1]
-    before = sorted(p.name for p in (project / "runs").iterdir())
-    with pytest.raises(NotImplementedError, match="made by `nexusbt backtest`: not built yet"):
-        main(["rerun", run_id])
-    assert sorted(p.name for p in (project / "runs").iterdir()) == before
+    source = project / "runs" / run_id / "source"
+    source.chmod(0o755)  # a sealed run is read-only
+    (source / "command.json").unlink()
+    assert main(["rerun", run_id]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("ReplayError [E15]")
+    assert (
+        f"run {run_id} was made by `nexusbt backtest`, and source/command.json is not in it" in err
+    )
+    assert [p.name for p in (project / "runs").iterdir() if p.is_dir()] == [run_id]
+
+
+_AT_LOAD = [
+    'nx.backtest(strategy, start="2019-01-07", end="2019-01-11")',
+    "nx.screen(None)",
+    'nx.run_pipeline(None, start="2019-01-07", end="2019-01-11", save=True)',
+]
+
+
+@pytest.mark.parametrize("call", _AT_LOAD)
+def test_a_file_that_saves_a_run_while_it_loads_is_e16_and_saves_nothing(
+    project: Path, package: Path, capsys: pytest.CaptureFixture[str], call: str
+) -> None:
+    (project / "script.py").write_text(_STRATEGY.format(name="strategy") + call + "\n", "utf-8")
+    before = sorted(package.rglob("*"))
+    assert main(["backtest", "script.py", *_WEEK]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("ConfigError [E16]")
+    assert "script.py calls " in err
+    assert (
+        'put the call under `if __name__ == "__main__":`, or run it with `python script.py`' in err
+    )
+    assert not (project / "runs").exists()  # no run folder, no index row
+    assert sorted(package.rglob("*")) == before  # no pin
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ['if __name__ == "__main__":\n    nx.backtest(strategy)',
+     'nx.run_pipeline(nx.Pipeline({"c": nx.Price.close.latest}), start="2019-01-07",'
+     ' end="2019-01-11")'],
+)  # fmt: skip
+def test_a_guarded_call_or_one_that_saves_nothing_leaves_the_command_one_run(
+    project: Path, capsys: pytest.CaptureFixture[str], tail: str
+) -> None:
+    (project / "script.py").write_text(_STRATEGY.format(name="strategy") + tail + "\n", "utf-8")
+    assert main(["backtest", "script.py", *_WEEK]) == 0
+    assert len([p for p in (project / "runs").iterdir() if p.is_dir()]) == 1
+    assert capsys.readouterr().out.startswith("run ")
