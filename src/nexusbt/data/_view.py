@@ -17,7 +17,7 @@ import pyarrow.parquet as pq
 
 from nexusbt.config.packs import load_pack
 from nexusbt.contracts import ID_COLUMN as ID
-from nexusbt.contracts import AccountingDataError, MarketView, ResolvedActions
+from nexusbt.contracts import AccountingDataError, CapabilityError, MarketView, ResolvedActions
 from nexusbt.data._datasets import dataset
 from nexusbt_tds.actions import resolve
 
@@ -152,6 +152,39 @@ def check_lots(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) ->
     calendar = snapshot.calendar(market)
     begin, last = calendar.align(start, end)
     _names(snapshot, market, snapshot.block_columns(market, calendar.dates[begin : last + 1]))
+
+
+def check_pay_dates(snapshot: Snapshot, market: str) -> None:
+    """5.6.11, before a backtest starts (#919 Decision 48): a dividend row of `market` with no
+    `pay_date`, wherever it is, and no `pay_date_when_missing` declaration in the package is
+    E18, naming the declaration to add. Where the declaration is there, a row without a date
+    or one the declaration wrote (`pay_date_status = declared`) is not built yet (T3.10)."""
+    manifest = snapshot._manifest
+    events, instruments = _rows(manifest, "corporate_actions"), _rows(manifest, "instruments")
+    if events is None or instruments is None:
+        return
+    ids = instruments.filter(pc.equal(instruments["market"], market))[ID]
+    rows = events.filter(pc.and_(pc.equal(events["kind"], "cash_dividend"),
+                                 pc.is_in(events[ID], ids)))  # fmt: skip
+    params = (dataset(manifest.data, "corporate_actions") or {}).get("params") or {}
+    lacking = int(pc.sum(pc.is_null(rows["pay_date"]).cast(pa.int64())).as_py() or 0)
+    written = bool(pc.any(pc.equal(rows["pay_date_status"], "declared")).as_py())
+    if "pay_date_when_missing" in params and (lacking or written):
+        raise NotImplementedError(
+            "a pay date from the package's pay_date_when_missing declaration: not built yet (T3.10)"
+        )
+    if lacking and "pay_date_when_missing" not in params:
+        raise CapabilityError(
+            what=f"backtest needs a pay date for each cash dividend: {lacking} of {market}'s"
+            " have none, and the package declares no pay_date_when_missing",
+            where=f"dataset corporate_actions, market {market}",
+            why="the engine does not estimate a missing pay date; the package declares when"
+                " dividend cash arrives (5.6.11)",
+            fix='add to the params of corporate_actions: "pay_date_when_missing": {"rule":'
+                ' "ex_date"} (cash on the ex-date) or {"calendar_days": N} (N days after it)',
+            more="spec 5.6.11 and TDS 5.11",
+            layer=f"data — snapshot {snapshot.id} / corporate_actions / pay_date / producer -",
+        )  # fmt: skip
 
 
 def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -> MarketView:

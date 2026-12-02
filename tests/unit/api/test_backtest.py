@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -26,6 +27,7 @@ import nexusbt.contracts as c
 import nexusbt_tds
 from nexusbt.accounting import AccountState
 from nexusbt.accounting._actions import add_row
+from nexusbt.api import _inputs
 from nexusbt.api._backtest import Series, series
 from nexusbt.api._prepare import prepare
 from nexusbt.api._record import masked_text
@@ -412,6 +414,97 @@ def test_a_refused_run_is_not_recorded_and_a_failed_one_not_sealed(
     assert sealed(project) == []
 
 
+def edited(flat: Path, at: Path, dividends: list[dict[str, Any]], params: Any = None) -> Path:
+    """A copy of `flat` whose `corporate_actions` hold `dividends` (rows of `action`), and whose
+    declaration `params` of that dataset are `params`."""
+    root = shutil.copytree(flat, at)
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    entry = next(d for d in data["datasets"] if d["name"] == "corporate_actions")
+    for k, f in enumerate(entry["files"]):
+        table = pq.read_table(part := root / f["path"])
+        rows = [{**r, "kind": "cash_dividend"} for r in dividends] if k == 0 else []
+        table = pa.Table.from_pylist(rows, schema=table.schema)
+        pq.write_table(table, part)
+        f.update(bytes=part.stat().st_size, rows=table.num_rows)
+    entry["params"] = params
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+    return root
+
+
+def test_minimal_daily_package_E18_before_any_fill(  # noqa: N802 - plan T3.13c's name
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """4.3: a package whose prices are not raw is E18 through the real input path."""
+    root = shutil.copytree(flat, tmp_path / "mini")
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    data["profiles"] = ["tds:minimal-daily@1.0"]
+    bars = next(d for d in data["datasets"] if d["kind"] == "bars")
+    bars["params"]["price_basis"] = "split_adjusted"
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+    with pytest.raises(c.CapabilityError, match=r"backtest needs raw bars \(price_basis = raw\)"):
+        run(root)
+    assert not (project / "runs").exists()  # before any fill, and before the run: no row
+
+
+@pytest.mark.parametrize(
+    ("rule", "dates", "error", "said"),
+    [(None, [None], c.CapabilityError, "declares no pay_date_when_missing"),
+     (None, [dt.date(2015, 6, 5), None], c.CapabilityError, "1 of KR's have none"),
+     ({"rule": "ex_date"}, [None], NotImplementedError, r"not built yet \(T3\.10\)")],
+)  # fmt: skip
+def test_missing_pay_date_declaration_E18_at_start(  # noqa: N802 - plan T3.13c's name
+    flat: Path, project: Path, tmp_path: Path, rule: Any, dates: list[Any], error: Any, said: str
+) -> None:
+    """5.6.11, #919 Decision 48: a dividend row of the market with no `pay_date`, wherever it is
+    (2015, before a run over 2019), and no declaration is E18 before the run; where the
+    declaration is there and nothing applies it, the run does not begin as not built yet."""
+    known = dt.datetime(2015, 5, 1, tzinfo=dt.UTC)
+    rows = [action(f"D{k}", "cash_dividend", dt.date(2015, 6, 1 + k), known, cash_per_share=1.0,
+                   pay_date=d) for k, d in enumerate(dates)]  # fmt: skip
+    root = edited(
+        flat, tmp_path / "pay", rows, None if rule is None else {"pay_date_when_missing": rule}
+    )
+    with pytest.raises(error, match=said):
+        run(root)
+    assert not (project / "runs").exists()
+    paid = edited(
+        flat, tmp_path / "paid", rows[:1] and [{**rows[0], "pay_date": dt.date(2015, 6, 5)}]
+    )
+    with warnings.catch_warnings():  # the control: the same row with its date runs
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        run(paid)
+    assert len(sealed(project)) == 1
+
+
+def test_G132_unreadable_data_aborts_unsealed(  # noqa: N802 - plan T3.13c's name
+    flat: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G-132: a `bars` file removed after the run opened, and its read fails: E14 naming the
+    dataset and the file, the index row `aborted`, nothing sealed."""
+    root = shutil.copytree(flat, tmp_path / "gone")
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    bars = next(d for d in data["datasets"] if d["kind"] == "bars")
+    first = bars["files"][0]["path"]
+    original = _inputs.targets
+
+    def removing(*a: Any, **k: Any) -> Any:
+        (root / first).unlink()
+        return original(*a, **k)
+
+    monkeypatch.setattr("nexusbt.api._run._inputs.targets", removing)
+    with pytest.raises(c.SnapshotError) as stopped:
+        run(root)
+    text = str(stopped.value)
+    assert f"dataset {bars['name']}, file {first}" in text
+    assert "TDS-M004 listed file is missing" in text
+    with closing(sqlite3.connect(project / "runs" / "index.sqlite")) as db:
+        assert db.execute("SELECT status FROM runs").fetchall() == [("aborted",)]
+    assert sealed(project) == []
+
+
 def test_a_ruined_run_warns_and_says_so(
     flat: Path, project: Path, monkeypatch: pytest.MonkeyPatch,
     recwarn: pytest.WarningsRecorder,
@@ -571,6 +664,45 @@ def test_what_backtest_does_not_take_yet(flat: Path, project: Path) -> None:
         called(flat, snapshot=opened)
     assert str(held.value) == "backtest does not take an opened Snapshot yet: give its path"
     assert not (project / "runs").exists()
+
+
+def test_outside_thin_backtest_E18(  # noqa: N802 - plan T3.13c's name
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """#919 Decision 46: a second market, a limit order and a cost setting (and a strategy's
+    `costs=`) are one E18 before the run, each named; the boundary is `none` and the default."""
+    two = make_snapshot(tmp_path / "two", preset="small", markets=("KR", "US"), n_kr=2, n_us=2,
+                        start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    both = nx.Strategy(universe=nx.universe("KR+US"), signal=nx.Price.close.latest,
+                       rebalance=nx.daily(), portfolio=nx.top(2), costs="mine")  # fmt: skip
+    days = {"start": "2019-01-07", "end": "2019-01-11"}
+    given = {"defaults": days, "data": {"path": str(two)}, "execution": {"order": "limit"},
+             "costs": {"profile": "realistic"}}  # fmt: skip
+    with pytest.raises(c.CapabilityError) as stopped:
+        run_backtest(both, given, {})
+    text = str(stopped.value)
+    for named in (
+        "a second market is asked for (US)",
+        "Strategy(costs=) is set",
+        "order_type='limit'",
+        "cost_profile='realistic'",
+    ):
+        assert named in text
+    assert not (project / "runs").exists()  # a refusal records nothing: no row, no pin
+    kr: dict[str, Any] = {"defaults": days, "data": {"path": str(flat)}}
+    for costs, named in [
+        ({"sensitivity": [0, 1]}, "cost_sensitivity=(0, 1)"),
+        ({"profile": "realistic"}, "cost_profile='realistic'"),
+    ]:
+        with pytest.raises(c.CapabilityError, match=re.escape(named)):
+            run_backtest(strategy(), kr | {"costs": costs}, {})
+    assert not (project / "runs").exists()
+    with warnings.catch_warnings():  # the package has no data root: E30, `retention`
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        for costs in ({}, {"profile": "none"}):  # no cost is what the thin backtest runs
+            run_backtest(strategy(), kr | {"costs": costs}, {})
+    assert len(sealed(project)) == 2
 
 
 def test_no_cash_interest_is_booked_whatever_the_rate(
