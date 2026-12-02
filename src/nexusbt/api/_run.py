@@ -111,9 +111,10 @@ def run_backtest(
         found, left = _inputs.targets(
             strategy, opened, config, grid, params, api.schema_registry, members=held
         )
-        dropped = dropped_rows(opened, set(left))  # one E30 (4.4 step 5, #866)
+        said_e30: list[str] = []  # the E30 lines this run says, its warnings (6.6 (c))
+        dropped = dropped_rows(opened, set(left), said_e30)  # one E30 (4.4 step 5, #866)
         view = market_view(opened, market, grid.start, grid.end)
-        no_price = no_price_rows(opened, set(left) | view.no_price)  # one E30 (4.4, #874)
+        no_price = no_price_rows(opened, set(left) | view.no_price, said_e30)  # (4.4, #874)
         start = AccountState.start(len(view.instruments), got.capital)
         result = simulate(found, view, got.knobs, start, None)
         valued = _backtest.series(result, found, view)
@@ -131,10 +132,11 @@ def run_backtest(
         level = str(config.values["data"]["verify"])
         if _rerun.ACTIVE is not None and level == "manifest":
             level = "schema"  # `open_snapshot(sha256=True)` reads at no lower level (3.8)
+        counts, lines = _record.run_warnings(opened.warnings, said_e30)
         kept = opened._recorded()["data"] | {
             "tds_version": opened._manifest.data.get("tds_version"),
             "check_level": level,
-            "warnings": dict(opened.warnings), "verified_stamp": None,
+            "warnings": counts, "verified_stamp": None,
         }  # fmt: skip
         if dropped:
             kept["dropped"] = [dict(r) for r in dropped]
@@ -154,7 +156,7 @@ def run_backtest(
                 "rules_pack": info.rules or "untested",
                 "calendar_sources": calendar.sources}}),
             "data": _record.masked_text(kept), "assumptions": said,
-        })  # fmt: skip
+        } | ({"warnings": _record.masked_text(lines)} if lines else {}))  # fmt: skip
         sealed = txn.seal()
     except BaseException:
         txn.abort()

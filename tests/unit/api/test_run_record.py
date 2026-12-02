@@ -25,6 +25,18 @@ pytestmark = pytest.mark.unit
 DAYS = [dt.date(2024, 1, d) for d in (8, 9, 10, 11, 12, 15)]
 
 
+def test_run_warnings_one_line_per_open_code_then_each_e30() -> None:
+    """3.9, 6.6 (c), #920 decision 7: `data.warnings` keeps the open's count per code and adds
+    `E30` once for each E30 the run said; the manifest's list has a line `{code} x{count}`
+    (x the multiplication sign) for each open code in code order, then the E30 lines; no
+    warning at all, no entry."""
+    counts, lines = _record.run_warnings({"V002": 1, "A010": 2}, ["E30 first", "E30 second"])
+    assert counts == {"V002": 1, "A010": 2, "E30": 2}
+    times = chr(215)
+    assert lines == [f"A010 {times}2", f"V002 {times}1", "E30 first", "E30 second"]
+    assert _record.run_warnings({}, []) == ({}, [])
+
+
 def flat() -> Metrics:
     """G-119 (b): 5 sessions at the same NAV, one rebalance from cash into the names."""
     return metrics(DAYS, [1_000_000] * 6, [0.0] * 5, [1.0])

@@ -115,6 +115,21 @@ def sim_config(knobs: SimConfig, config: Config, market: str) -> dict[str, Any]:
 _IN_A_SENTENCE = re.compile(r"[/\\~]|\.(csv|parquet)(?![^\W_])", re.IGNORECASE)
 
 
+TIMES = chr(0xD7)  # the multiplication sign of a line `{code} {TIMES}{count}` (3.9)
+
+
+def run_warnings(
+    opened: Mapping[str, int], said: Sequence[str]
+) -> tuple[dict[str, int], list[str]]:
+    """3.9, 6.6 (c), #920 decision 7: the run's warnings. `data.warnings` is the open's count per
+    code plus `E30` once for each E30 the run said (`said`, its `E30 {what}` lines); the
+    manifest's `warnings` list is a line of the code, a space, the multiplication sign U+00D7 and
+    the count for each code the open counted, in code order, then the lines said. The store
+    adds its own lines before them at the seal."""
+    counts = dict(opened) | ({"E30": len(said)} if said else {})
+    return counts, [f"{c} {TIMES}{n}" for c, n in sorted(opened.items())] + list(said)
+
+
 def _line(text: str) -> str:
     """A sentence of the data's, masked whole where it has a path's mark (33)."""
     return LOCAL if _IN_A_SENTENCE.search(text) else text
