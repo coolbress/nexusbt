@@ -195,7 +195,7 @@ def lines(run: Run) -> list[str]:
         out.append(_wide("under one year", under))
     out += [
         _wide("gross · benchmark", f"{_later('gross')} · {_later('benchmark')}"),
-        _turnover(got["turnover"], under_a_year(got)),
+        _turnover(got["turnover"], under_a_year(span)),
         _wide("cost drag / year", _later("scenarios")),
         _wide("cost sensitivity", _later("sensitivity")),
         _wide("holdings (median)", _later("scenarios")),

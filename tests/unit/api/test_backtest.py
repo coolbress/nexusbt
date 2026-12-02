@@ -970,6 +970,26 @@ def test_a_run_of_one_valuation_date_prints_no_figure_per_year(flat: Path, proje
         assert "/yr" not in done.details()
 
 
+def test_a_ruined_run_under_a_year_prints_its_turnover_of_the_period() -> None:
+    """3.9 rule 8: the turnover is of the period wherever the span is under a year, which the
+    span says, not the CAGR's text: a ruined run's CAGR reads `n/a (ruin)`, not `under one
+    year`, and its turnover is the period's sum all the same (#920 Cases to cover 1)."""
+    from nexusbt.api._headline import _costs, _row, under_a_year
+    from nexusbt.api._record import metric_table
+    from nexusbt.research._metrics import metrics
+
+    day = dt.date(2024, 1, 2)
+    assert under_a_year((day, day))
+    assert under_a_year((day, day + dt.timedelta(days=364)))
+    assert not under_a_year((day, day + dt.timedelta(days=365)))
+    nav = [1_000_000, 500_000, 0, 0]
+    days = [day + dt.timedelta(days=i) for i in range(len(nav))]
+    table = metric_table(metrics(days, nav, [0.0] * 3, [1.0, 0.5], ruined=True), len(nav))
+    assert _row(table, "cagr").reason == "ruin"
+    shown = _costs(_row(table, "turnover"), under_a_year((days[0], days[-1])))[0]
+    assert shown.endswith("turnover 1.5x over the period")
+
+
 def test_the_same_run_prints_the_same_screen(flat: Path, project: Path) -> None:
     """INV-09: `str(run)` twice is the same text, with no clock time, path or run id in it."""
     done = run(flat)
