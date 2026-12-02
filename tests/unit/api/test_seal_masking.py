@@ -8,12 +8,14 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 import nexusbt as nx
+from nexusbt.data import Snapshot
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.hash import write_hashes
 
@@ -49,17 +51,35 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+@pytest.fixture(autouse=True)
+def said_in_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The open's record with a dataset of someone's path among `data.unchecked` and a
+    fallback sentence naming it, as a producer's names would bring them (4.4-5)."""
+    recorded = Snapshot._recorded
+
+    def with_paths(self: Snapshot) -> dict[str, Any]:
+        found = recorded(self)
+        found["data"]["unchecked"].append(SAID[0])
+        found["assumptions"].append(f"fallback read from {SAID[1]}")
+        return found
+
+    monkeypatch.setattr(Snapshot, "_recorded", with_paths)
+
+
 def _manifest(project: Path, run_id: str | None) -> str:
     assert run_id is not None
     return (project / "runs" / run_id / "manifest.json").read_text(encoding="utf-8")
 
 
 def _shown(text: str) -> None:
-    """Each market's sources masked, once each, distinct and sorted; no path left in the file."""
-    markets = json.loads(text)["markets"]
-    assert {m: v["calendar_sources"] for m, v in markets.items()} == {
+    """Each market's sources masked, once each, distinct and sorted; `data` and `assumptions`
+    masked too; no path left in the file."""
+    manifest = json.loads(text)
+    assert {m: v["calendar_sources"] for m, v in manifest["markets"].items()} == {
         m: ["<local path>", "exchange calendar"] for m in ("KR", "US")
     }
+    assert manifest["data"]["unchecked"][-1] == "<local path>"
+    assert manifest["assumptions"][-1] == "<local path>"
     assert "someone" not in text
 
 
