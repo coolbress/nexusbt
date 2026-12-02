@@ -1373,6 +1373,52 @@ def test_checks_line_names_rows_not_checked(flat: Path, project: Path, tmp_path:
         assert got == [f"checks       verify = manifest · rows not checked in {shown}"
                        " · nexusbt doctor --full checks them"]  # fmt: skip
     assert _checks({"data": some | {"unchecked": []}}) == []  # nothing was left unchecked
+    assert _checks({"data": some}) == []  # a run saved before the line has no names to give
+    assert _checks({"data": some | {"unchecked_datasets": []}}) == []  # no dataset has a row
+
+
+def test_headline_repeats_the_numbers_of_the_details(project: Path, tmp_path: Path) -> None:
+    """3.9 rule 1: the headline's CAGR, maximum drawdown, Sharpe and turnover are the numbers
+    the details print, to the digit, over a period of more than a year."""
+    root = make_snapshot(tmp_path / "long", preset="small", markets=("KR",), n_kr=4,
+                         start=dt.date(2018, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    done = backtested(root, "KR", None, start="2018-01-08", end="2019-03-22")
+    head, text = str(done), done.details()
+
+    def one(pattern: str, where: str) -> str:
+        (found,) = re.findall(pattern, where, flags=re.MULTILINE)
+        return str(found)
+
+    assert one(r"^CAGR\s+(\S+)", text) == one(r"^return\s+CAGR (\S+)", head) != "n/a"
+    assert one(r"^max drawdown\s+(\S+)", text) == one(r"max drawdown (\S+)", head)
+    assert one(r"^Sharpe\s+(\S+)", text) == one(r"^trust\s+Sharpe (\S+) ±", head)
+    assert one(r"^turnover / year\s+(\S+)", text) == one(r"turnover (\S+?)/yr", head)
+
+
+def test_first_screen_thin(flat: Path, project: Path) -> None:
+    """3.9 rules 1 and 5 on the thin backtest: the details keep every line of the template in
+    its order, and the same run prints the same screen, headline and details, with no clock
+    time, path or host name in them (INV-09)."""
+    import socket
+
+    done = backtested(flat)
+    text = done.details()
+    template = ["data ", "period ", "execution ", "benchmark ", "assumptions ", "overridden ",
+                "checks ", "CAGR", "vol", "Sharpe", "max drawdown", "under one year",
+                "gross · benchmark", "turnover / year", "cost drag / year", "cost sensitivity",
+                "holdings (median)", "vs benchmark", "target gap (median)", "signal-weight corr",
+                "exits while held", "hypothetical exits", "orders", "dividends",
+                "PSR(0) / DSR / MinTRL", "family", "evaluation research data",
+                "warnings "]  # fmt: skip
+    rows = text.splitlines()[1:]
+    at = [next(i for i, row in enumerate(rows) if row.startswith(first)) for first in template]
+    assert at == sorted(at)
+    assert text == done.details()
+    assert str(done) == str(done)
+    for shown in (str(done), text):
+        assert str(flat) not in shown
+        assert socket.gethostname() not in shown
+        assert not re.search(r"\b\d\d:\d\d:\d\d\b", shown)  # no clock time
 
 
 def with_extra_bars(flat: Path, tmp_path: Path, name: str) -> Path:

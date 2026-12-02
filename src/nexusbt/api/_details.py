@@ -123,7 +123,9 @@ def _checks(manifest: Mapping[str, Any]) -> list[str]:
     data = manifest["data"]
     if not data["unchecked"] or data["check_level"] == "full":
         return []  # `full` reads every row; the codes it still lists (T006, D003) are not rows
-    names = data["unchecked_datasets"]
+    names = data.get("unchecked_datasets")
+    if not names:  # a run saved before the line, or a package with no row: nothing to name
+        return []
     shown = ", ".join(names[:2]) + (", …" if len(names) > 2 else "")
     noun = "dataset" if len(names) == 1 else "datasets"
     return [

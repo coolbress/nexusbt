@@ -316,11 +316,16 @@ def datasets_with_rows(snapshot: Snapshot) -> list[str]:
     """3.9 `checks` line (#920 Decision 8): the names of the package's datasets that hold at
     least one row, in name order, read from its `tds.json`; the datasets a level of `verify`
     below `full` did not read the rows of."""
-    held = (sum(int(f.get("rows", 0)) for f in d.get("files", [])) for d in _datasets(
-        snapshot._manifest.data))  # fmt: skip
-    names = [str(d["name"]) for d, rows in zip(_datasets(snapshot._manifest.data), held,
-                                                strict=True) if rows > 0]  # fmt: skip
-    return sorted(names)
+
+    def rows(entry: Mapping[str, Any]) -> int:
+        files = entry.get("files")
+        found = (
+            [f.get("rows") for f in files if isinstance(f, dict)] if isinstance(files, list) else []
+        )
+        return sum(n for n in found if isinstance(n, int) and not isinstance(n, bool))
+
+    return sorted(str(d["name"]) for d in _datasets(snapshot._manifest.data)
+                  if "name" in d and rows(d) > 0)  # fmt: skip
 
 
 #: The causes of a bar kept with a price read as no price, which `dropped_rows` leaves out of its
