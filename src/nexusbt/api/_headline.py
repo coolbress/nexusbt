@@ -33,7 +33,6 @@ WAITS = {
     "costs": "T3.8", "break_even": "#841", "delisted": "T3.13d",
 }  # fmt: skip
 UNDER_ONE_YEAR = "under one year"  # the CAGR row's status where #919's metrics switch (5.7)
-_NOT_BUILT = "(not built yet;"
 _PAD = " " * 10
 
 
@@ -52,6 +51,23 @@ def _name(manifest: Mapping[str, Any]) -> str:
     return Path(entry).stem if entry else "interactive"
 
 
+def _asked(config: Mapping[str, Any], span: tuple[Any, Any]) -> str:
+    """Where the period a person asked for differs from the one valued (#920 Decision 3, the
+    owner, 2026-12-02): ` · asked from {start}`, ` · asked to {end}`, or ` · asked {start} →
+    {end}` when both differ, from the resolved `defaults.start` and `defaults.end`. A date no
+    one gave (its place is `default`, or it is the word `start` or `latest`) asked for nothing."""
+    given = {}
+    for key, valued in (("start", span[0]), ("end", span[1])):
+        entry = config[f"defaults.{key}"]
+        day = entry["value"]
+        if entry["place"] != "default" and day not in ("start", "latest") and day != str(valued):
+            given[key] = day
+    if len(given) == 2:
+        return f" · asked {given['start']} → {given['end']}"
+    return "".join(f" · asked {word} {given[key]}" for key, word in
+                   (("start", "from"), ("end", "to")) if key in given)  # fmt: skip
+
+
 def _first(manifest: Mapping[str, Any], span: tuple[Any, Any], decisions: int) -> str:
     """`{name} · {start} → {end} ({years} y, {n} decisions) · capital {amount} {ccy}`: the
     capital is the resolved `defaults.capital`, marked where its place is `default`
@@ -61,8 +77,20 @@ def _first(manifest: Mapping[str, Any], span: tuple[Any, Any], decisions: int) -
     setting = manifest["config"]["defaults.capital"]
     mark = " (default)" * (setting["place"] == "default")
     shape = f"{(last - first).days / YEAR_DAYS:.1f} y, {count(decisions)} decisions"
+    shape += _asked(manifest["config"], span)
     capital = f"capital {money(setting['value'], ccy)} {ccy}{mark}"
     return f"{_name(manifest)} · {first.isoformat()} → {last.isoformat()} ({shape}) · {capital}"
+
+
+def _unit(text: str, unit: str) -> str:
+    """A unit belongs to a number: `4.1%/yr geom`; a place not built yet has none, so it reads
+    `n/a (not built yet; …)` and not `n/a (…)/yr geom`."""
+    return text if text.startswith("n/a") else text + unit
+
+
+def not_built_places(text: str) -> int:
+    """The places of `text` printed in the not-built form (3.9 rule 1's `lines not built`)."""
+    return text.count("not built yet")
 
 
 def _return_and_trust(got: Mapping[str, Value], span: tuple[Any, Any], sessions: int) -> list[str]:
@@ -70,14 +98,14 @@ def _return_and_trust(got: Mapping[str, Value], span: tuple[Any, Any], sessions:
     period's return stands in the CAGR, the benchmark and the excess are of the period, and
     `trust` names the sessions."""
     short = got["cagr"].reason == UNDER_ONE_YEAR
-    benchmark, excess = _later("benchmark"), _later("excess")
+    benchmark = _later("benchmark")
     fall = f"max drawdown {figure(got['max_drawdown'])}"
     if short:
         text = f"{span[0].isoformat()} → {span[1].isoformat()}, not annualised"
-        over = f"benchmark {benchmark}, excess {excess} over the period"
+        over = f"benchmark {benchmark}, excess {_unit(_later('excess'), ' over the period')}"
         made = f"{figure(got['period_return'])} {text} · {over} · {fall}"
     else:
-        over = f"benchmark {benchmark}, excess {excess}/yr geom"
+        over = f"benchmark {benchmark}, excess {_unit(_later('excess'), '/yr geom')}"
         made = f"CAGR {figure(got['cagr'])} ({over}) · {fall}"
     sharpe = f"Sharpe {figure(got['sharpe'], 'dec2')} ± {figure(got['sharpe_se'], 'dec2')}"
     label = f" · under one year: {count(sessions)} sessions" * short
@@ -149,7 +177,7 @@ def headline(run: Run, details_not_built: int = 0) -> str:
         _assumed(manifest["sim_config"]),
         _data(manifest),
     ]
-    built = sum(line.count(_NOT_BUILT) for line in body) + details_not_built
+    built = sum(map(not_built_places, body)) + details_not_built
     body[-1] += f" · lines not built {built}"
     first = _first(manifest, span, _decisions(path))
     last = "details   run.details() · nexusbt backtest … --full"

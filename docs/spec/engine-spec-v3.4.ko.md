@@ -840,7 +840,7 @@ saved  runs/{run_id}/report.html
 **머리글** (소유자 결정 2026-11-28, #870): Run의 첫 화면은 이 묶음으로 시작하며, 세 질문에 먼저 답한다: 돈을 벌었는가, 얼마나 믿을 수 있는가, 무엇을 가정했는가.
 
 ```
-{name} · {start} → {end} ({years} y, {n} decisions) · capital {amount} {base_ccy}{ (default)}
+{name} · {start} → {end} ({years} y, {n} decisions{ · asked …}) · capital {amount} {base_ccy}{ (default)}
 {the simulated-result line}
 
 return    CAGR {x} (benchmark {b}, excess {e}/yr geom) · max drawdown {m}
@@ -865,6 +865,8 @@ details   run.details() · nexusbt backtest … --full
 10. **양수가 아닌 가격** (4.4, #874): 읽기가 가격을 가격 없음으로 읽은 봉을 찾았으면 `data` 줄에 `prices not positive {p}`가 나오고, p는 `data.no_price`의 그 수다; p = 0이면 빠진다.
 11. **기간 중 상장폐지** (5.7, #874): `delisted {d} of {u} in the period`는 0이어도 늘 `data` 줄에 있고, d와 u는 5.7 행의 수다; 문턱은 두지 않는다: 수를 보이고 판단은 읽는 사람이 한다.
 12. **자본금** (주인, 2026-12-02, #920): 첫 줄은 실행의 자본금, 곧 정해진 `defaults.capital`을 `capital {amount} {base_ccy}`로 끝내며, 금액은 그 통화의 모양이다(KRW는 쉼표 있는 정수, USD는 소수 둘). 매니페스트 `config`에서 그 값의 자리가 `default`이면 뒤에 ` (default)`를 붙이고(3.11), 다른 자리에서 준 자본금에는 표시가 없다. 줄을 더하지 않으며, 세부의 `period` 줄이 같은 글을 담는다.
+
+13. **요청한 기간** (주인, 2026-12-02, #920): 사람이 요청한 기간이 평가한 기간과 다르면 첫 줄 괄호 안, 결정 수 뒤에 그렇게 적는다: 시작만 다르면 ` · asked from {start}`, 끝만 다르면 ` · asked to {end}`, 둘 다 다르면 ` · asked {start} → {end}`이며, 날짜는 준 그대로다(매니페스트 `config`의 `defaults.start`, `defaults.end`). 평가한 날과 같은 날, 아무도 주지 않은 날(자리가 `default`), `start`나 `latest`로 준 날은 아무것도 붙이지 않는다. 세션이 아닌 날의 시작은 다음 세션부터 평가하며 준 날 그대로 `asked from`으로 읽힌다.
 
 **작은 값** [#874, 주인 2026-11-28]: 백분율로 찍는 비율은 위 규칙의 소수 첫째 자리를 지키고(`9.4%`), 0이 아닌데 `0.0%`로 찍힐 값(절댓값 0.05% 미만)은 대신 유효숫자 둘로 찍는다(`0.00004` → `0.0040%`, `−0.0003` → `−0.030%`): 0이 아닌 값이 `0.0%`로 읽히는 일이 없다; 정확히 0이면 `0.0%`. 저장하는 값은 반올림 없는 float64 그대로. 시험 G-137.
 
@@ -899,7 +901,7 @@ costs     n/a (not built yet; available after ticket T3.8) · no costs and no st
 ```
 {name}   run {run_id}   study: {study}  candidate #{k} ({N} candidates in study)
 data {snapshot_id}{ · dropped bars: unknown instrument {a}, not a session {b}} · code {graph_hash6} (git {sha}, {clean|dirty}) · params {k=v, …}   (`dropped bars` 부분은 0이 아닐 때만, 4.4 5단계) [#866]
-period {start} → {end} · segment {segment} · base {base_ccy} · clock {clock} · sleeves KR {w}/US {w}
+period {start} → {end} · segment {segment} · base {base_ccy} · capital {amount} {base_ccy}{ (default)} · clock {clock} · sleeves KR {w}/US {w}
 execution {order} at next {open|close} · costs {profile}{ (provisional) } · markets {KR: rules KR@1 | ZZ: untested market rules}
 benchmark {index} ({TR|PR}, {cap|equal|…}-weighted) · portfolio weighting {equal|value|inverse_vol}
 {shorting: on · borrow {bp}/yr KR {a} US {b} · collateral {m} · no borrow-availability data; uptick rule not modeled}   (공매도 켰을 때만)

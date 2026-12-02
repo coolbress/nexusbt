@@ -91,9 +91,17 @@ class Run:
         later pieces. A run with no `metrics` (a `rerun`'s) has its id only."""
         if self.metrics is None:
             return f"run {self.run_id}"
+        from nexusbt.api import _details
         from nexusbt.api._headline import headline
 
-        return headline(self)
+        return headline(self, _details.not_built_count(self))
+
+    def details(self) -> str:
+        """3.9's details: the lines the headline's last line points to (`run.details()`,
+        `nexusbt backtest … --full`), in the order of the template. A `backtest`'s only."""
+        from nexusbt.api import _details
+
+        return _details.details(self)
 @dataclass(frozen=True, slots=True)
 class Orders: ...
 @dataclass(frozen=True, slots=True)

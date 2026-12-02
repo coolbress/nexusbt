@@ -251,6 +251,7 @@ def run(root: Path, signal: Any = nx.Price.close.latest, **settings: Any) -> Any
     with warnings.catch_warnings():  # the package has no data root: E30, `retention`
         warnings.filterwarnings("ignore", message="DataProfileWarning")
         warnings.filterwarnings("ignore", message=".*no entry file")
+        warnings.filterwarnings("ignore", message="(?s).*is not a KR session")  # E9, a Saturday
         return run_backtest(strategy, given, {"n": 3})
 
 
@@ -877,7 +878,8 @@ def test_headline_places_not_built_take_the_not_built_form(flat: Path, project: 
 def test_headline_benchmark_and_excess_not_built(flat: Path, project: Path) -> None:
     under = places(screen(flat))["return"]
     assert "benchmark n/a (not built yet; available after ticket T4.6)" in under
-    assert "excess n/a (not built yet; available after ticket T4.12) over the period" in under
+    assert "excess n/a (not built yet; available after ticket T4.12)" in under
+    assert "over the period" not in under  # a unit belongs to a number, not to an n/a
 
 
 def test_headline_assumed_names_the_order_settlement_and_dividends(
@@ -941,10 +943,13 @@ def test_a_run_under_one_year_prints_the_period_return_not_a_cagr(
     assert "not annualised" in under
     assert not re.search(r"CAGR|/yr", under)
     assert re.search(r"turnover \d+\.\dx over the period", under)
+    assert "geom" not in under
     long = make_snapshot(tmp_path / "long", preset="small", markets=("KR",), n_kr=4,
                          start=dt.date(2018, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
     over = screen(long, start="2018-01-08", end="2019-03-28")
     assert re.search(r"return {4}CAGR \S*\d+\.\d%", over)
+    assert "excess n/a (not built yet; available after ticket T4.12))" in over
+    assert "geom" not in over  # `/yr geom` follows a number, as in `4.1%/yr geom`
     assert "not annualised" not in over
     assert re.search(r"turnover \d+\.\dx/yr", over)
 
@@ -957,3 +962,123 @@ def test_the_same_run_prints_the_same_screen(flat: Path, project: Path) -> None:
     for shown in (done.run_id, str(done.path), str(project), str(flat), str(Path.home())):
         assert shown not in text
     assert not re.search(r"\d\d:\d\d", text)
+    assert done.details() == done.details()  # the details too (they name the run id)
+    for shown in (str(done.path), str(project), str(flat), str(Path.home())):
+        assert shown not in done.details()
+
+
+# The details of the first screen (3.9; T3.13d, #920).
+
+
+def backtested(
+    root: Path, market: str = "KR", settings: dict[str, Any] | None = None, **days: str
+) -> Any:
+    """The Run of a daily top-2 backtest of `market` over `days` (a week by default)."""
+    strategy = nx.Strategy(
+        universe=nx.universe(market), signal=nx.Price.close.latest,
+        rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
+    )  # fmt: skip
+    window = days or {"start": "2019-01-07", "end": "2019-01-11"}
+    given = {"defaults": window, "data": {"path": str(root)}} | (settings or {})
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        warnings.filterwarnings("ignore", message="(?s).*is not a KR session")  # E9, a Saturday
+        return run_backtest(strategy, given, {"n": 3})
+
+
+def test_details_and_full_print_the_details_after_the_headline(flat: Path, project: Path) -> None:
+    """`Run.details()` is the details of 3.9, in its order, the run's id on the first line;
+    the headline's last line points to it. (`--full` is the command line's, a later piece.)"""
+    done = backtested(flat)
+    got = done.details().splitlines()
+    assert re.fullmatch(r"\w+ {3}run \S+ {3}study: n/a \(not built yet; .*", got[0])
+    assert done.run_id in got[0]
+    words = ("data ", "period ", "execution ", "benchmark ", "assumptions ", "overridden ",
+             "turnover / year", "orders ", "family ", "warnings ")  # fmt: skip
+    order = [next(i for i, line in enumerate(got) if line.startswith(w)) for w in words]
+    assert order == sorted(order)
+    assert str(done).endswith("details   run.details() · nexusbt backtest … --full")
+
+
+def test_lines_not_built_counts_the_headline_and_the_details(flat: Path, project: Path) -> None:
+    """3.9 rule 1: `lines not built` is the places printed in the not-built form in the
+    headline and the details together."""
+    done = backtested(flat)
+    text = str(done)
+    said = int(re.search(r"lines not built (\d+)$", text.splitlines()[-2]).group(1))  # type: ignore[union-attr]
+    assert said == text.count("not built yet") + done.details().count("not built yet")
+    assert said > text.count("not built yet")  # the details have places of their own
+
+
+def test_not_built_line_names_its_ticket(flat: Path, project: Path) -> None:
+    """3.9's "a line not built yet": `n/a (not built yet; available after ticket {ticket})`,
+    the ticket or, where none is cut, the issue; none is left without one."""
+    done = backtested(flat)
+    whole = str(done) + "\n" + done.details()
+    forms = re.findall(r"not built yet[^)]*\)", whole)
+    assert forms
+    for form in forms:
+        assert re.fullmatch(r"not built yet; available after ticket (T\d+\.\d+[a-z]?|#\d+)\)", form)
+
+
+def test_assumptions_pre_withholding_and_pre_tax(flat: Path, project: Path) -> None:
+    """5.6.11 and 5.6.11a: the assumptions line says dividends are before withholding and
+    before tax, and the cash item is 3.9's constant form."""
+    line = next(x for x in backtested(flat).details().splitlines() if x.startswith("assump"))
+    assert "cash earns 0% · dividends pre-withholding · pre-tax · immediate settlement" in line
+    assert "no fill cap" in line
+
+
+def test_cash_interest_not_built_when_a_rate_is_given(flat: Path, project: Path) -> None:
+    """#901: a cash rate other than 0 books nothing yet, so the cash item says so."""
+    given = {"account": {"cash_rate_bps": 365}}
+    line = next(x for x in backtested(flat, settings=given).details().splitlines()
+                if x.startswith("assump"))  # fmt: skip
+    assert "cash n/a (not built yet; available after ticket T4.19)" in line
+    assert "cash earns" not in line
+
+
+def test_the_period_line_carries_the_capital_words(flat: Path, project: Path) -> None:
+    """#920 Decision 2: the details' period line says the same words as the first line."""
+    period = next(x for x in backtested(flat).details().splitlines() if x.startswith("period "))
+    assert " · base KRW · capital 1,000,000,000 KRW (default) · clock KR_close" in period
+    given = {"defaults": {"capital": 50_000_000, "start": "2019-01-07", "end": "2019-01-11"}}
+    chosen = next(x for x in backtested(flat, settings=given).details().splitlines()
+                  if x.startswith("period "))  # fmt: skip
+    assert " · capital 50,000,000 KRW · clock" in chosen
+
+
+def test_overridden_is_named_in_the_details_and_counted_in_the_headline(
+    flat: Path, project: Path
+) -> None:
+    """3.11 and 3.9 rule 9: a value given in one place and replaced by another is named in the
+    details and counted on the headline's `data` line; none, in neither."""
+    toml = project / "nexusbt.toml"
+    toml.write_text(toml.read_text() + "[defaults]\ncapital = 100000000\n", encoding="utf-8")
+    given = {"defaults": {"capital": 300_000_000, "start": "2019-01-07", "end": "2019-01-11"}}
+    done = backtested(flat, settings=given)
+    named = "defaults.capital 300000000 (backtest()) over 100000000 (nexusbt.toml)"
+    assert f"overridden   1: {named}" in done.details()
+    assert " · overridden 1 · lines not built" in str(done)
+    plain = backtested(flat)
+    assert "overridden   none" in plain.details()
+    assert "overridden " not in str(plain).split("data      ")[1]  # k = 0 is left out
+
+
+def test_the_first_line_says_what_was_asked_where_it_differs(flat: Path, project: Path) -> None:
+    """#920 Decision 3: ` · asked from {start}`, ` · asked to {end}` or both, inside the
+    parentheses, only where the request is not the period valued; a start on a Saturday is
+    valued from the Monday."""
+    both = backtested(flat, start="2019-01-05", end="2019-01-12")
+    assert re.search(
+        r"\(0\.0 y, 5 decisions · asked 2019-01-05 → 2019-01-12\) · capital", str(both)
+    )
+    first = str(backtested(flat, start="2019-01-05", end="2019-01-11")).splitlines()[0]
+    assert "5 decisions · asked from 2019-01-05) · capital" in first
+    last = str(backtested(flat, start="2019-01-07", end="2019-01-12")).splitlines()[0]
+    assert "5 decisions · asked to 2019-01-12) · capital" in last
+    same = str(backtested(flat)).splitlines()[0]
+    assert "asked" not in same  # given and equal to the period valued
+    default = str(backtested(flat, start="2019-01-07", end="2019-01-11")).splitlines()[0]
+    assert "asked" not in default
