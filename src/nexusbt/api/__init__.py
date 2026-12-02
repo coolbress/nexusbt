@@ -476,7 +476,8 @@ def _seal(
         if no_price:
             recorded["data"]["no_price"] = [dict(r) for r in no_price]
         counts, lines = _record.run_warnings(opened.warnings, said)
-        recorded["data"]["warnings"] = counts
+        if counts:  # a screen or pipeline run that warned of nothing records no key (as before)
+            recorded["data"]["warnings"] = counts
         if lines:
             recorded["warnings"] = lines
         txn.set_manifest({"kind": kind, "snapshot_id": opened.id, "markets": markets,
