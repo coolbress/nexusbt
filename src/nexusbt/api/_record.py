@@ -165,6 +165,13 @@ def masked_text(value: Any) -> Any:
     return _line(value) if isinstance(value, str) else value
 
 
+def masked_sources(sources: Sequence[str | None]) -> list[str | None]:
+    """A calendar's `source` values as `markets.<market>.calendar_sources` keeps them: each
+    masked as `masked_text` does, then distinct and sorted again, since two masked values can
+    be one (5.9.2; #1002, #1003)."""
+    return sorted({masked_text(s) for s in sources}, key=lambda s: (s is None, s or ""))
+
+
 def _finite(value: Any) -> bool:
     if isinstance(value, dict | list):
         return all(map(_finite, value.values() if isinstance(value, dict) else value))
