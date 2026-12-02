@@ -34,7 +34,7 @@ def test_bugreport_of_a_saved_run_is_not_built_yet() -> None:
         cli.main(["bugreport", "r1"])
 
 
-@pytest.mark.parametrize("command", [["bugreport", "demo"], ["backtest"]])
+@pytest.mark.parametrize("command", [["bugreport", "demo"], ["screen"]])
 def test_engine_bug_exits_2(
     command: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

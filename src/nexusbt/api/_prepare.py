@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -88,7 +88,7 @@ def _user_functions(strategy: Strategy) -> int:
 
 
 def _settings(
-    strategy: Strategy, given: Mapping[str, Mapping[str, Any]]
+    strategy: Strategy, run: Sequence[tuple[Place, Mapping[str, Mapping[str, Any]]]]
 ) -> tuple[Config, Snapshot, str]:
     """The settings of 3.11's places, the run's market, and the snapshot they name, opened
     for `backtest` and for that market: E18 where it has no rules pack and
@@ -97,7 +97,7 @@ def _settings(
     here = Path("nexusbt.toml") if Path("nexusbt.toml").is_file() else None
     path = _rerun.config_file() or here
     layers: dict[str, Any] = {"strategy": _inputs.strategy_layer(strategy),
-                              "run": [(Place.BACKTEST, given)]}  # fmt: skip
+                              "run": run}  # fmt: skip
     config = _load_layers(path, **layers)
     source = DataConfig.from_config(config)
     try:  # the market names, from tds.json alone: the open below checks the package
@@ -152,11 +152,18 @@ def _capital(config: Config, minor_unit: int) -> int:
 
 
 def prepare(
-    strategy: Strategy, given: Mapping[str, Mapping[str, Any]], params: Mapping[str, Any]
+    strategy: Strategy,
+    given: Mapping[str, Mapping[str, Any]],
+    params: Mapping[str, Any],
+    *,
+    place: Place = Place.BACKTEST,
+    also: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> Prepared:
-    """`given` are `backtest()`'s settings, table → key → value. A base currency other than
-    the market's stops: nothing converts yet."""
-    config, opened, market = _settings(strategy, given)
+    """`given` are `backtest()`'s settings, table → key → value, from `place`; `also` is the
+    command line's `--set`s, a second layer of it. A base currency other than the market's
+    stops: nothing converts yet."""
+    layers = [(place, given), *([(place, also)] if also else [])]
+    config, opened, market = _settings(strategy, layers)
     _refuse_unread(config)
     _sleeve(config, market)
     info = opened.markets[market]

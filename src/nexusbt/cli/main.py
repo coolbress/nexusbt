@@ -19,6 +19,7 @@ from typing import Any
 
 from nexusbt import api
 from nexusbt.api import _doctor as api_doctor
+from nexusbt.api._command import backtest as backtest_file
 from nexusbt.contracts import RUN_SCHEMA, EngineBugError, NexusBTError
 
 #: Spec 3.10, the command table, in its order.
@@ -42,6 +43,13 @@ COMMANDS: tuple[tuple[str, str], ...] = (
     ("check", "run the probes on a file"),
 )
 
+
+#: 3.10's `backtest` flags not built yet, in the row's order, with how argparse takes each.
+_NOT_BUILT = {
+    "--scenarios": "append", "--offsets": "append", "--preview": "store_true",
+    "--method": "append", "--method-opt": "append", "--grid": "append",
+    "--save-detail": "store_true", "--full": "store_true",
+}  # fmt: skip
 
 #: `demo`'s reproduction: the sample engine bug of 6.6 E46.
 _DEMO = 'python -c "import nexusbt as nx; raise nx.EngineBugError.example()"'
@@ -80,6 +88,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub["rerun"].add_argument("run_id", metavar="RUN_ID")
     for flag in ("--new-snapshot", "--trust", "--save-detail"):  # 3.10's row
         sub["rerun"].add_argument(flag, action="store_true")
+    run = sub["backtest"]  # 3.10's row: the flags built here, then those that stop by name
+    run.add_argument("target", metavar="FILE[:VAR]")
+    for flag in ("--segment", "--start", "--end", "--preset"):
+        run.add_argument(flag, metavar=flag[2:].upper())
+    run.add_argument("--set", action="append", default=[], metavar="k=v")
+    run.add_argument("--no-scenarios", action="store_true")
+    for flag, action in _NOT_BUILT.items():  # taken by name, not "unrecognized" (exit code 2)
+        run.add_argument(flag, action=action)
     commands.add_parser("bugreport", help="bundle a run for a bug report").add_argument("run_id")
     with warnings.catch_warnings():  # the printer is put back when the command returns
         warnings.showwarning = _printer(warnings.showwarning)
@@ -135,4 +151,14 @@ def _run(args: argparse.Namespace) -> int:
         # #637: after "environment differs (…); ", outputs differ beyond the tolerance is 4 too
         differ = "outputs differ" in str(run.comparison)
         return 4 if differ and not args.new_snapshot else 0
+    if args.command == "backtest":  # 3.10; Decisions 21, 42, 43 of #919: one line, `run {id}`
+        if stops := [f for f in _NOT_BUILT if getattr(args, f[2:].replace("-", "_"))]:
+            raise NotImplementedError(
+                f"nexusbt backtest {' '.join(stops)}: not built yet (its ticket is in spec 10.1)"
+            )
+        run = backtest_file(args.target, sets=args.set, segment=args.segment, start=args.start,
+                            end=args.end, preset=args.preset,
+                            no_scenarios=args.no_scenarios)  # fmt: skip
+        print(f"run {run.run_id}")
+        return 0
     raise NotImplementedError(f"nexusbt {args.command}: not built yet (its ticket is in spec 10.1)")

@@ -312,8 +312,10 @@ class RunTxn:
         project: Path | None = None,
         entry: Path | None,
         outside: Mapping[str, str] | None = None,
+        command: Mapping[str, object] | None = None,
     ) -> None:
-        """5.9.3: the files inside `project` (paths kept), its toml and lock, params, git state.
+        """5.9.3: the files inside `project` (paths kept), its toml and lock, params, git state;
+        `command` is `command.json`, as the command line gave it (#919, 44).
 
         `entry` is the file the run started from (#283): one outside `project` goes to
         `source/_entry/<name>`, and the manifest's `source.entry` is its path under `source/`.
@@ -323,6 +325,8 @@ class RunTxn:
         """
         try:
             self._capture(paths, Path(project or Path.cwd()).resolve(), entry, outside or {})
+            if command is not None:
+                self._out("source/command.json").write_text(canonical_json(command), "utf-8")
         except OSError:
             self.abort()
             raise

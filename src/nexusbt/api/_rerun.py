@@ -359,6 +359,11 @@ def within(old: Path, new: Path, fields: Sequence[str], *, new_snapshot: bool) -
 def rerun(folder: Path, *, new_snapshot: bool) -> tuple[str, str]:
     """The new run's id and the comparison line (5.9.4) once `folder`'s run ran again."""
     manifest = read(folder)
+    if (folder / "source" / "command.json").is_file():  # #919, 44: its rerun is the next piece
+        raise NotImplementedError(
+            f"rerun of run {folder.name}, made by `nexusbt backtest`: not built yet;"
+            " nothing was run"
+        )
     entry = (manifest.get("source") or {}).get("entry")
     if not entry or not (folder / "source" / entry).is_file():
         raise unavailable(folder.name, manifest, f"run {folder.name} kept no entry file in source/")
