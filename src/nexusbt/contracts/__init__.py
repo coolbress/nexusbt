@@ -548,6 +548,8 @@ class MarketView:
     close_before: npt.NDArray[np.float64] | None = None
     close_before_session: npt.NDArray[np.int64] | None = None
     assumptions: tuple[str, ...] = ()  # the manifest's sentences about what the view took
+    #: The bars read with a price of 0 or below, as `MarketBlock.no_price` names them (4.4).
+    no_price: frozenset[tuple[str, str, str, int]] = frozenset()
 
 
 class EventSink(Protocol): ...

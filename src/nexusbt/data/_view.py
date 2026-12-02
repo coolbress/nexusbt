@@ -236,5 +236,5 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -
         lot=lot, assumptions=said, open_price=block.values["open"],
         close_price=block.values["close"], obs_status=block.obs_status,
         halted_full_day=halts, actions=_resolver(events), delistings=rows,
-        close_before=before, close_before_session=at,
+        close_before=before, close_before_session=at, no_price=block.no_price,
     )  # fmt: skip

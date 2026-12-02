@@ -290,7 +290,7 @@ def dropped_rows(
 ) -> list[dict[str, Any]]:
     """#866, INV-12: the bars a run's blocks left out (`MarketBlock.dropped`), counted by
     dataset and cause, as the run manifest's `data.dropped` keeps them; one E30 when any."""
-    counts = Counter((dataset, cause) for dataset, cause, _, _ in found)
+    counts = Counter((dataset, cause) for dataset, cause, _, _ in found if cause not in NO_PRICE)
     records = [{"dataset": d, "cause": c, "count": n} for (d, c), n in sorted(counts.items())]
     if records:
         named = "; ".join(f"dataset {d}: " + ", ".join(f"{r['cause']} {r['count']}" for r in
@@ -304,6 +304,44 @@ def dropped_rows(
             more="spec 4.4; INV-12", layer=layer(snapshot._manifest.data, min(counts)[0]),
             subject="dropped bars",
         )), stacklevel=3)  # fmt: skip  # the caller of `run_pipeline` or `screen`
+    return records
+
+
+#: The causes of a bar kept with a price read as no price, which `dropped_rows` leaves out of its
+#: count of the bars a read left out (4.4, #874).
+NO_PRICE = ("price_zero", "price_negative")
+
+
+def no_price_rows(
+    snapshot: Snapshot, found: Collection[tuple[str, str, str, int]]
+) -> list[dict[str, Any]]:
+    """#874, 4.4 "a price that is not positive": the bars a run's blocks read with a price of 0
+    or below, counted by dataset and cause, each bar once however many blocks read it (it is
+    `price_negative` where one of its prices is below 0), as the run manifest's `data.no_price`
+    keeps them; one E30 when any."""
+    bars: dict[tuple[str, str, int], str] = {}
+    for dataset, cause, file, row in found:
+        if cause in NO_PRICE and bars.get((dataset, file, row)) != "price_negative":
+            bars[(dataset, file, row)] = cause
+    counts = Counter((dataset, cause) for (dataset, _, _), cause in bars.items())
+    records = [{"dataset": d, "cause": c, "count": n} for (d, c), n in sorted(counts.items())]
+    if records:
+        total = sum(counts.values())
+        by = {d: {c: n for (e, c), n in counts.items() if e == d}
+              for d in dict.fromkeys(d for d, _ in sorted(counts))}  # fmt: skip
+        named = "; ".join(
+            f"{d}: zero {c.get('price_zero', 0)}, negative {c.get('price_negative', 0)}"
+            for d, c in by.items()
+        )
+        warnings.warn(str(DataProfileWarning(
+            what=f"{total} bars with a price that is not positive read as no price ({named})",
+            where=named,
+            why="a price of 0 or below is no price: nothing fills at it, nothing is valued from "
+                "it (4.4)",
+            fix="check the producer's prices; the bars stay, those prices are not used",
+            more="spec 4.4; TDS V002", layer=layer(snapshot._manifest.data, min(counts)[0]),
+            subject="prices not positive",
+        )), stacklevel=3)  # fmt: skip
     return records
 
 

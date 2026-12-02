@@ -34,6 +34,7 @@ _UNSTATED = 4
 #: and the executor adjusts a window by the column's basis (5.3.3), `close_tr`'s with C_total.
 _SOURCE = {"close_tr": "close", "close_unadjusted": "close", "volume_unadjusted": "volume"}
 #: Price cells NaN in a halted or missing session (3.2); `no_trade` keeps its reference close.
+_BAR_PRICES = frozenset({"open", "high", "low", "close"})  # the columns 4.4 reads as no price
 _PRICES = frozenset({"open", "high", "low", "close", "close_tr", "close_unadjusted"})
 _VOLUMES = ("volume", "volume_unadjusted")  # 0 in a `no_trade` session (3.2)
 #: `open`, `high`, `low`, `volume` and `value_traded` without a value are E14 or E18 at open,
@@ -73,6 +74,10 @@ class MarketBlock:
     #: Each column's last price session, NaT while listed (TDS 5.1); None: not given. A
     #: universe ends there (3.6); `exists` runs to `delisted_on`.
     last_session: NDArray[np.datetime64] | None = None
+    #: Each bar the read found with a price of 0 or below in a column it reads, as
+    #: `(dataset, cause, file, row)` with the cause `price_zero` or `price_negative`; the prices
+    #: are read as no price (4.4, #874). The run counts them, apart from `dropped`.
+    no_price: frozenset[tuple[str, str, str, int]] = frozenset()
 
 
 def partition_values(path: str, partitioning: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -115,13 +120,15 @@ def build_block(
     span = (calendar.dates[start - 1] if start else _FIRST,
             calendar.dates[last + 1] if last + 1 < len(calendar.dates) else _LAST)  # fmt: skip
     dropped: set[tuple[str, str, str, int]] = set()
+    no_price: set[tuple[str, str, str, int]] = set()
     # A chunk with no listed instrument opens its files too: a bar of an unknown instrument
     # dated in its span is named only by a block that opens that bar's file (#888).
     for path in _files(bars, calendar.market, dates):
         try:
             meta = pq.read_metadata(manifest.root / path)
-            rows, cols, table, left = _cells(manifest.root / path, meta, ids, dates, wanted,
-                                             optional, (known, calendar.dates, span))  # fmt: skip
+            drops = (known, calendar.dates, span)
+            rows, cols, table, left, kept = _cells(manifest.root / path, meta, ids, dates,
+                                                   wanted, optional, drops)  # fmt: skip
         except OSError as failed:  # a file that went away after the open (G-132)
             raise _unreadable(manifest, bars, path, failed) from failed
         dropped |= {(str(bars["name"]), cause, path, int(i)) for cause, at in left for i in at}
@@ -129,10 +136,20 @@ def build_block(
             continue
         if source not in (*table.column_names, "ts_end", "ts_close"):
             raise _absent(manifest, bars, path, source)
+        seen = np.zeros(len(rows), np.bool_)  # a bar with a price that is not positive
+        worst = np.zeros(len(rows))  # the lowest such price of each bar
         for f, s in zip(fields, sources, strict=True):
             if s in table.column_names:
-                cells = table[s].to_numpy(zero_copy_only=False)
-                values[f][rows, cols] = cells.astype(np.float64)
+                cells = table[s].to_numpy(zero_copy_only=False).astype(np.float64)
+                if s in _BAR_PRICES:  # 0 or below is no price, not a stop (4.4, #874)
+                    with np.errstate(invalid="ignore"):
+                        bad = cells <= 0
+                    seen |= bad
+                    worst = np.minimum(worst, np.where(bad, cells, 0.0))
+                    cells = np.where(bad, np.nan, cells)
+                values[f][rows, cols] = cells
+        no_price |= {(str(bars["name"]), "price_negative" if worst[i] < 0 else "price_zero",
+                      path, int(kept[i])) for i in np.flatnonzero(seen)}  # fmt: skip
         if "obs_status" in table.column_names:  # a null one states nothing: values as stored
             given = table["obs_status"]  # a value outside 5.5's four (S006) is hidden, as before
             codes = pc.if_else(pc.is_null(given), _UNSTATED, pc.index_in(given, _STATES))
@@ -149,7 +166,7 @@ def build_block(
         values[f][status == 1] = 0.0  # no_trade (3.2)
     status[~exists] = -1
     return MarketBlock(calendar.market, dates, first - start, ids, values, exists, status,
-                       available, frozenset(dropped), ended)  # fmt: skip
+                       available, frozenset(dropped), ended, frozenset(no_price))  # fmt: skip
 
 
 def _files(entry: Mapping[str, Any], market: str, dates: NDArray[np.datetime64]) -> list[str]:
@@ -270,14 +287,21 @@ def _cells(
     wanted: Sequence[str],
     optional: Sequence[str],
     drops: tuple[NDArray[Any], NDArray[np.datetime64], tuple[np.datetime64, np.datetime64]],
-) -> tuple[NDArray[np.intp], NDArray[np.intp], pa.Table, list[tuple[str, NDArray[np.intp]]]]:
+) -> tuple[
+    NDArray[np.intp],
+    NDArray[np.intp],
+    pa.Table,
+    list[tuple[str, NDArray[np.intp]]],
+    NDArray[np.intp],
+]:
     """A file's rows that fall in the block, with their row and column numbers; the `optional`
     columns are read when the file has them (`meta`, its footer). The dictionary of
     `instrument_id` is mapped to column numbers once, then each row's index is looked up in
     that small table (5.3.1, A-05). `ids` is sorted; when it is empty no row is kept and only
     the unknown instruments are looked for (#888). Last, by cause, the rows
     dated in the span `(low, high)` that `drops` gives with the known ids and the sessions,
-    left out for an unknown `instrument_id` or for a day that is no session (#866)."""
+    left out for an unknown `instrument_id` or for a day that is no session (#866). Last, the
+    file row number of each kept row."""
     known, sessions, (low, high) = drops
     names = set(meta.schema.to_arrow_schema().names)
     columns = list(dict.fromkeys([*wanted, *(c for c in optional if c in names)]))
@@ -305,7 +329,7 @@ def _cells(
         ("unknown_instrument", np.flatnonzero(unknown & inside)),
         ("not_a_session", np.flatnonzero((col >= 0) & inside & ~np.isin(days, sessions))),
     ]
-    return row[keep], col[keep], table.take(pa.array(picked)), left
+    return row[keep], col[keep], table.take(pa.array(picked)), left, picked
 
 
 def _available(

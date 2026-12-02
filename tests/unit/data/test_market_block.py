@@ -653,3 +653,40 @@ def test_l0_key_ignores_axis_rows_outside_the_year(years: Path, tmp_path: Path) 
         return rows
 
     assert moved(years, tmp_path / "name", instruments=renamed) == set()
+
+
+def test_a_price_that_is_not_positive_is_read_as_no_price_and_counted_once(
+    tiny: Path, tmp_path: Path
+) -> None:
+    """4.4 (#874), G-129: a bar's `open`, `high`, `low` or `close` of 0 or below is read as no
+    price (NaN), the bar is kept and its other columns are read, and it is named once with
+    the cause `price_zero`, or `price_negative` where one of its prices is below 0, however
+    many chunks read it."""
+    zero, negative = ("2020-01-07", A), ("2020-01-08", B)
+
+    def bars(rows: Rows) -> Rows:
+        for r in rows:
+            at = (str(r["session_date"]), r["instrument_id"])
+            if at == zero:
+                r.update(close=0.0, low=0.0)  # two such prices, one bar
+            elif at == negative:
+                r.update(close=0.0, open=-1.0)  # zero and negative: the bar is negative
+        return rows
+
+    snap = opened(edited(tiny, tmp_path / "p", bars_1d=bars))
+    block = whole(snap, "KR", ["open", "close", "volume"])
+    assert np.isnan(cell(block, "close", *zero))
+    assert np.isnan(cell(block, "open", *negative))
+    assert np.isnan(cell(block, "close", *negative))
+    assert cell(block, "open", *zero) > 0  # a price that is positive is read as it is
+    assert not np.isnan(cell(block, "volume", *zero))  # the bar's other columns are read
+    assert sorted((d, c) for d, c, _, _ in block.no_price) == [
+        ("bars_1d", "price_negative"),
+        ("bars_1d", "price_zero"),
+    ]  # one bar each
+    assert not block.dropped  # kept, not left out
+    sessions = snap.calendar("KR").dates
+    halves = [snap.market_block("KR", ["open", "close"], sessions[:4]),
+              snap.market_block("KR", ["open", "close"], sessions[4:], overlap=2)]  # fmt: skip
+    assert halves[0].no_price | halves[1].no_price == block.no_price
+    assert not whole(opened(tiny), "KR", ["open", "close"]).no_price  # none: none named

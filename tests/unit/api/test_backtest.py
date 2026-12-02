@@ -1203,3 +1203,69 @@ def test_a_halted_session_is_counted_under_halted(
     found = done.manifest["data"]["orders"]
     assert found["not_filled"] == {"halted": [2, 0]}  # the two orders, that one session
     assert (found["filled"], found["partial"], found["cancelled"]) == (2, 0, 0)  # filled next day
+
+
+# Prices that are not positive (4.4, #874; G-129, 3.9 rule 10).
+
+
+def priced(flat: Path, tmp_path: Path, name: str, **cells: float) -> Path:
+    """A copy of `flat` whose first bar on 2019-01-09 has `cells` (a column and its price)."""
+    root = tmp_path / name
+    shutil.copytree(flat, root)
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    for dataset in (d for d in data["datasets"] if d["name"] == "bars_1d"):
+        for f in dataset["files"]:
+            table = pq.read_table(part := root / f["path"])
+            at = table["session_date"].to_pylist().index(dt.date(2019, 1, 9))
+            for column, price in cells.items():
+                values = table[column].to_pylist()
+                values[at] = price
+                field = table.schema.get_field_index(column)
+                made = pa.array(values, table.schema.field(field).type)
+                table = table.set_column(field, column, made)
+            pq.write_table(table, part)
+            f.update(bytes=part.stat().st_size)
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+    return root
+
+
+def read_prices(root: Path) -> tuple[Any, list[str]]:
+    """The run of a daily top-2 week over `root`, and the E30 messages about prices."""
+    strategy = nx.Strategy(
+        universe=nx.universe("KR"), signal=nx.Price.close.latest,
+        rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
+    )  # fmt: skip
+    window = {"start": "2019-01-07", "end": "2019-01-11"}
+    given = {"defaults": window, "data": {"path": str(root)}}
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        done = run_backtest(strategy, given, {"n": 3})
+    return done, [str(w.message) for w in seen if "not positive" in str(w.message)]
+
+
+def test_G129_first_screen_counts_prices_not_positive(  # noqa: N802 - plan T3.13d's name
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """G-129 (a): one bar whose `close` and `low` are 0 (two such prices) is counted as one,
+    `price_zero`, in `data.no_price`; one E30 says it; the headline's `data` line reads
+    `prices not positive 1` and `rows dropped 0`; the run is not stopped. (b): a bar whose
+    `open` and `low` are -1 is `price_negative`, counted once. No such bar: no key, no words."""
+    done, said = read_prices(priced(flat, tmp_path, "a", close=0.0, low=0.0))
+    assert done.manifest["data"]["no_price"] == [
+        {"dataset": "bars_1d", "cause": "price_zero", "count": 1}
+    ]
+    assert len(said) == 1
+    assert "1 bars with a price that is not positive read as no price" in said[0]
+    assert "(bars_1d: zero 1, negative 0)" in said[0]
+    line = next(x for x in str(done).splitlines() if x.startswith("data "))
+    assert " · rows dropped 0 · prices not positive 1 · delisted " in line
+    zero_line = next(x for x in str(run(flat)).splitlines() if x.startswith("data "))
+    assert "prices not positive" not in zero_line  # left out when p = 0
+
+    other, said_b = read_prices(priced(flat, tmp_path, "b", open=-1.0, low=-1.0))
+    assert other.manifest["data"]["no_price"] == [
+        {"dataset": "bars_1d", "cause": "price_negative", "count": 1}
+    ]
+    assert len(said_b) == 1
+    assert "no_price" not in run(flat).manifest["data"]  # none: absent
