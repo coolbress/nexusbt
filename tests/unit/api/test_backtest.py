@@ -1269,3 +1269,35 @@ def test_G129_first_screen_counts_prices_not_positive(  # noqa: N802 - plan T3.1
     ]
     assert len(said_b) == 1
     assert "no_price" not in run(flat).manifest["data"]  # none: absent
+
+
+def test_prices_not_positive_are_counted_by_every_read_of_bars(
+    flat: Path, project: Path, tmp_path: Path
+) -> None:
+    """4.4 (#874): a pipeline run records `data.no_price` and says one E30 too, and a backtest
+    counts a bar its signal reads (`open` is read by the backtest's own view; `high` only by
+    the signal), the same bar once when two reads see it."""
+    root = priced(flat, tmp_path, "h", high=0.0)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        made = nx.run_pipeline(nx.Pipeline({"h": nx.Price.high.latest}), start="2019-01-07",
+                               end="2019-01-11", snapshot=str(root), save=True)  # fmt: skip
+    assert made.run_id is not None
+    manifest = json.loads((project / "runs" / made.run_id / "manifest.json").read_text())
+    assert manifest["data"]["no_price"] == [
+        {"dataset": "bars_1d", "cause": "price_zero", "count": 1}
+    ]
+    assert len([w for w in seen if "not positive" in str(w.message)]) == 1
+    both = priced(flat, tmp_path, "both", open=0.0, high=0.0)  # `open` also read by the view
+    strategy = nx.Strategy(
+        universe=nx.universe("KR"), signal=nx.Price.high.latest,
+        rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
+    )  # fmt: skip
+    given = {"defaults": {"start": "2019-01-07", "end": "2019-01-11"},
+             "data": {"path": str(both)}}  # fmt: skip
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        done: Any = run_backtest(strategy, given, {"n": 3})
+    assert done.manifest["data"]["no_price"] == [
+        {"dataset": "bars_1d", "cause": "price_zero", "count": 1}
+    ]  # one bar, read twice
