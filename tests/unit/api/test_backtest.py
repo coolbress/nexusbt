@@ -895,8 +895,13 @@ def test_headline_assumed_names_the_order_settlement_and_dividends(
 
 
 def test_fill_cap_place_reads_no_fill_cap(flat: Path, project: Path) -> None:
-    """The headline's `assumed` (the details' `assumptions` come with the details)."""
-    assert places(screen(flat))["assumed"].endswith("· no fill cap")
+    """3.9 rule 5 (#901): the headline's `assumed` and the details' `assumptions` both read
+    `no fill cap` in the fill cap's place, after the settlement and before what the data
+    added."""
+    done = backtested(flat)
+    assert places(str(done))["assumed"].endswith("· no fill cap")
+    (line,) = lined(done.details(), "assumptions")
+    assert " · immediate settlement · no fill cap · gross " in line
 
 
 def test_evaluation_label_is_research_data(flat: Path, project: Path) -> None:
@@ -955,6 +960,51 @@ def test_a_run_under_one_year_prints_the_period_return_not_a_cagr(
     assert "geom" not in over  # `/yr geom` follows a number, as in `4.1%/yr geom`
     assert "not annualised" not in over
     assert re.search(r"turnover \d+\.\dx/yr", over)
+
+
+def test_a_metric_with_no_value_prints_its_reason_never_nan_or_inf(
+    flat: Path, project: Path
+) -> None:
+    """#920 Cases to cover 2 (#919 Decision 16): over a week at one price the returns are all
+    0, and over one valuation date there is no return; the Sharpe, its `± se`, the CAGR and
+    the volatility print the reason their metric's status gives, on the headline and in the
+    details, and no `nan` or `inf` is printed."""
+    held = backtested(flat)
+    one = backtested(flat, "KR", None, start="2019-01-09", end="2019-01-09")
+    for done in (held, one):
+        for shown in (str(done), done.details()):
+            assert not re.search(r"\b(nan|inf)\b", shown, flags=re.IGNORECASE)
+    assert "Sharpe n/a (zero variance) ± n/a (T < 30) (IID-based)" in str(held)
+    assert re.search(r"^Sharpe\s+n/a \(zero variance\)$", held.details(), flags=re.MULTILINE)
+    assert "Sharpe n/a (fewer than 2 returns) ± n/a (no return series) (IID-based)" in str(one)
+    assert "CAGR n/a (one valuation date)" in str(one)
+    for name in ("vol", "Sharpe"):
+        assert re.search(rf"^{name}\s+n/a \(fewer than 2 returns\)$", one.details(),
+                         flags=re.MULTILINE)  # fmt: skip
+
+
+def test_a_small_negative_drawdown_keeps_its_sign_and_zero_has_none() -> None:
+    """#920 Cases to cover 3 (3.9 "small values", with `test_G137_small_values`): a maximum
+    drawdown of -0.00002 reads `0.0020%` with 3.9's minus sign in the headline, not `0.0%` or
+    `-0.0%`; an exact zero reads `0.0%`."""
+    from nexusbt.api._headline import _return_and_trust, _row
+    from nexusbt.api._record import metric_table
+    from nexusbt.api._text import MINUS, pct
+    from nexusbt.research._metrics import metrics
+
+    names = ("period_return", "cagr", "sharpe", "sharpe_se", "max_drawdown", "turnover")
+
+    def line(nav: list[int]) -> str:
+        days = [dt.date(2024, 1, d) for d in range(2, 2 + len(nav))]
+        table = metric_table(metrics(days, nav, [0.0] * (len(nav) - 1), [1.0]), len(nav))
+        got = {n: _row(table, n) for n in names}
+        return _return_and_trust(got, (days[0], days[-1]), len(nav) - 1)[0]
+
+    small = line([1_000_000, 999_980, 1_000_000])
+    assert small.endswith(f"max drawdown {MINUS}0.0020%")
+    assert "-0.0" not in small
+    assert line([1_000_000, 1_000_000, 1_000_000]).endswith("max drawdown 0.0%")
+    assert pct(-0.0) == "0.0%"  # the float -0.0 is an exact zero
 
 
 def test_the_same_run_prints_the_same_screen(flat: Path, project: Path) -> None:
