@@ -314,8 +314,9 @@ def test_G135_delisted_in_period_always_shown(  # noqa: N802 - plan T3.13d's nam
     """G-135: d and u of the run, in its manifest (`data.delisted_in_period`), and the first
     screen's `data` line that says them, zero included. The case's 412 names cannot be made by
     the generator with none delisted at random, so the rule is run on the `tiny` package (6 KR
-    names, no `delistings` row, no `delisted_on`): (b) it records 0 of 6, the zero shown all the same; (a) with two names
-    given a `delistings` row inside the period it records 2 of 6, and one outside it, none."""
+    names, no `delistings` row, no `delisted_on`): (b) it records 0 of 6, the zero shown all
+    the same; (a) with two names given a `delistings` row inside the period it records 2 of 6,
+    and one outside it, none."""
     case = load("G-135")
     assert (case["expected"][0]["d"], case["expected"][1]["d"]) == (7, 0)  # the case's own rule
     monkeypatch.chdir(tmp_path)
