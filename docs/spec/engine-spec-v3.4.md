@@ -839,7 +839,7 @@ saved  runs/{run_id}/report.html
 **The headline** (owner decision 2026-11-28, #870): the first screen of a Run opens with this block, which answers three questions first: did it make money, how far can it be trusted, what was assumed.
 
 ```
-{name} · {start} → {end} ({years} y, {n} decisions) · {base_ccy}
+{name} · {start} → {end} ({years} y, {n} decisions) · capital {amount} {base_ccy}{ (default)}
 {the simulated-result line}
 
 return    CAGR {x} (benchmark {b}, excess {e}/yr geom) · max drawdown {m}
@@ -863,6 +863,7 @@ details   run.details() · nexusbt backtest … --full
 9. **Overridden values** (3.11, #874): `overridden {k}` appears on the `data` line when a value given in one place was replaced by one given in another, k being the count of the details' `overridden` line; it is left out when k = 0.
 10. **Prices not positive** (4.4, #874): `prices not positive {p}` appears on the `data` line when the read found bars whose price it read as no price, p being their count in `data.no_price`; it is left out when p = 0.
 11. **Delisted in the period** (5.7, #874): `delisted {d} of {u} in the period` is always on the `data` line, zero included, d and u being the 5.7 row's numbers; no threshold is set, the count is shown and the reader judges.
+12. **The capital** (the owner, 2026-12-02, #920): the first line ends with the run's capital, the resolved `defaults.capital`, as `capital {amount} {base_ccy}` with the amount in that currency's form (KRW an integer with commas, USD two decimals), and ` (default)` after it where the value's place in the manifest's `config` is `default` (3.11); a capital given at any other place has no mark. No line is added; the details' `period` line carries the same text.
 
 **Small values** [#874, the owner 2026-11-28]: a ratio printed as a percentage keeps the one decimal of the rule above (`9.4%`), and a value that is not 0 but would print as `0.0%` (its absolute size below 0.05%) is printed with two significant digits instead (`0.00004` → `0.0040%`, `−0.0003` → `−0.030%`), so a non-zero value never reads as `0.0%`; an exact 0 is `0.0%`. Stored values stay unrounded float64. Test G-137.
 
@@ -873,7 +874,7 @@ Elsewhere in 3.9, "the first screen" and "the Run lines above" mean the headline
 A filled example, a KR run with the cost profile `none`, made before #841, #860 and #866 land:
 
 ```
-mom_kr · 2015-01-02 → 2024-12-30 (10.0 y, 120 decisions) · KRW
+mom_kr · 2015-01-02 → 2024-12-30 (10.0 y, 120 decisions) · capital 1,000,000,000 KRW (default)
 {the simulated-result line}
 
 return    CAGR 9.4% (benchmark 5.1%, excess 4.1%/yr geom) · max drawdown −31.7%
