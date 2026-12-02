@@ -27,26 +27,21 @@ if TYPE_CHECKING:
 
 def strategy_layer(strategy: Strategy) -> dict[str, dict[str, Any]]:
     """The settings the strategy's arguments give, as 3.11's strategy layer."""
-    for slot in ("costs", "execution"):
-        if getattr(strategy, slot) is not None:
-            raise NotImplementedError(f"a strategy with {slot}=")
     if strategy.sizing or strategy.risk or strategy.exits:
         raise NotImplementedError("a strategy with sizing=, risk= or exits=")
     tiebreak = strategy.portfolio.tiebreak
     return {} if tiebreak is None else {"portfolio": {"tiebreak": str(tiebreak)}}
 
 
-def market_of(strategy: Strategy, snapshot: Snapshot, config: Config) -> str:
-    """The one market the strategy's `universe=` names (3.7), `[defaults] universe`'s where it
-    names none. A strategy of one market is `market_local` whatever the clock (5.1.3)."""
+def markets_of(strategy: Strategy, snapshot: Snapshot, config: Config) -> list[str]:
+    """The markets the strategy's `universe=` names (3.7), `[defaults] universe`'s where it
+    names none. A strategy of one market is `market_local` whatever the clock (5.1.3); more
+    than one is E18 with the rest of what the thin backtest does not do (Decision 46)."""
     nodes = _pipeline._nodes([strategy.universe])
     _pipeline._known_markets(nodes, snapshot)
     named = [m for t in nodes if t.op == "universe" for m in dict(t.params)["markets"]]
     named = named or config.values["defaults"]["universe"].split("+")
-    markets = sorted(snapshot.markets) if "all" in named else sorted(set(named))
-    if len(markets) != 1:
-        raise NotImplementedError(f"a backtest of several markets: {', '.join(markets)}")
-    return markets[0]
+    return sorted(snapshot.markets) if "all" in named else sorted(set(named))
 
 
 def period(config: Config, calendar: Calendar) -> tuple[int, int]:

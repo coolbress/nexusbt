@@ -57,25 +57,25 @@ def test_the_runs_market_and_what_the_thin_backtest_does_not_do(
     tmp_path: Path, snapshot: Snapshot
 ) -> None:
     config = configured(tmp_path)
-    assert _inputs.market_of(strategy(), snapshot, config) == "KR"
+    assert _inputs.markets_of(strategy(), snapshot, config) == ["KR"]
     # no universe node: [defaults] universe, "all" the snapshot's markets
     priced = strategy(universe=nx.Price.close.latest > 0)
-    assert _inputs.market_of(priced, snapshot, config) == "KR"
+    assert _inputs.markets_of(priced, snapshot, config) == ["KR"]
     # 3.6: a market the snapshot does not have is E16 with the markets present
     with pytest.raises(ConfigError, match="unknown market 'US'; snapshot markets: KR"):
-        _inputs.market_of(strategy(universe=nx.universe("US")), snapshot, config)
+        _inputs.markets_of(strategy(universe=nx.universe("US")), snapshot, config)
     both = cast(Snapshot, SimpleNamespace(markets={"US": None, "KR": None}))
-    with pytest.raises(NotImplementedError, match="several markets: KR, US"):
-        _inputs.market_of(strategy(universe=nx.universe("KR+US")), both, config)
+    # several markets are named; the E18 for the second is `prepare`'s (Decision 46)
+    assert _inputs.markets_of(strategy(universe=nx.universe("KR+US")), both, config) == ["KR", "US"]
     # one market of a snapshot of two, beside a clock of the other: no refusal (5.1.3)
     abroad = configured(tmp_path, '[defaults]\nclock = "US_close"\n', markets={"US": "USD"} | KR)
-    assert _inputs.market_of(strategy(), both, abroad) == "KR"
+    assert _inputs.markets_of(strategy(), both, abroad) == ["KR"]
     assert _inputs.strategy_layer(strategy()) == {}
     by_id = strategy(portfolio=nx.top(2, tiebreak="id"))
     assert _inputs.strategy_layer(by_id) == {"portfolio": {"tiebreak": "id"}}
-    for slot in ({"costs": "mine"}, {"exits": ("mine",)}):
-        with pytest.raises(NotImplementedError, match="a strategy with"):
-            _inputs.strategy_layer(strategy(**slot))
+    with pytest.raises(NotImplementedError, match="a strategy with"):
+        _inputs.strategy_layer(strategy(exits=("mine",)))
+    assert _inputs.strategy_layer(strategy(costs="mine")) == {}  # `prepare`'s E18 (Decision 46)
 
 
 def test_the_period_is_the_settings_inside_the_segment(
@@ -175,7 +175,7 @@ def test_the_decision_id_carries_the_settings_clock(tmp_path: Path) -> None:
     both = open_data(DataConfig(path=root), required=CapabilityRequest(frozenset({"backtest"})))
     config = configured(tmp_path, markets={"US": "USD"} | KR)
     s = strategy(universe=nx.universe("US"))
-    assert _inputs.market_of(s, both, config) == "US"
+    assert _inputs.markets_of(s, both, config) == ["US"]
     calendar = both.calendar("US")
     grid = _inputs.decisions(s, both, config, "US", _inputs.period(config, calendar))
     assert (grid.market, grid.calendar_id, grid.clock) == ("US", calendar.calendar_id, "KR_close")
