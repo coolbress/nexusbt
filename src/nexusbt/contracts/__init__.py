@@ -43,6 +43,10 @@ RUN_SCHEMA = "nexusbt-run/2"
 EVENTS_SCHEMA = "nexusbt-events/1"
 CHECKPOINT_SCHEMA = "nexusbt-checkpoint/1"
 
+#: What a shareable file writes in place of a path, and of a name that is this machine's
+#: folder's (spec 5.9.2, 5.9.3; #919, #1003).
+LOCAL, FOLDER = "<local path>", "<folder name>"
+
 #: An ISO 4217 alpha-3 code, or one the snapshot manifest declares under `currencies` (TDS 3.4).
 #: An open set, so a string type rather than an enum.
 Currency = NewType("Currency", str)

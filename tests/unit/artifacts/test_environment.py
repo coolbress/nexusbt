@@ -101,6 +101,33 @@ def test_a_run_sealed_without_a_host_id_records_unknown(
     assert manifest["environment"]["machine_id"] == "unknown"
 
 
+def _installed(site: Path, name: str, version: str) -> None:
+    """A distribution as an install leaves it: a `.dist-info` folder with its metadata."""
+    info = site / f"{name.replace('-', '_')}-{version}.dist-info"
+    info.mkdir(parents=True)
+    text = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+    (info / "METADATA").write_text(text, encoding="utf-8")
+
+
+def test_the_project_s_own_distribution_is_its_folder_name_with_its_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#1003 Decision 1: a distribution named as the project's folder is, its name written
+    in another case or with `_` or `.` for `-` (PEP 503), shows as `project.name` does."""
+    project = tmp_path / "kim-research"
+    project.mkdir()
+    _installed(tmp_path / "site", "Kim_Research", "0.1.0")
+    _installed(tmp_path / "site", "kim-research-tools", "2.0")  # another name: kept
+    monkeypatch.syspath_prepend(str(tmp_path / "site"))
+    monkeypatch.chdir(project)
+    txn = RunStore(tmp_path / "runs").begin("backtest", "mom", None, graph_hash="g1", params={})
+    text = (txn.seal().path / "manifest.json").read_text(encoding="utf-8")
+    packages = json.loads(text)["environment"]["packages"]
+    assert packages["<folder name>"] == "0.1.0"
+    assert packages["kim-research-tools"] == "2.0"
+    assert "Kim_Research" not in text
+
+
 def test_a_run_recorded_on_this_host_is_the_same_machine(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
