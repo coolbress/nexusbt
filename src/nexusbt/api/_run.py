@@ -81,7 +81,8 @@ def run_backtest(
     from nexusbt.artifacts import RunStore  # only a saved run opens the store
     from nexusbt.artifacts._runstore import run_h6
 
-    got = prepare(strategy, given, params, place=place, also=also)
+    how: dict[str, Any] = {"place": place, "also": also} if command else {}  # else as before
+    got = prepare(strategy, given, params, **how)
     config, opened, market, grid = got.config, got.snapshot, got.market, got.grid
     check_lots(opened, market, grid.start, grid.end)  # E13 before the run (Decisions, 37)
     if entry is None:

@@ -10,14 +10,12 @@ import sys
 import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from nexusbt.api import Run
 from nexusbt.api._strategy import Strategy
 from nexusbt.config._places import Place
 from nexusbt.contracts import ConfigError
-
-if TYPE_CHECKING:
-    from nexusbt import api
 
 
 def _refuse(what: str, argument: str, why: str, fix: str) -> ConfigError:
@@ -73,10 +71,11 @@ def _pick(module: Any, file: Path, var: str | None) -> tuple[str, Strategy]:
 
 
 def _value(text: str) -> Any:
-    """`--set`'s value: TOML where it parses (a date as its ISO text), else the string."""
+    """`--set`'s value: TOML where it parses (a date as its ISO text), else the string. Read as
+    an array's one item, `3 # x` and `1,2` are strings, not 3 and 1."""
     try:
-        value = tomllib.loads(f"v = {text}")["v"]
-    except tomllib.TOMLDecodeError:
+        (value,) = tomllib.loads(f"v = [{text}]")["v"]
+    except ValueError:  # a TOML error, or not one item
         return text
     return value.isoformat() if type(value) is dt.date else value
 
@@ -110,7 +109,7 @@ def backtest(
     end: str | None = None,
     preset: str | None = None,
     no_scenarios: bool = False,
-) -> api.Run:
+) -> Run:
     """Run `target`'s strategy; `source/command.json` keeps the variable and the flags given."""
     from nexusbt.api._run import run_backtest  # the loop and `compute`: only a run needs them
 

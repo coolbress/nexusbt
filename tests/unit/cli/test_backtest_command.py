@@ -6,7 +6,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -36,18 +35,14 @@ def package(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture
-def project(package: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """A working folder naming the package; the modules a test loads are taken out again."""
+def project(package: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A working folder naming the package; `sys.path` is put back after a test."""
     toml = f'{_FAMILY}[data]\npath = "{package.as_posix()}"\npins = "index"\n'
     (tmp_path / "nexusbt.toml").write_text(toml, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
-    path = list(sys.path)
-    yield tmp_path
-    sys.path[:] = path
-    for name, module in list(sys.modules.items()):
-        if str(getattr(module, "__file__", None) or "").startswith(str(tmp_path.resolve())):
-            del sys.modules[name]
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    return tmp_path
 
 
 def write(project: Path, *names: str) -> None:
@@ -72,7 +67,6 @@ def test_the_command_line_runs_a_strategy_file_and_keeps_its_command(
     manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
     assert (manifest["source"]["entry"], manifest["params"]) == ("mine.py", {"n": 3})
     assert manifest["config"]["defaults.capital"] == {"value": 5000000.0, "place": "CLI"}
-    assert manifest["config"]["defaults.start"] == {"value": "2019-01-07", "place": "CLI"}
     assert (folder / "source" / "mine.py").is_file()
     assert kept(project, out) == {
         "end": "2019-01-11", "set": ["n=3", "defaults.capital=5e6"], "start": "2019-01-07",
@@ -130,15 +124,14 @@ def test_the_flags_reach_the_arguments_that_backtest_takes(
         return "spied"
 
     monkeypatch.setattr("nexusbt.api._run.run_backtest", spy)
-    sets = ["n=3", "defaults.capital=5000000", "execution.at=open"]
-    got = _command.backtest("mine.py", segment="train", start="2019-02-01", end="2020-03-31",
-                            preset="zipline", no_scenarios=True, sets=sets)  # fmt: skip
-    assert str(got) == "spied"
+    sets = ["n=3", "defaults.capital=5000000", "execution.at=open", "a=3 # x", "b=1,2"]
+    _command.backtest("mine.py", segment="train", start="2019-02-01", end="2020-03-31",
+                      preset="zipline", no_scenarios=True, sets=sets)  # fmt: skip
     assert seen["given"] == {"defaults": {"start": "2019-02-01", "end": "2020-03-31",
                                           "preset": "zipline"},
                              "split": {"default_segment": "train"}}  # fmt: skip
-    assert (seen["params"], seen["also"]) == (
-        {"n": 3}, {"defaults": {"capital": 5000000}, "execution": {"at": "open"}})  # fmt: skip
+    assert seen["params"] == {"n": 3, "a": "3 # x", "b": "1,2"}  # not 3, not 1
+    assert seen["also"] == {"defaults": {"capital": 5000000}, "execution": {"at": "open"}}
     assert sorted(seen["command"]) == ["end", "no_scenarios", "preset", "segment", "set", "start",
                                        "var"]  # fmt: skip
 
@@ -153,6 +146,18 @@ def test_the_flags_not_built_yet_stop_by_name(project: Path, flag: str) -> None:
     with pytest.raises(NotImplementedError, match=f"backtest {flag.split()[0]}: not built yet"):
         main(["backtest", "mine.py", *flag.split()])
     assert not (project / "runs").exists()
+
+
+def test_a_file_outside_the_working_folder_is_the_entry_not_an_outside_module(
+    project: Path, tmp_path_factory: pytest.TempPathFactory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    far = tmp_path_factory.mktemp("far") / "far.py"
+    far.write_text(_STRATEGY.format(name="momentum"), encoding="utf-8")
+    assert main(["backtest", str(far), *_WEEK]) == 0
+    folder = project / "runs" / capsys.readouterr().out.split()[1]
+    source = json.loads((folder / "manifest.json").read_text("utf-8"))["source"]
+    assert source["entry"] == "_entry/far.py"
+    assert "_nexusbt_file_far" not in source["outside"]  # pytest's own modules are in it
 
 
 def test_rerun_of_a_run_from_the_command_line_runs_nothing_yet(

@@ -384,6 +384,8 @@ def _capture(txn: RunTxn, entry: Path | None, command: Mapping[str, Any] | None 
     the command line's `command` as `source/command.json` where there is one."""
     files = {n: getattr(m, "__file__", None) for n, m in list(sys.modules.items())}
     modules = {n: Path(f) for n, f in files.items() if isinstance(f, str) and _project_file(f)}
+    # the entry file is `source.entry`, not an outside module, as `__main__` is not (#644)
+    modules = {n: p for n, p in modules.items() if entry is None or p.resolve() != entry.resolve()}
     # a rerun's project is its `source/`, so the new run keeps the same paths (5.9.3)
     project = _rerun.project()
     txn.capture_sources(modules.values(), project=project, entry=entry, command=command,

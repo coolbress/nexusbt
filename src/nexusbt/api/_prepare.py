@@ -159,9 +159,9 @@ def prepare(
     place: Place = Place.BACKTEST,
     also: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> Prepared:
-    """`given` are `backtest()`'s settings, table → key → value, from `place`; the command
-    line gives two layers of that place, `also` being its `--set`s (a key twice, differently,
-    is E16). A base currency other than the market's stops: nothing converts yet."""
+    """`given` are `backtest()`'s settings, table → key → value, from `place`; `also` is the
+    command line's `--set`s, a second layer of it. A base currency other than the market's
+    stops: nothing converts yet."""
     layers = [(place, given), *([(place, also)] if also else [])]
     config, opened, market = _settings(strategy, layers)
     _refuse_unread(config)
