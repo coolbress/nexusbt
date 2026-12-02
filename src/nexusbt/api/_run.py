@@ -27,6 +27,7 @@ from nexusbt.data import (
     DataConfig,
     _snapshot_folder,
     check_lots,
+    check_pay_dates,
     dropped_rows,
     market_view,
     table_value_hash,
@@ -85,6 +86,7 @@ def run_backtest(
     got = prepare(strategy, given, params, **how)
     config, opened, market, grid = got.config, got.snapshot, got.market, got.grid
     check_lots(opened, market, grid.start, grid.end)  # E13 before the run (Decisions, 37)
+    check_pay_dates(opened, market)  # E18 before the run (Decision 48)
     if entry is None:
         file = getattr(sys.modules.get("__main__"), "__file__", None)
         entry = Path(file) if file else None
