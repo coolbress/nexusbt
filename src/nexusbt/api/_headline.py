@@ -147,11 +147,13 @@ def _data(manifest: Mapping[str, Any]) -> str:
     dropped = sum(r["count"] for r in data.get("dropped", []))
     overridden = len(manifest["config_overrides"])
     extra = f" · overridden {overridden}" * bool(overridden)
+    bad = sum(r["count"] for r in data.get("no_price", []))  # 3.9 rule 10: only when not zero
+    unpriced = f" · prices not positive {count(bad)}" * bool(bad)
     gone = data["delisted_in_period"]  # always written, zero included (5.7, #1017)
     delisted = f"delisted {count(gone['delisted'])} of {count(gone['universe'])} in the period"
     return (
         f"data      {manifest['snapshot_id']} · warnings {count(warned)} · rows dropped "
-        f"{count(dropped)} · {delisted}{extra}"
+        f"{count(dropped)}{unpriced} · {delisted}{extra}"
     )
 
 

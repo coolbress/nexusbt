@@ -31,6 +31,7 @@ from nexusbt.data import (
     delisted_in_period,
     dropped_rows,
     market_view,
+    no_price_rows,
     table_value_hash,
 )
 from nexusbt.data._capabilities import said as fallbacks_said
@@ -112,6 +113,7 @@ def run_backtest(
         )
         dropped = dropped_rows(opened, set(left))  # one E30 (4.4 step 5, #866)
         view = market_view(opened, market, grid.start, grid.end)
+        no_price = no_price_rows(opened, set(left) | view.no_price)  # one E30 (4.4, #874)
         start = AccountState.start(len(view.instruments), got.capital)
         result = simulate(found, view, got.knobs, start, None)
         valued = _backtest.series(result, found, view)
@@ -136,6 +138,8 @@ def run_backtest(
         }  # fmt: skip
         if dropped:
             kept["dropped"] = [dict(r) for r in dropped]
+        if no_price:
+            kept["no_price"] = [dict(r) for r in no_price]
         gone, universe = delisted_in_period(opened, held, valued.dates[0], valued.dates[-1])
         kept["delisted_in_period"] = {"delisted": gone, "universe": universe}  # always (5.7)
         kept["orders"] = _orders.counts(result)  # the details' `orders` line (3.9, #920)

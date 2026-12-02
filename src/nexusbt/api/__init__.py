@@ -48,6 +48,7 @@ from nexusbt.data import (
     _snapshot_markets,
     dataset_columns,
     dropped_rows,
+    no_price_rows,
     open_snapshot,
     table_value_hash,
 )
@@ -314,13 +315,15 @@ def screen(
         picked.append(kept.select(["market", "session_date", "rank", ID_COLUMN, "score"]))
     table = _ranked(pa.concat_tables(picked))
     dropped = dropped_rows(opened, left)  # one E30 for every market (4.4 step 5, #866)
+    no_price = no_price_rows(opened, left)  # and one for the prices not positive (4.4, #874)
     # the universe is part of what the run is: two default universes are two runs (5.9.1 h6)
     named = {"factor": pipeline.graph_hash(obj), "top": top,
              "universe": pipeline.graph_hash(among)}  # fmt: skip
     params_ = {"asof": None if asof is None else str(asof), "top": top}
     if not common.get("save", True):
         return Screen(table, True, days, sizes, selected, opened.id)
-    run_id = _seal("screen", named, {}, opened, cfg, params_ | {"markets": None}, dropped)
+    run_id = _seal("screen", named, {}, opened, cfg, params_ | {"markets": None}, dropped,
+                   no_price)  # fmt: skip
     return Screen(table, True, days, sizes, selected, opened.id, run_id)
 
 
@@ -381,24 +384,27 @@ def run_pipeline(
     result = _pipeline.run(pipeline, start=start, end=end, freq=freq, markets=markets,
                            snapshot=opened, cfg=cfg, registry=schema_registry)  # fmt: skip
     dropped = dropped_rows(opened, result._dropped)  # E30 when any (4.4 step 5, #866)
+    no_price = no_price_rows(opened, result._dropped)  # E30 when any (4.4, #874)
     if not save:
         return result
     params = {"start": str(start), "end": str(end), "freq": freq,
               "markets": list(markets) if markets is not None else None}  # fmt: skip
-    run_id = _save_pipeline(result, pipeline, opened, cfg, params, dropped)
+    run_id = _save_pipeline(result, pipeline, opened, cfg, params, dropped, no_price)
     return dataclasses.replace(result, run_id=run_id)
 
 
 def _save_pipeline(
     result: PipelineResult, pipe: Pipeline, opened: Snapshot, cfg: Config,
     params: dict[str, Any], dropped: Sequence[Mapping[str, Any]],
+    no_price: Sequence[Mapping[str, Any]],
 ) -> str:  # fmt: skip
     """3.8's `kind="pipeline"`: `pipeline.parquet` and `term_diagnostics.parquet` (5.9.1)."""
     columns = {n: pipeline.graph_hash(t) for n, t in pipe.columns.items()}
     named = {"columns": columns, "screen": pipe.screen and pipeline.graph_hash(pipe.screen)}
     tables = {"pipeline": (result.table, _pipeline.KEYS),
               "term_diagnostics": (result.term_diagnostics, _pipeline.COUNT_KEYS)}  # fmt: skip
-    return _seal("pipeline", named, tables, opened, cfg, params, dropped=dropped)
+    return _seal("pipeline", named, tables, opened, cfg, params, dropped=dropped,
+                 no_price=no_price)  # fmt: skip
 
 
 def _capture(txn: RunTxn, entry: Path | None, command: Mapping[str, Any] | None = None) -> None:
@@ -417,14 +423,15 @@ def _capture(txn: RunTxn, entry: Path | None, command: Mapping[str, Any] | None 
 def _seal(
     kind: str, named: dict[str, Any], tables: Mapping[str, tuple[pa.Table, Sequence[str]]],
     opened: Snapshot, cfg: Config, params: dict[str, Any],
-    dropped: Sequence[Mapping[str, Any]] = (),
+    dropped: Sequence[Mapping[str, Any]] = (), no_price: Sequence[Mapping[str, Any]] = (),
 ) -> str:  # fmt: skip
     """A run of `kind` (3.8) with `tables` (5.9.1), each with the key its value hash orders rows
     by (5.9.2 `outputs`, TDS 4.5), and `source/` with the entry file,
     `__main__`'s file or none in an interactive session, and the project's modules imported so
     far (5.9.3; #283, #304). The run's name is the entry file's stem. The root pin goes beside
     the package the snapshot was opened from (4.2). `dropped`, the bars the read left out by
-    dataset and cause, is the manifest's `data.dropped`, written only when not empty (#866).
+    dataset and cause, is the manifest's `data.dropped`, written only when not empty (#866);
+    `no_price`, the bars read with a price of 0 or below, its `data.no_price` (4.4, #874).
     Each market records its calendar's `source` values, and a calendar inferred from bar dates
     adds its sentence to `assumptions` (#866)."""
     from nexusbt.artifacts import RunStore  # only a saved run opens the store
@@ -454,6 +461,8 @@ def _seal(
         recorded["assumptions"] += [s for c in calendars.values() if (s := c.said())]
         if dropped:
             recorded["data"]["dropped"] = [dict(r) for r in dropped]
+        if no_price:
+            recorded["data"]["no_price"] = [dict(r) for r in no_price]
         txn.set_manifest({"kind": kind, "snapshot_id": opened.id, "markets": markets,
                           "snapshot_semantic_hash": opened.semantic_hash,
                           "snapshot_value_hash": opened.value_hash,

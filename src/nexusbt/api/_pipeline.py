@@ -51,8 +51,9 @@ class PipelineResult:
     table: pa.Table
     term_diagnostics: pa.Table
     run_id: str | None = None  # the sealed run's id with `save=True` (3.8 `kind="pipeline"`)
-    #: The bars the read left out (`MarketBlock.dropped`), which the caller counts and says
-    #: once, as E30 and the run manifest's `data.dropped` (#866).
+    #: The bars the read left out (`MarketBlock.dropped`) and those it read with a price of 0
+    #: or below (`MarketBlock.no_price`, told apart by their cause), which the caller counts
+    #: and says once, as E30 and the run manifest's `data.dropped` and `data.no_price`.
     _dropped: frozenset[tuple[str, str, str, int]] = field(default=frozenset(), repr=False)
 
     def to_polars(self) -> Any:
@@ -202,7 +203,7 @@ def _market(
 
     def block(a: int, b: int) -> MarketBlock:
         read = snapshot.market_block(market, fields, dates[a : b + 1])
-        dropped.update(read.dropped)  # a bar two chunks name is one bar (#866)
+        dropped.update(read.dropped | read.no_price)  # a bar two chunks name is one bar (#866)
         return read
 
     frames = execute(
