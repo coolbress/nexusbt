@@ -26,3 +26,14 @@ ORDERS = pa.schema([
 ])  # fmt: skip
 #: The key its value hash sorts the rows by (5.9.4): each event has its own id.
 ORDERS_KEY = ("event_id",)
+
+#: `account_events.parquet` (5.9.1), schema `nexusbt-events/1`, named in the file's metadata.
+ACCOUNT_EVENTS = pa.schema([
+    ("event_id", _S), ("seq", _I), ("ts_event", pa.timestamp("us", tz="UTC")),
+    ("session_date", pa.date32()), ("phase", _S), ("sleeve_id", _S), (ID_COLUMN, _S),
+    ("kind", _S), ("event_chain_id", _S), ("amount_minor", _I), ("currency", _S),
+    ("amount_unrounded", _F), ("qty_delta", _I), ("cash_after_minor", _I),
+    ("ts_known", pa.timestamp("us", tz="UTC")), ("shortfall", pa.bool_()), ("snapshot_id", _S),
+    ("reason", _S),
+], metadata={"schema": "nexusbt-events/1"})  # fmt: skip
+ACCOUNT_EVENTS_KEY = ("event_id",)

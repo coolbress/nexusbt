@@ -18,10 +18,10 @@ import pytest
 
 import nexusbt as nx
 import nexusbt.contracts as c
-from nexusbt.accounting import AccountState
+from nexusbt.accounting import AccountState, _journal
 from nexusbt.api._run import run_backtest
-from nexusbt.api._tables import orders_table
-from nexusbt.artifacts._tables import ORDERS, ORDERS_KEY
+from nexusbt.api._tables import account_events_table, orders_table
+from nexusbt.artifacts._tables import ACCOUNT_EVENTS, ACCOUNT_EVENTS_KEY, ORDERS, ORDERS_KEY
 from nexusbt.contracts import Phase
 from nexusbt.data._calendar import Calendar
 from nexusbt.data._outputs import table_value_hash
@@ -205,3 +205,92 @@ def test_a_decision_of_no_order_is_its_own_row() -> None:
     told_of = [rows[2][k] for k in ("decision_id", "instrument_id", "ts_event", "status")]
     assert told_of == [ids[1], None, decided[1], None]
     assert rows[0]["order_id"] == rows[1]["order_id"] != rows[3]["order_id"]
+
+
+_EVENTS = re.compile(r"^`account_events\.parquet` canonical columns \(schema "
+                     r"`nexusbt-events/1`\): `([^`]*)`", re.M)  # fmt: skip
+
+
+def event_columns() -> tuple[list[str], set[str]]:
+    """5.9.1's columns of `account_events.parquet`, in order, and the kinds it lists."""
+    found = _EVENTS.search(SPEC.read_text(encoding="utf-8"))
+    assert found is not None
+    parts = [p.strip().partition("(") for p in re.split(r",\s*(?![^()]*\))", found.group(1))]
+    kinds = next(listed for name, _, listed in parts if name == "kind")
+    return [name for name, _, _ in parts], set(kinds.rstrip(")").split("|"))
+
+
+def test_account_events_schema_v1(run: Path) -> None:
+    """Done means of T3.14a: `account_events.parquet` opens with 5.9.1's canonical columns,
+    in their order, under schema `nexusbt-events/1`; `seq` counts from 0 without a gap, the
+    first row is the starting cash, each fill's cash is a row of its fill's chain in
+    `orders.parquet`, and `cash_after_minor` adds up the rows that move cash."""
+    table = pq.read_table(run / "account_events.parquet")
+    names, kinds = event_columns()
+    assert table.column_names == names
+    assert table.schema.equals(ACCOUNT_EVENTS)
+    assert table.schema.metadata == {b"schema": b"nexusbt-events/1"}
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    pinned = manifest["outputs"]["account_events.parquet"]["value_sha256"]
+    assert pinned == table_value_hash(table, ACCOUNT_EVENTS_KEY)
+    rows = table.to_pylist()
+    assert {r["kind"] for r in rows} <= kinds
+    assert [r["seq"] for r in rows] == list(range(len(rows)))
+    assert len({r["event_id"] for r in rows}) == len(rows)
+    assert (rows[0]["kind"], rows[0]["event_chain_id"]) == ("funding", None)
+    fills = {r["event_id"]: r for r in pq.read_table(run / "orders.parquet").to_pylist()
+             if r["event_kind"] == "fill"}  # fmt: skip
+    paid = [r for r in rows if r["kind"] == "fill_cash"]
+    assert sorted(r["event_chain_id"] for r in paid) == sorted(fills)
+    for r in paid:  # the first decision buys: a debit of the fill's value
+        f = fills[r["event_chain_id"]]
+        assert (r["amount_minor"], r["ts_event"]) == (-f["fill_value_minor"], f["ts_event"])
+    cash = 0
+    for r in rows:
+        cash += r["amount_minor"]  # this run's rows all move cash
+        assert (r["cash_after_minor"], r["shortfall"]) == (cash, False)
+
+
+def test_a_session_starts_rows_come_before_its_fills() -> None:
+    """The order the account booked: the starting cash, then a session's start rows as the
+    state kept them (a fraction's share change and its cash, of one chain, a receivable
+    paid), then its fills; `cash_after_minor` adds the rows that move cash; a row's
+    `ts_known` is null where its amount had no instant, a payment's that of its amount, and
+    another row that moves cash knows its amount as it is booked."""
+    days = (dt.date(2024, 1, 2), dt.date(2024, 1, 3))
+    opens = [dt.datetime(2024, 1, d.day, tzinfo=dt.UTC) for d in days]
+    view = c.MarketView(
+        market="KR", snapshot_id="s", producer="p", currency="KRW", minor_unit=0, calendar=days,
+        ts_open=tuple(opens), first=0, instruments=("X",), lot=np.ones(1, np.int64),
+        open_price=np.full((2, 1), 100.0), close_price=np.full((2, 1), 100.0),
+        obs_status=np.zeros((2, 1), np.int8), halted_full_day=None,
+        actions=lambda ts: c.ResolvedActions({}),
+    )  # fmt: skip
+    naive = np.array([t.replace(tzinfo=None) for t in opens], "datetime64[us]")
+    calendar = Calendar("KR", "KR-X", np.array(days, "datetime64[D]"), naive, naive,
+                        np.arange(2), np.timedelta64(0, "s"))  # fmt: skip
+    start = AccountState.start(1, 10_000)
+    state, _ = _journal.note(start, "share_change", "S", session=1, instrument_idx=0,
+                             qty_delta=-95)  # fmt: skip
+    state, _ = _journal.note(state, "cash_in_lieu", "S", session=1, instrument_idx=0,
+                             amount_minor=500, unrounded=500.0)  # fmt: skip
+    told_at = int(opens[0].timestamp() * 1e6)  # its amount known at Tuesday's start
+    state, _ = _journal.note(state, "receivable_paid", "D", session=1, instrument_idx=0,
+                             amount_minor=300, unrounded=300.0, ts_known=told_at)  # fmt: skip
+    fill = {"event_id": "F", "event_kind": "fill", "session_date": days[1], "phase": "open",
+            "ts_event": opens[1], "side": "sell", "instrument_id": "X", "fill_qty": 10,
+            "fill_price": 100.0, "fill_value_minor": 1_000}  # fmt: skip
+    orders = pa.Table.from_pylist([fill], schema=ORDERS)
+    mark = np.full(1, 100.0)
+    steps = (StepResult(start, (), (), 0, mark, None), StepResult(state, (), (), 0, mark, None))
+    table = account_events_table(orders, SimResult(state, (0, 1), steps, ("X",)), view,
+                                 calendar, "KR", start)  # fmt: skip
+    told = [(r["seq"], r["session_date"].day, r["kind"], r["event_chain_id"], r["qty_delta"],
+             r["amount_minor"], r["cash_after_minor"]) for r in table.to_pylist()]  # fmt: skip
+    assert told == [(0, 2, "funding", None, 0, 10_000, 10_000),
+                    (1, 3, "share_change", "S", -95, 0, 10_000),
+                    (2, 3, "cash_in_lieu", "S", 0, 500, 10_500),
+                    (3, 3, "receivable_paid", "D", 0, 300, 10_800),
+                    (4, 3, "fill_cash", "F", 0, 1_000, 11_800)]  # fmt: skip
+    known = table.column("ts_known").to_pylist()
+    assert known == [opens[0], None, opens[1], opens[0], opens[1]]
