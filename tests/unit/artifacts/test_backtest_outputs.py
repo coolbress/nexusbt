@@ -18,7 +18,9 @@ import pytest
 
 import nexusbt as nx
 import nexusbt.contracts as c
+from nexusbt import execution
 from nexusbt.accounting import AccountState, _journal, bridge_of
+from nexusbt.api import _run
 from nexusbt.api._run import run_backtest
 from nexusbt.api._tables import account_events_table, orders_table
 from nexusbt.artifacts._tables import (
@@ -387,3 +389,65 @@ def test_each_line_is_rounded_from_its_own_rows() -> None:
     assert (lines.price_pnl, lines.costs, lines.distributions, lines.taxes,
             lines.rounding) == (50, -7, 1, -15, 1)  # fmt: skip
     assert lines.total == 50 - 7 + 2 - 15
+
+
+def rebuilt(orders: pa.Table, events: pa.Table) -> dict[str, int]:
+    """Each name's quantity from the two files alone (INV-16): its fills, signed by side, and
+    the `qty_delta` of every `account_events` row, whatever its kind (a `share_change`, a
+    delisting's `terminal_entitlement`); the names held, not those back at 0."""
+    held: dict[str, int] = {}
+    for r in orders.to_pylist():
+        if r["event_kind"] == "fill":
+            sign = 1 if r["side"] in ("buy", "buy_to_cover") else -1
+            held[r[c.ID_COLUMN]] = held.get(r[c.ID_COLUMN], 0) + sign * r["fill_qty"]
+    for r in events.to_pylist():
+        if r["qty_delta"]:
+            held[r[c.ID_COLUMN]] = held.get(r[c.ID_COLUMN], 0) + r["qty_delta"]
+    return {name: qty for name, qty in held.items() if qty}
+
+
+def test_positions_rebuild_from_orders_and_account_events(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """Case 2: positions rebuilt from `orders.parquet` and `account_events.parquet` alone
+    equal the loop's at the end of a run that holds its names through a 2-for-1 split, the
+    split's shares a `share_change` row and not a fill."""
+    split = [{"dataset": "corporate_actions", "instrument_id": f"KR:T0000{k}", "kind": "split",
+              "ex_date": "2019-01-09", "ratio_new_per_old": 2.0} for k in range(1, 5)]  # fmt: skip
+    root = make_snapshot(tmp_path_factory.mktemp("split") / "data", preset="small",
+                         markets=("KR",), n_kr=4, start=dt.date(2019, 1, 1),
+                         end=dt.date(2019, 3, 29), events=split)  # fmt: skip
+    ran: list[tuple[SimResult, c.MarketView]] = []
+    real = execution.simulate  # what `_run` calls
+
+    def kept(*args: Any, **kwargs: Any) -> SimResult:
+        ran.append((real(*args, **kwargs), args[1]))
+        return ran[-1][0]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_run, "simulate", kept)
+        folder = saved(root, tmp_path_factory.mktemp("project"))
+    ((result, view),) = ran
+    loop = {n: int(q) for n, q in zip(view.instruments, result.state.qty, strict=True) if q}
+    events = pq.read_table(folder / "account_events.parquet")
+    got = rebuilt(pq.read_table(folder / "orders.parquet"), events)
+    assert got == loop
+    changed = {r[c.ID_COLUMN] for r in events.to_pylist() if r["kind"] == "share_change"}
+    assert changed  # a name was held through the split
+    assert changed & set(loop)  # and is held at the end
+    kinds = set(events.column("kind").to_pylist())
+    assert kinds == {"funding", "fill_cash", "share_change"}  # the kinds this run holds
+
+
+def test_a_delisting_s_row_takes_its_holding_out_of_the_rebuild() -> None:
+    """Case 2's rebuild reads every kind's `qty_delta`: 100 shares bought, then delisted
+    (`terminal_entitlement`, -100), are held no more; summing `share_change` alone would
+    leave 100."""
+    fill = {"event_id": "F", "event_kind": "fill", c.ID_COLUMN: "X", "side": "buy",
+            "fill_qty": 100}  # fmt: skip
+    gone = {"event_id": "E", "kind": "terminal_entitlement", c.ID_COLUMN: "X",
+            "qty_delta": -100, "amount_minor": 90_000}  # fmt: skip
+    kept = {"event_id": "S", "kind": "share_change", c.ID_COLUMN: "Y", "qty_delta": 30}
+    orders = pa.Table.from_pylist([fill], schema=ORDERS)
+    events = pa.Table.from_pylist([gone, kept], schema=ACCOUNT_EVENTS)
+    assert rebuilt(orders, events) == {"Y": 30}
