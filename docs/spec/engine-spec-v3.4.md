@@ -2236,11 +2236,11 @@ runs/<run_id>/
 |---|---|---|
 | `fill_cash` | `price_pnl`: the line adds the fills' cash to the change of the positions' values | 5.6.9 |
 | `cost` | `costs` | 5.6.9 |
-| `dividend_entitlement` | `distributions`, at the ex-date (its amount after the fact while not yet known) | 5.6.9, 5.6.11 |
+| `dividend_entitlement` | `distributions`, at the ex-date (its amount after the fact while not yet known); also the cash of a paid capital reduction (4.6), at its effective session [#921 Decisions, 10]. A receivable it makes is a `receivable_booked` row of the same chain, in the same session where the amount is known then | 5.6.9, 5.6.11 |
 | `dividend_short` | `distributions`, negative: the obligation's row in place of `dividend_entitlement` | 5.6.9, 5.6.11 |
 | `dividend_tax` | `taxes`, negative: the withholding of a `dividend_entitlement`, whose gross amount stays in `distributions` | #921 Decisions, 6 |
 | `cash_in_lieu` | `distributions` | 5.6.9, 5.6.10 |
-| `terminal_entitlement` | `distributions`: a delisting's terminal amount, and a `cash_merger`'s consideration (5.6.12), written as this kind and not as `receivable_booked`, as the holding leaves `price_pnl` | #921 |
+| `terminal_entitlement` | `distributions`: a delisting's terminal amount, and a `cash_merger`'s consideration (5.6.12), written as this kind and not as `receivable_booked`, as the holding leaves `price_pnl`; its `qty_delta` is the holding that leaves, negative, so that positions are rebuilt from the rows | #921 |
 | `approximated` | `distributions`: the cash of `cash_at_adjustment` | #921 |
 | `action_correction` | `action_corrections` | 5.6.9, 5.3.3a (7) |
 | `borrow_fee`, `short_rebate`, `cash_interest`, `margin_interest` | `financing` | 5.6.3 (0), 5.6.7a |

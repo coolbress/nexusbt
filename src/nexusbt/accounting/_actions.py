@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from nexusbt.accounting import _marks, _ratios, _state
+from nexusbt.accounting import _journal, _marks, _ratios, _state
 from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import ActionsAt, DecimalRatioPolicy, Resolution, SessionInputs
 
@@ -46,6 +46,13 @@ class Due:
     pay_status: str | None = None
     currency: str | None = None  # of `cash_per_share`; none: the instrument's (TDS 5.11)
     free: Fraction | None = None  # the ratio of the sellable shares, where others share the date
+    chains: tuple[str, ...] = ()  # of events applied as one, each one's
+
+    @property
+    def first(self) -> str:
+        """The chain its rows are written under: of events applied as one, the smallest of
+        theirs (5.9.1's `share_change`)."""
+        return min(self.chains) if self.chains else self.chain_id
 
     @property
     def books(self) -> bool:
@@ -147,7 +154,7 @@ def _one(group: list[Due]) -> Due:
     base = payers[0] if payers else group[0]
     ratio = math.prod((d.ratio for d in group), start=Fraction(1))
     return dataclasses.replace(base, chain_id="+".join(d.chain_id for d in group), ratio=ratio,
-                               free=free)  # fmt: skip
+                               free=free, chains=tuple(d.chain_id for d in group))  # fmt: skip
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -176,6 +183,7 @@ def convert_holding(
     locked_until_session: int = -1,
     free_ratio: Fraction | None = None,
     new_terms: bool = False,
+    chain: str = "",
 ) -> tuple[AccountState, ShareChange]:
     """The holding of one instrument at the start of `session`, by `ratio`: `q'` in whole
     shares, the fraction paid in cash at `prev_close`, the previous raw close, in new-share
@@ -186,7 +194,9 @@ def convert_holding(
     `bonus_shares_tradable = at_pay_date`; -1, or a session already here, locks none. The
     sellable shares are converted by `free_ratio` (the ratios of the date other than a
     dividend's: 1 for a dividend alone) and brought down first, and the locked shares are the
-    rest, those already locked keeping their session (#914 Decisions, 13, 16 and 17)."""
+    rest, those already locked keeping their session (#914 Decisions, 13, 16 and 17). A
+    holding converted is a `share_change` row of `chain`, and its fraction's cash a
+    `cash_in_lieu` row (#921 Decisions, 2)."""
     i, held = instrument_idx, int(state.qty[instrument_idx])
     sellable, until = int(state.sellable_qty[i]), int(state.locked_until_session[i])
     new_lock = held > 0 and locked_until_session > session
@@ -220,12 +230,19 @@ def convert_holding(
         columns["avg_cost"][i] = columns["high_water_close"][i] = np.nan
         columns["opened_session"][i] = -1
     state = dataclasses.replace(state, cash_minor=cash, **columns)
+    at = {"session": session, "instrument_idx": i}
+    if qty != held:
+        state, _ = _journal.note(state, "share_change", chain, qty_delta=qty - held, **at)
+    if paid:
+        state, _ = _journal.note(state, "cash_in_lieu", chain, amount_minor=paid,
+                                 unrounded=unrounded, **at)  # fmt: skip
     return state, ShareChange(i, ratio, qty, fraction, paid, unrounded, locked)
 
 
 def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: float,
                   minor_unit: int, *, session: int, then: int,
-                  low: int = 0, new_terms: bool = False) -> AccountState:  # fmt: skip
+                  low: int = 0, new_terms: bool = False,
+                  chain: str = "") -> AccountState:  # fmt: skip
     """An event applied late (#914 Decisions, 19): `then`, held at the effective session's
     start, is converted, its fraction paid by `prev_close` and `new_terms` as
     `convert_holding` reads them; what was traded since stays. A short, a cost to split, or
@@ -243,7 +260,7 @@ def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: floa
     qty[i], sellable[i] = qty[i] - since, sellable[i] - since
     state, _ = convert_holding(dataclasses.replace(state, qty=qty, sellable_qty=sellable), i,
                                ratio, prev_close, minor_unit, session=session,
-                               new_terms=new_terms)  # fmt: skip
+                               new_terms=new_terms, chain=chain)  # fmt: skip
     sold = min(since, low)  # a holding in the market could not have sold more
     if sold < 0 < then and min(int(state.qty[i]), int(state.sellable_qty[i])) + sold < 0:
         raise traded
@@ -255,21 +272,25 @@ def convert_since(state: AccountState, i: int, ratio: Fraction, prev_close: floa
 
 def convert_composed(state: AccountState, i: int, ratio: Fraction, prev_close: float,
                      minor_unit: int, *, session: int, then: int, ends: int,
-                     new_terms: bool = False) -> AccountState:  # fmt: skip
+                     new_terms: bool = False, chain: str = "") -> AccountState:  # fmt: skip
     """A late consolidation that alone leaves a fraction, with later share events applied
     (#969 Decisions, 9): `then` is converted and its fraction paid, and the holding is
-    `ends`, which those events make of the result. Locked shares stop."""
+    `ends`, which those events make of the result; its `share_change` row is that change of
+    the holding. Locked shares stop."""
     if state.locked_until_session[i] >= 0 or state.sellable_qty[i] != state.qty[i]:
         raise NotImplementedError("a late share event and another share event since, with a"
                                   " fraction or cash: what was booked would change")  # fmt: skip
     qty, sellable = state.qty.copy(), state.sellable_qty.copy()
+    was, row = int(qty[i]), len(state.journal_kind)
     qty[i] = sellable[i] = then
     state, _ = convert_holding(dataclasses.replace(state, qty=qty, sellable_qty=sellable), i,
                                ratio, prev_close, minor_unit, session=session,
-                               new_terms=new_terms)  # fmt: skip
+                               new_terms=new_terms, chain=chain)  # fmt: skip
     qty, sellable = state.qty.copy(), state.sellable_qty.copy()
     qty[i] = sellable[i] = ends
-    return dataclasses.replace(state, qty=qty, sellable_qty=sellable)
+    delta = state.journal_qty_delta.copy()
+    delta[row] = ends - was  # `then` is not 0: the row is the holding's
+    return dataclasses.replace(state, qty=qty, sellable_qty=sellable, journal_qty_delta=delta)
 
 
 def _split_took_effect(inputs: SessionInputs, i: int,
@@ -537,7 +558,8 @@ def book_due(state: AccountState, due: Due, prev_close: float, minor_unit: int, 
     until = pay_session(calendar, due.pay_date, session) if lock else -1
     free = due.free if lock else None  # where a split shares the date (#914 Decisions, 17)
     state, _ = convert_holding(state, i, due.ratio, prev_close, minor_unit, session=session,
-                               locked_until_session=until, free_ratio=free)  # fmt: skip
+                               locked_until_session=until, free_ratio=free,
+                               chain=due.first)  # fmt: skip
     if due.cash_per_share is None or held == 0:
         return state
     if due.currency is not None and due.currency != currency:  # #914 Decisions, 20
@@ -545,14 +567,35 @@ def book_due(state: AccountState, due: Due, prev_close: float, minor_unit: int, 
     if held < 0:
         raise NotImplementedError("a capital reduction's cash on a short: 5.6.7")
     paid = pay_session(calendar, due.pay_date, session)
-    amount = _state.round_minor(np.array([held * due.cash_per_share * 10.0**minor_unit]))
-    return add_row(state, "receivable", kind=CAPITAL_REDUCTION_CASH, instrument_idx=i,
-                   amount_minor=amount[0], pay_session=paid, estimated=False,
-                   ts_known=ts_open_us)  # fmt: skip
+    unrounded = held * due.cash_per_share * 10.0**minor_unit
+    amount = int(_state.round_minor(np.array([unrounded]))[0])
+    return receivable(state, due.first, i, amount, unrounded, session=session,
+                      kind=CAPITAL_REDUCTION_CASH, pay_session=paid, estimated=False,
+                      ts_known=ts_open_us)  # fmt: skip
+
+
+def receivable(state: AccountState, chain: str, i: int, amount: int, unrounded: float, *,
+               session: int, ts_known: int, entitled: bool = True,
+               **row: object) -> AccountState:  # fmt: skip
+    """`state` with a receivable of `amount` on instrument `i`, `row` its other columns: a
+    `receivable_booked` row of `chain`, after the `dividend_entitlement` row that puts the
+    amount in `distributions` where `entitled` (#921 Decisions, 10: a capital reduction's cash
+    is one too)."""
+    at = {"session": session, "instrument_idx": i, "ts_known": ts_known}
+    if entitled:
+        state, _ = _journal.note(state, "dividend_entitlement", chain, amount_minor=amount,
+                                 unrounded=unrounded, **at)  # fmt: skip
+    state, booked = _journal.note(state, "receivable_booked", chain, amount_minor=amount,
+                                  unrounded=unrounded, **at)  # fmt: skip
+    return add_row(state, "receivable", instrument_idx=i, amount_minor=amount,
+                   ts_known=ts_known, journal_row=booked, **row)  # fmt: skip
 
 
 def add_row(state: AccountState, table: str, **row: object) -> AccountState:
-    """`state` with one more row of `table`, `row` naming its columns without the prefix."""
+    """`state` with one more row of `table`, `row` naming its columns without the prefix. A
+    receivable given without the row that booked it has none (-1)."""
+    if table == "receivable":
+        row = {"journal_row": -1, **row}
     grown: dict[str, Any] = {}
     for k, v in row.items():
         column = getattr(state, f"{table}_{k}")
@@ -561,10 +604,18 @@ def add_row(state: AccountState, table: str, **row: object) -> AccountState:
 
 
 def pay(state: AccountState, session: int) -> AccountState:
-    """5.6.3 (1)(c): the receivables whose pay session has come, to cash."""
+    """5.6.3 (1)(c): the receivables whose pay session has come, to cash, each a
+    `receivable_paid` row of the chain that booked it."""
     due = state.receivable_pay_session <= session
     if not due.any():
         return state
+    ids = [*state.journal_event_chain_id.to_pylist(), ""]  # row -1: no chain
+    for k in np.flatnonzero(due).tolist():
+        state, _ = _journal.note(
+            state, "receivable_paid", ids[state.receivable_journal_row[k]], session=session,
+            instrument_idx=int(state.receivable_instrument_idx[k]),
+            amount_minor=int(state.receivable_amount_minor[k]),
+            unrounded=float(state.receivable_amount_minor[k]))  # fmt: skip
     cash = state.cash_minor + int(state.receivable_amount_minor[due].sum())
     kept = {f.name: getattr(state, f.name)[~due] for f in dataclasses.fields(state)
             if f.name.startswith("receivable_")}  # fmt: skip

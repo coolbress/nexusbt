@@ -2237,11 +2237,11 @@ runs/<run_id>/
 |---|---|---|
 | `fill_cash` | `price_pnl`: 그 줄은 포지션 값들의 변화에 체결의 현금을 더한다 | 5.6.9 |
 | `cost` | `costs` | 5.6.9 |
-| `dividend_entitlement` | `distributions`, 배당락일에(금액을 아직 모르는 동안은 사후 금액) | 5.6.9, 5.6.11 |
+| `dividend_entitlement` | `distributions`, 배당락일에(금액을 아직 모르는 동안은 사후 금액); 유상감자의 현금(4.6)도 이 종류로, 효력 세션에 [#921 Decisions, 10]. 이것이 만드는 미수금은 같은 chain의 `receivable_booked` 행이며, 그때 금액을 알면 같은 세션에 쓴다 | 5.6.9, 5.6.11 |
 | `dividend_short` | `distributions`, 음수: `dividend_entitlement` 대신 의무의 행 | 5.6.9, 5.6.11 |
 | `dividend_tax` | `taxes`, 음수: `dividend_entitlement`의 원천징수이고, 원천징수 전 금액은 `distributions`에 남는다 | #921 Decisions, 6 |
 | `cash_in_lieu` | `distributions` | 5.6.9, 5.6.10 |
-| `terminal_entitlement` | `distributions`: 상장폐지의 종료 금액과 `cash_merger`의 대가(5.6.12), `receivable_booked`가 아니라 이 종류로 쓴다, 보유가 `price_pnl`에서 빠지므로 | #921 |
+| `terminal_entitlement` | `distributions`: 상장폐지의 종료 금액과 `cash_merger`의 대가(5.6.12), `receivable_booked`가 아니라 이 종류로 쓴다, 보유가 `price_pnl`에서 빠지므로; 그 `qty_delta`는 빠지는 보유(음수)여서, 포지션을 행에서 다시 만들 수 있다 | #921 |
 | `approximated` | `distributions`: `cash_at_adjustment`의 현금 | #921 |
 | `action_correction` | `action_corrections` | 5.6.9, 5.3.3a (7) |
 | `borrow_fee`, `short_rebate`, `cash_interest`, `margin_interest` | `financing` | 5.6.3 (0), 5.6.7a |

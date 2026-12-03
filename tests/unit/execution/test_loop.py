@@ -23,6 +23,7 @@ import nexusbt.contracts as c
 import nexusbt.execution._loop as loop
 import nexusbt.execution._simulate as sim
 from nexusbt.accounting import AccountState
+from nexusbt.accounting._journal import KINDS
 from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
 from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
 from nexusbt.execution import SimConfig, StepResult, step_session
@@ -433,6 +434,21 @@ def resume_at(cut_at: int, phase: Phase) -> list[StepResult]:
         results.append(result)
         state = result.state
     return results
+
+
+def test_a_dividend_known_at_its_ex_date_is_three_rows() -> None:
+    # The week's dividend of 1,000 on Y: on Wednesday its entitlement and its receivable, of
+    # one chain, and Thursday its payment (5.9.1's table; #921)
+    targets, view, start = resumed_week()
+    end = simulate(targets, view, SimConfig(), start, None).steps[-1].state
+    chains = end.journal_event_chain_id.to_pylist()
+    told = [
+        (KINDS[k], int(end.journal_session[n]), int(end.journal_amount_minor[n]))
+        for n, k in enumerate(end.journal_kind.tolist())
+    ]
+    assert told == [("dividend_entitlement", 2, 1_000), ("receivable_booked", 2, 1_000),
+                    ("receivable_paid", 3, 1_000)]  # fmt: skip
+    assert len(set(chains)) == 1
 
 
 def test_resume_at_phase_boundary() -> None:
