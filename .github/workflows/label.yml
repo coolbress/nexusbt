@@ -15,4 +15,4 @@ permissions:
 
 jobs:
   label:
-    uses: coolbress/plinth/.github/workflows/pr-label.yml@9d0feb70c9d5296f2b559c0de8c3a31a00d8a4c3
+    uses: coolbress/plinth/.github/workflows/pr-label.yml@1b7a0d4540736e30434224d955c7a4f7df3a6f17
