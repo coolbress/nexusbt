@@ -8,6 +8,7 @@ machine's, so only the E31 test compares a real one.
 
 from __future__ import annotations
 
+import datetime as dt
 import getpass
 import hashlib
 import json
@@ -31,6 +32,7 @@ from nexusbt.cli.main import main
 from nexusbt.contracts import ReplayError, SnapshotError, UntrustedRunError
 from nexusbt.data import table_value_hash
 from nexusbt.testing.synth import make_snapshot
+from nexusbt_tds.hash import write_hashes
 
 pytestmark = pytest.mark.unit
 
@@ -940,3 +942,56 @@ def test_the_cli_save_detail_is_not_built_yet(copied: tuple[Path, str]) -> None:
     """5.9.4's tier-(3) outputs: no run kind writes `detail/` yet."""
     with pytest.raises(NotImplementedError, match="--save-detail"):
         main(["rerun", copied[1], "--save-detail"])
+
+
+_BACKTEST = """\
+import nexusbt as nx
+strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
+                       rebalance=nx.daily(), portfolio=nx.top(2))
+nx.backtest(strategy, start="2019-01-07", end="2019-01-11")
+"""
+
+
+def _inferred(root: Path) -> None:
+    """A KR package some of whose calendar rows are inferred from bar dates, so the run's
+    `assumptions` hold a sentence of the data's, one with the word `exchange` in it."""
+    make_snapshot(root, preset="small", markets=("KR",), n_kr=4,
+                  start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    ((entry,),) = (d["files"] for d in data["datasets"] if d["name"] == "calendar_sessions")
+    table = pq.read_table(part := root / entry["path"])
+    rows = table.to_pylist()
+    for row in rows[10:13]:
+        row.update(source="inferred_from_bar_dates", is_half_day=None)
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), part)
+    entry.update(bytes=part.stat().st_size)
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+
+
+@pytest.mark.parametrize(
+    ("again", "line"),
+    [("exchange", _SAME), ("bob", "outputs differ: metrics.json (physical)")],
+)
+def test_a_sentence_masked_for_one_user_alone_makes_metrics_differ(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: str, line: str
+) -> None:
+    """5.9.4 (#1031 Decisions 1), accepted: the user `exchange` seals `"<local path>"` for the
+    inferred calendar's sentence, which holds that word; `bob` writes it as it is, and
+    `metrics.json` is compared by its bytes. `getpass` reads `LOGNAME` first, in both
+    processes."""
+    _inferred(tmp_path / "pkg")
+    family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
+    (tmp_path / "nexusbt.toml").write_text(f'[data]\npath = "pkg"\n{family}', encoding="utf-8")
+    (tmp_path / "m.py").write_text(_BACKTEST, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
+    monkeypatch.setenv("LOGNAME", "exchange")
+    subprocess.run([sys.executable, "m.py"], check=True)
+    (folder,) = (p for p in (tmp_path / "runs").iterdir() if p.is_dir())
+    sealed = json.loads((folder / "metrics.json").read_text(encoding="utf-8"))
+    assert "<local path>" in json.dumps(sealed)
+    monkeypatch.setenv("LOGNAME", again)
+    recorded = _manifest(folder)["environment"]["machine_id"]
+    monkeypatch.setattr(_environment, "machine_id", lambda: recorded)
+    assert nx.rerun(folder.name).comparison == line
