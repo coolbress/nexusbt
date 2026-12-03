@@ -18,10 +18,17 @@ import pytest
 
 import nexusbt as nx
 import nexusbt.contracts as c
-from nexusbt.accounting import AccountState, _journal
+from nexusbt.accounting import AccountState, _journal, bridge_of
 from nexusbt.api._run import run_backtest
 from nexusbt.api._tables import account_events_table, orders_table
-from nexusbt.artifacts._tables import ACCOUNT_EVENTS, ACCOUNT_EVENTS_KEY, ORDERS, ORDERS_KEY
+from nexusbt.artifacts._tables import (
+    ACCOUNT_EVENTS,
+    ACCOUNT_EVENTS_KEY,
+    DAILY,
+    DAILY_KEY,
+    ORDERS,
+    ORDERS_KEY,
+)
 from nexusbt.contracts import Phase
 from nexusbt.data._calendar import Calendar
 from nexusbt.data._outputs import table_value_hash
@@ -77,7 +84,11 @@ def package(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(scope="module")
 def run(package: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A daily top-2 backtest of a week, saved; its folder."""
-    project = tmp_path_factory.mktemp("project")
+    return saved(package, tmp_path_factory.mktemp("project"))
+
+
+def saved(package: Path, project: Path) -> Path:
+    """A daily top-2 backtest of `package`'s week of 2019-01-07, saved in `project`."""
     family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
     (project / "nexusbt.toml").write_text(family, encoding="utf-8")
     strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
@@ -294,3 +305,85 @@ def test_a_session_starts_rows_come_before_its_fills() -> None:
                     (4, 3, "fill_cash", "F", 0, 1_000, 11_800)]  # fmt: skip
     known = table.column("ts_known").to_pylist()
     assert known == [opens[0], None, opens[1], opens[0], opens[1]]
+
+
+_DAILY = re.compile(r"^  daily\.parquet +(.*?)\n +\(amount columns", re.M | re.S)
+BRIDGE = [f"bridge_{n}" for n in ("price_pnl", "distributions", "action_corrections",
+                                  "costs", "financing", "taxes", "external_flows", "fx",
+                                  "rounding")]  # fmt: skip
+
+
+def test_daily_has_financing_and_flow_bridge_columns(run: Path) -> None:
+    """Done means of T3.14a: `daily.parquet` opens with 5.9.1's columns, in their order, the
+    nine lines of the bridge among them; a backtest's `financing`, `taxes` and
+    `external_flows` are there at 0; one row a session the metrics read, of the market in its
+    currency (#921 Decisions, 11), `decision_value` at each decision's session."""
+    table = pq.read_table(run / "daily.parquet")
+    found = _DAILY.search(SPEC.read_text(encoding="utf-8"))
+    assert found is not None
+    names = [n.strip().partition("(")[0] for n in found.group(1).split(",")]
+    assert table.column_names == names
+    assert table.schema.equals(DAILY)
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["outputs"]["daily.parquet"]["value_sha256"] == table_value_hash(
+        table, DAILY_KEY)  # fmt: skip
+    rows = table.to_pylist()
+    days = [r["valuation_date"] for r in rows]
+    assert days == sorted(set(days))
+    assert days[0] == dt.date(2019, 1, 7)
+    assert {(r["scope"], r["ccy"]) for r in rows} == {("KR", "KRW")}
+    for r in rows:
+        assert r["bridge_financing"] == r["bridge_taxes"] == r["bridge_external_flows"] == 0
+        assert r["nav_economic"] == r["cash"] + r["positions_value"] + r["receivables"] \
+            + r["unknown_entitlements"]  # fmt: skip
+    # a daily rebalance: every session's decision runs, but the last session's (5.6.14)
+    values = [r["decision_value"] for r in rows]
+    assert values == [r["nav_decision"] for r in rows[:-1]] + [None]
+
+
+@pytest.fixture(scope="module")
+def acted(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The week's backtest on a package whose four names pay 10.5 won a share on Wednesday
+    and split 2 for 1 on Thursday; its folder."""
+    acts = (
+        {"kind": "cash_dividend", "ex_date": "2019-01-09", "cash_per_share": 10.5},
+        {"kind": "split", "ex_date": "2019-01-10", "ratio_new_per_old": 2.0},
+    )
+    events = [e | {"dataset": "corporate_actions", "instrument_id": f"KR:T0000{k}"}
+              for k in range(1, 5) for e in acts]  # fmt: skip
+    root = make_snapshot(tmp_path_factory.mktemp("acted") / "data", preset="small",
+                         markets=("KR",), n_kr=4, start=dt.date(2019, 1, 1),
+                         end=dt.date(2019, 3, 29), events=events)  # fmt: skip
+    return saved(root, tmp_path_factory.mktemp("project"))
+
+
+def test_pnl_bridge_closes(acted: Path) -> None:
+    """Case 5 (#921 Decisions, 5): over a run with a dividend and a split, each day's nine
+    lines sum to the change of `nav_economic`, the first day's from the capital; the dividend
+    is in `distributions` on its ex-date. A cost is the test below: the loop books none yet."""
+    rows = pq.read_table(acted / "daily.parquet").to_pylist()
+    events = pq.read_table(acted / "account_events.parquet").to_pylist()
+    before = events[0]["amount_minor"]  # the capital, `funding`: NAV before the first row
+    for r in rows:
+        assert sum(r[b] for b in BRIDGE) == r["nav_economic"] - before, r["valuation_date"]
+        before = r["nav_economic"]
+    acts = {(r["session_date"], r["kind"]) for r in events if r["kind"] != "fill_cash"}
+    assert {(dt.date(2019, 1, 9), "dividend_entitlement"),
+            (dt.date(2019, 1, 10), "share_change")} <= acts  # the run holds both  # fmt: skip
+    paid = {r["valuation_date"]: r["bridge_distributions"] for r in rows}
+    assert paid[dt.date(2019, 1, 9)] > 0
+    assert {d for d, v in paid.items() if v} == {dt.date(2019, 1, 9)}
+
+
+def test_each_line_is_rounded_from_its_own_rows() -> None:
+    """Decisions 3 and 5: a cost row is in `costs`, a fill's cash in `price_pnl` with the
+    positions' change; two dividends of half a cent, each booked as 1 cent, are
+    `distributions` 1 and `rounding` 1, not `distributions` 2; a withholding is `taxes`."""
+    rows = [("fill_cash", -1_000, -1_000.0), ("cost", -7, -6.6),
+            ("dividend_entitlement", 1, 0.5), ("dividend_entitlement", 1, 0.5),
+            ("dividend_tax", -15, -15.0), ("receivable_booked", 100, 100.0),
+            ("share_change", 0, 0.0)]  # fmt: skip
+    lines = bridge_of(1_050, rows)
+    assert (lines.price_pnl, lines.costs, lines.distributions, lines.taxes,
+            lines.rounding) == (50, -7, 1, -15, 1)  # fmt: skip
+    assert lines.total == 50 - 7 + 2 - 15

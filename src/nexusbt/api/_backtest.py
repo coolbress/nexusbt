@@ -21,12 +21,14 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Series:
-    """The valuation series, `nav_economic` in minor units by session date, and the turnover
-    of each rebalance, in date order."""
+    """The valuation series, `nav_economic` in minor units by session date, the turnover of
+    each rebalance, in date order, and the sessions of the decisions run: not the last
+    session's (5.6.14), nor a ruined sleeve's (5.6.7)."""
 
     dates: tuple[dt.date, ...]
     nav: tuple[int, ...]
     turnovers: tuple[float, ...]
+    decided: frozenset[dt.date] = frozenset()
 
 
 def _total(values: Sequence[float]) -> float:
@@ -44,6 +46,7 @@ def series(run: SimResult, targets: TargetFrame, market: MarketView) -> Series:
     dates: list[dt.date] = []
     nav: list[int] = []
     turnovers: list[float] = []
+    ran: set[dt.date] = set()  # the sessions of the decisions run
     for t, step in zip(run.sessions, run.steps, strict=True):
         if not decided or t < min(decided):
             continue
@@ -54,7 +57,10 @@ def series(run: SimResult, targets: TargetFrame, market: MarketView) -> Series:
             held = _state.position_values(step.state.qty, step.mark, market.minor_unit)
             # no rebalance: a ruined sleeve's decision is skipped (5.6.7), and one worth 0 or
             # less that holds nothing of value trades nothing
-            if step.state.ruined or (step.value_minor <= 0 and not held.any()):
+            if step.state.ruined:
+                continue
+            ran.add(market.calendar[t])
+            if step.value_minor <= 0 and not held.any():
                 continue
             if step.value_minor <= 0:  # a holding sold with a payable as large: no weights
                 raise NotImplementedError("the turnover of a rebalance at a value of 0 or less")
@@ -62,4 +68,4 @@ def series(run: SimResult, targets: TargetFrame, market: MarketView) -> Series:
             after = decided[t].tolist()
             # all that is not a holding is cash, in V as in the target
             turnovers.append(turnover(before, 1 - _total(before), after, 1 - _total(after)))
-    return Series(tuple(dates), tuple(nav), tuple(turnovers))
+    return Series(tuple(dates), tuple(nav), tuple(turnovers), frozenset(ran))

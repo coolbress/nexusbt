@@ -666,6 +666,7 @@ def test_G48_appreciation_without_trades() -> None:  # noqa: N802 - plan T3.3's 
         "bridge_minus_nav_change": rows.total - (after.nav_economic - before.nav_economic),
     }
     assert got.pop("fx") == 0  # of the base-currency aggregation: not a column of the case
+    assert got.pop("taxes") == 0  # a line the case predates (#921 Decisions, 6): no tax here
     assert got == expected
     print(f"G-48 {got['session']}: bridge {rows.total} = NAV change, difference 0")
 

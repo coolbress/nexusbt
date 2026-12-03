@@ -2196,7 +2196,11 @@ runs/<run_id>/
                            cost_other, cost_provisional, sleeve_weight, bridge_price_pnl, bridge_distributions,
                            bridge_action_corrections, bridge_costs, bridge_financing, bridge_taxes, bridge_external_flows, bridge_fx, bridge_rounding
                            (금액 칼럼은 int64 최소 단위 + 기준 통화 float; `bridge_financing`·`bridge_external_flows`는 공매도·장부가 없어도 v3.2부터 늘 있고 `bridge_taxes`는 세금이 없어도 늘 있음(값 0, #921) —
-                           P-SHORT-OFF 기준선이 뒤 티켓의 스키마 변경과 부딪히지 않게)
+                           P-SHORT-OFF 기준선이 뒤 티켓의 스키마 변경과 부딪히지 않게;
+                           지금은 시장의 행만 있고 `scope`는 그 시장, `ccy`는 그 통화, 금액은 int64 최소 단위:
+                           `ALL` 행과 기준 통화 금액은 기준 통화로 합치는 계산을 만드는 티켓과 함께 오며, 그 뒤에 만든
+                           실행은 그 전 실행보다 행이 많아 같은 것으로 비교하지 않음; KR 시장 실행은 세션마다 한 행,
+                           `scope = "KR"`, `ccy = "KRW"` [#921 Decisions, 11])
   scenarios/{gross,cost2x,delist_lo,delist_hi,ca_exit_lo,capacity_x10,capacity_x100}.parquet   같은 칼럼의 daily 계열(켠 것만; cost0x = gross 파일 하나; ca_exit_hi = 기본 실행의 `daily.parquet`, 파일 없음)
   attribution.parquet      scope(ALL/<MARKET>…), period(date 또는 연도), component(local/fx/cross/commission/tax/spread/impact/other/provisional/path/linking_residual), value_base, value_local  [SC-07]
   exposures.parquet        valuation_date, scope, sleeve_weight, ccy_weight(json: 통화→비중), sector(슬리브 안; 무엇으로 묶을지는 여기서 정하지 않는다, T4.10이 고른다: 읽던 분류 체계는 `classifications`와 함께 빠졌다 [#725 결정 250]), size_quintile, top10_weight, n_holdings, cash_weight  [SC-07]

@@ -20,9 +20,10 @@ from typing import TYPE_CHECKING, Any
 from nexusbt import api
 from nexusbt.accounting import AccountState
 from nexusbt.api import _backtest, _inputs, _orders, _record, _rerun
+from nexusbt.api._daily import daily_table
 from nexusbt.api._prepare import prepare
 from nexusbt.api._tables import account_events_table, orders_table
-from nexusbt.artifacts._tables import ACCOUNT_EVENTS_KEY, ORDERS_KEY
+from nexusbt.artifacts._tables import ACCOUNT_EVENTS_KEY, DAILY_KEY, ORDERS_KEY
 from nexusbt.config._places import Place
 from nexusbt.contracts import ID_COLUMN, CollateralWarning, PinsPolicy
 from nexusbt.data import (
@@ -136,6 +137,8 @@ def run_backtest(
         events = account_events_table(orders, result, view, calendar, sleeve, start)
         txn.write_table("account_events", events,
                         value_sha256=table_value_hash(events, ACCOUNT_EVENTS_KEY))  # fmt: skip
+        daily = daily_table(events, orders, result, view, valued.dates, valued.decided, start)
+        txn.write_table("daily", daily, value_sha256=table_value_hash(daily, DAILY_KEY))
         at_end = _record.end_of_run(result, view.calendar)
         txn.write_json("metrics", _record.metrics_document(measured, said) | at_end)
         api._capture(txn, entry, command)

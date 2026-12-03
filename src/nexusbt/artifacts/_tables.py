@@ -37,3 +37,19 @@ ACCOUNT_EVENTS = pa.schema([
     ("reason", _S),
 ], metadata={"schema": "nexusbt-events/1"})  # fmt: skip
 ACCOUNT_EVENTS_KEY = ("event_id",)
+
+#: `daily.parquet` (5.9.1): a market's rows, one a session, amounts in its minor units (#921
+#: Decisions, 11); the nine lines of the bridge (5.6.9) last.
+DAILY = pa.schema([
+    ("valuation_date", pa.date32()), ("scope", _S), ("ccy", _S),
+    *((name, _I) for name in ("nav_economic", "nav_decision", "decision_value", "cash",
+                              "positions_value", "receivables", "unknown_entitlements")),
+    ("ret", _F),
+    *((f"cost_{name}", _I) for name in ("commission", "tax", "spread", "impact", "other",
+                                         "provisional")),
+    ("sleeve_weight", _F),
+    *((f"bridge_{name}", _I) for name in ("price_pnl", "distributions", "action_corrections",
+                                           "costs", "financing", "taxes", "external_flows",
+                                           "fx", "rounding")),
+])  # fmt: skip
+DAILY_KEY = ("valuation_date", "scope")
