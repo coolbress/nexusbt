@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
-import math
 from collections import Counter
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
@@ -32,7 +31,6 @@ _KINDS = frozenset(("created", "accepted", "triggered", "fill", "blocked", "qty_
                     "order_suppressed"))  # fmt: skip
 #: #921 Decisions, 8: the time of each phase, of the three the spec has.
 _AT_OPEN = (Phase.SESSION_START, Phase.OPEN)
-_STOPS = (OrderType.STOP, OrderType.STOP_LIMIT)
 _BUYING = (Side.BUY, Side.BUY_TO_COVER)
 
 
@@ -45,10 +43,6 @@ def _utc(times: npt.NDArray[np.datetime64]) -> list[dt.datetime]:
     found: list[dt.datetime] = pa.array(times.astype("datetime64[us]"),
                                         pa.timestamp("us", tz="UTC")).to_pylist()  # fmt: skip
     return found
-
-
-def _price(value: float) -> float | None:
-    return None if math.isnan(value) else float(value)
 
 
 def _slip(side: Side, price: float, basis: float | None) -> float | None:
@@ -125,6 +119,8 @@ def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketVie
     i, side = int(s.order_instrument_idx[k]), Side(int(s.order_side[k]))
     kind, purpose = OrderType(int(s.order_type[k])), Purpose(int(s.order_purpose[k]))
     instrument = view.instruments[i]
+    if kind is not OrderType.MARKET or purpose is not Purpose.REBALANCE:  # cells by event: T3.6
+        raise NotImplementedError("the rows of limit, stop and exit orders: T3.6")
     if event.quantities is None:
         raise AssertionError(f"order {k}: an event {event.kind!r} without its quantities")
     requested, filled, cancelled, remaining = event.quantities
@@ -133,11 +129,7 @@ def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketVie
         "order_id": _id(decision_id, instrument, purpose.name.lower(), k),
         "decision_id": decision_id, ID_COLUMN: instrument, "purpose": purpose.name.lower(),
         "order_type": kind.name.lower(), "side": side.name.lower(),
-        "tif": Tif(int(s.order_tif[k])).name.lower(),
-        "limit_price": _price(float(s.order_limit_price[k])),
-        "stop_price": _price(float(s.order_stop_price[k])),
-        "trigger_state": ("triggered" if s.order_trigger_state[k] else "untriggered")
-        if kind in _STOPS else None,
+        "tif": Tif(int(s.order_tif[k])).name.lower(),  # a market order: no price, no trigger
         "requested_qty": requested, "filled_qty": filled, "cancelled_qty": cancelled,
         "remaining_qty": remaining, "status": Status(event.status).name,
         "decision_price": decision_price,

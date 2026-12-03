@@ -21,9 +21,10 @@ import nexusbt.contracts as c
 from nexusbt.accounting import AccountState
 from nexusbt.api._run import run_backtest
 from nexusbt.api._tables import orders_table
-from nexusbt.artifacts._tables import ORDERS
+from nexusbt.artifacts._tables import ORDERS, ORDERS_KEY
 from nexusbt.contracts import Phase
 from nexusbt.data._calendar import Calendar
+from nexusbt.data._outputs import table_value_hash
 from nexusbt.execution import SimResult, StepResult
 from nexusbt.execution import _orders as o
 from nexusbt.testing.synth import make_snapshot
@@ -103,7 +104,8 @@ def test_orders_schema(run: Path) -> None:
     assert table.column_names == names
     assert table.schema.equals(ORDERS)
     manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["outputs"]["orders.parquet"]["value_sha256"]
+    pinned = manifest["outputs"]["orders.parquet"]["value_sha256"]
+    assert pinned == table_value_hash(table, ORDERS_KEY)
     rows = table.to_pylist()
     assert {r["event_kind"] for r in rows} <= kinds
     assert len({r["event_id"] for r in rows}) == len(rows)
@@ -162,9 +164,9 @@ def test_ts_event_is_the_phases_time(run: Path, package: Path) -> None:
 
 def test_a_decision_of_no_order_is_its_own_row() -> None:
     """#921 Decisions, 7: a ruined sleeve's decision, `order_suppressed(ruined)`, is a row of
-    its decision with no order: no `order_id`, no instrument and no quantities. The order the
-    same session's decision cancels as `replaced` comes before the order that decision
-    makes."""
+    its decision with no order: no `order_id`, no instrument and no quantities. The session is
+    made by hand, not by the loop, which places no order after a ruined decision: it checks
+    the builder's order alone, a `created` row after the decision's other events."""
     days = (dt.date(2024, 1, 2), dt.date(2024, 1, 3))
     opens, closes, decided = ([dt.datetime(2024, 1, d.day, h, tzinfo=dt.UTC) for d in days]
                               for h in (0, 6, 7))  # fmt: skip
