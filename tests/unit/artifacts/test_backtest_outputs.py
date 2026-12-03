@@ -1,0 +1,205 @@
+"""A saved backtest's canonical tables (5.9.1; T3.14a, #921): `orders.parquet` here. The
+plan opens them with polars, which this project does not depend on; pyarrow reads the same
+Parquet file."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+import warnings
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+import nexusbt as nx
+import nexusbt.contracts as c
+from nexusbt.accounting import AccountState
+from nexusbt.api._run import run_backtest
+from nexusbt.api._tables import orders_table
+from nexusbt.artifacts._tables import ORDERS
+from nexusbt.contracts import Phase
+from nexusbt.data._calendar import Calendar
+from nexusbt.execution import SimResult, StepResult
+from nexusbt.execution import _orders as o
+from nexusbt.testing.synth import make_snapshot
+from nexusbt_tds.hash import write_hashes
+
+pytestmark = pytest.mark.unit
+
+SPEC = Path(__file__).parents[3] / "docs" / "spec" / "engine-spec-v3.4.md"
+_LISTED = re.compile(r"^`orders\.parquet` canonical columns \[11\.6\]: `([^`]*)`", re.M)
+
+
+def spec_columns() -> tuple[list[str], set[str]]:
+    """5.9.1's columns of `orders.parquet`, in order, and the `event_kind` names it lists."""
+    found = _LISTED.search(SPEC.read_text(encoding="utf-8"))
+    assert found is not None
+    names, kinds = [], set()
+    for part in re.split(r",\s*(?![^()]*\))", found.group(1)):
+        name, _, listed = part.strip().partition("(")
+        names.append(name)
+        if name == "event_kind":
+            kinds = set(listed.rstrip(")").split("|"))
+    return names, kinds
+
+
+@pytest.fixture(scope="module")
+def package(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A KR package of four names at 1,000 throughout and no corporate action."""
+    root = make_snapshot(
+        tmp_path_factory.mktemp("flat") / "data", preset="small", markets=("KR",), n_kr=4,
+        start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29),
+    )  # fmt: skip
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    for d in data["datasets"]:
+        if d["name"] not in ("bars_1d", "corporate_actions"):
+            continue
+        for f in d["files"]:
+            table = pq.read_table(part := root / f["path"])
+            for column in {"open", "high", "low", "close"} & set(table.column_names):
+                at = table.schema.get_field_index(column)
+                price = pa.array([1000] * table.num_rows, table.schema.field(at).type)
+                table = table.set_column(at, column, price)
+            table = table.slice(0, 0) if d["name"] == "corporate_actions" else table
+            pq.write_table(table, part)
+            f.update(bytes=part.stat().st_size, rows=table.num_rows)
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+    return root
+
+
+@pytest.fixture(scope="module")
+def run(package: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A daily top-2 backtest of a week, saved; its folder."""
+    project = tmp_path_factory.mktemp("project")
+    family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
+    (project / "nexusbt.toml").write_text(family, encoding="utf-8")
+    strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
+                           rebalance=nx.daily(), portfolio=nx.top(2))  # fmt: skip
+    given = {"defaults": {"start": "2019-01-07", "end": "2019-01-11"},
+             "data": {"path": str(package)}}  # fmt: skip
+    with pytest.MonkeyPatch.context() as patch, warnings.catch_warnings():
+        patch.chdir(project)  # its `runs/`
+        patch.delenv("NEXUSBT_DATA_ROOT", raising=False)
+        warnings.filterwarnings("ignore", message="DataProfileWarning")  # no data root: E30
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        warnings.filterwarnings("ignore", message="(?s).*is not a KR session")
+        saved = run_backtest(strategy, given, {}).path
+        assert saved is not None
+        return (project / saved).resolve()
+
+
+def test_orders_schema(run: Path) -> None:
+    """Done means of T3.14a: `orders.parquet` opens with 5.9.1's canonical columns, in their
+    order; every order starts with `created` at its decision, its four quantities keep
+    INV-18 on every row, and the manifest pins the table's value hash."""
+    table = pq.read_table(run / "orders.parquet")
+    names, kinds = spec_columns()
+    assert table.column_names == names
+    assert table.schema.equals(ORDERS)
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["outputs"]["orders.parquet"]["value_sha256"]
+    rows = table.to_pylist()
+    assert {r["event_kind"] for r in rows} <= kinds
+    assert len({r["event_id"] for r in rows}) == len(rows)
+    by_order: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        by_order.setdefault(r["order_id"], []).append(r)
+    assert len(by_order) >= 2  # the first decision buys two names
+    for events in by_order.values():
+        first = events[0]
+        assert (first["event_kind"], first["phase"], first["status"]) == (
+            "created", "decision", "NEW")  # fmt: skip
+        asked = first["requested_qty"]
+        assert (first["filled_qty"], first["cancelled_qty"], first["remaining_qty"]) == (
+            0, 0, asked)  # fmt: skip
+        for r in events:
+            assert r["requested_qty"] == (r["filled_qty"] + r["cancelled_qty"]
+                                          + r["remaining_qty"])  # fmt: skip
+            assert (r["decision_id"], r["instrument_id"]) == (
+                first["decision_id"], first["instrument_id"])  # fmt: skip
+            assert (r["sleeve_id"], r["currency"]) == ("KR", "KRW")
+
+
+def test_a_fill_row_records_its_price_value_and_rule(run: Path) -> None:
+    """5.6.4's fill record: the open's price at 1,000, the value in won, no cost booked yet
+    (#841), `1d`, `open`, the arrival price the open, and no slippage where nothing moved."""
+    fills = [r for r in pq.read_table(run / "orders.parquet").to_pylist()
+             if r["event_kind"] == "fill"]  # fmt: skip
+    assert fills
+    for r in fills:
+        assert r["fill_value_minor"] == r["fill_qty"] * 1000
+        assert (r["fill_price"], r["arrival_price"], r["decision_price"]) == (1000.0,) * 3
+        assert (r["fill_resolution"], r["fill_rule"], r["phase"]) == ("1d", "open", "open")
+        assert (r["commission_minor"], r["cost_unrounded"]) == (0, 0.0)
+        assert (r["slip_vs_decision_bps"], r["slip_vs_arrival_bps"]) == (0.0, 0.0)
+        assert r["status"] in ("FILLED", "PARTIALLY_FILLED")
+
+
+def test_ts_event_is_the_phases_time(run: Path, package: Path) -> None:
+    """#921 Decisions, 8: `ts_open` at the start and the open, `decision_ts` at the decision,
+    `ts_close` at the close, the expiry and the session's end."""
+    data = json.loads((package / "tds.json").read_text(encoding="utf-8"))
+    (sessions,) = (d for d in data["datasets"] if d["name"] == "calendar_sessions")
+    calendar = pa.concat_tables(pq.read_table(package / f["path"]) for f in sessions["files"])
+    times = {r["session_date"]: (r["ts_open"], r["ts_close"])
+             for r in calendar.to_pylist() if r["calendar_id"] == "XKRX"}  # fmt: skip
+    targets = pq.read_table(run / "targets.parquet").to_pylist()
+    decided = {r["decision_id"]: r["decision_ts"] for r in targets}
+    rows = pq.read_table(run / "orders.parquet").to_pylist()
+    for r in rows:
+        opened, closed = times[r["session_date"]]
+        want = {"session_start": opened, "open": opened,
+                "decision": decided[r["decision_id"]]}.get(r["phase"], closed)  # fmt: skip
+        assert r["ts_event"] == want, r
+    assert {r["phase"] for r in rows} >= {"session_start", "open", "decision"}
+
+
+def test_a_decision_of_no_order_is_its_own_row() -> None:
+    """#921 Decisions, 7: a ruined sleeve's decision, `order_suppressed(ruined)`, is a row of
+    its decision with no order: no `order_id`, no instrument and no quantities. The order the
+    same session's decision cancels as `replaced` comes before the order that decision
+    makes."""
+    days = (dt.date(2024, 1, 2), dt.date(2024, 1, 3))
+    opens, closes, decided = ([dt.datetime(2024, 1, d.day, h, tzinfo=dt.UTC) for d in days]
+                              for h in (0, 6, 7))  # fmt: skip
+    view = c.MarketView(
+        market="KR", snapshot_id="s", producer="p", currency="KRW", minor_unit=0, calendar=days,
+        ts_open=tuple(opens), first=0, instruments=("X",), lot=np.ones(1, np.int64),
+        open_price=np.full((2, 1), 100.0), close_price=np.full((2, 1), 100.0),
+        obs_status=np.zeros((2, 1), np.int8), halted_full_day=None,
+        actions=lambda ts: c.ResolvedActions({}),
+    )  # fmt: skip
+    naive = [np.array([t.replace(tzinfo=None) for t in ts], "datetime64[us]")
+             for ts in (opens, closes)]  # fmt: skip
+    calendar = Calendar("KR", "KR-X", np.array(days, "datetime64[D]"), naive[0], naive[1],
+                        np.arange(2), np.timedelta64(0, "s"))  # fmt: skip
+    grid = c.DecisionGrid("KR", "KR-X", "KR_close", days[0], days[1], days, tuple(decided))
+    ids = [f"KR:{d:%Y%m%d}:KR_close" for d in days]
+    start = AccountState.start(1, 10_000)
+    one = o.add(start, instrument_idx=0, side=o.Side.BUY, requested_qty=5,
+                decision_price=100.0, eligible_from_session=1)  # fmt: skip
+    two = o.add(one, instrument_idx=0, side=o.Side.BUY, requested_qty=3,
+                decision_price=100.0, eligible_from_session=2)  # fmt: skip
+    replaced = o.OrderEvent(0, "CANCELLED", "replaced", 5, o.Status.CANCELLED,
+                            quantities=(5, 0, 5, 0))  # fmt: skip
+    skipped = o.OrderEvent(o.NO_ORDER, "order_suppressed", "ruined", 0, o.Status.CANCELLED)
+    mark = np.full(1, 100.0)
+    steps = (StepResult(one, (), (), 0, mark, None),
+             StepResult(two, (), ((Phase.DECISION, replaced), (Phase.DECISION, skipped)),
+                        0, mark, None))  # fmt: skip
+    result = SimResult(two, (0, 1), steps, ("X",))
+    rows = orders_table(result, view, calendar, grid, ids, start).to_pylist()
+    told = [(r["session_date"].day, r["event_kind"], r["order_id"] is not None,
+             r["requested_qty"], r["reason"]) for r in rows]  # fmt: skip
+    assert told == [(2, "created", True, 5, None), (3, "status", True, 5, "replaced"),
+                    (3, "order_suppressed", False, None, "ruined"),
+                    (3, "created", True, 3, None)]  # fmt: skip
+    told_of = [rows[2][k] for k in ("decision_id", "instrument_id", "ts_event", "status")]
+    assert told_of == [ids[1], None, decided[1], None]
+    assert rows[0]["order_id"] == rows[1]["order_id"] != rows[3]["order_id"]

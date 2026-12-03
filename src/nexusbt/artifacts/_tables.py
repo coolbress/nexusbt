@@ -1,0 +1,26 @@
+"""The canonical tables of a saved run, their columns in the order of spec 5.9.1."""
+
+from __future__ import annotations
+
+import pyarrow as pa
+
+_S, _I, _F = pa.string(), pa.int64(), pa.float64()
+
+#: `orders.parquet` (5.9.1 [11.6]): one row an order event, and one a decision's
+#: `order_suppressed`, which belongs to no order (#921 Decisions, 7).
+ORDERS = pa.schema([
+    ("event_id", _S), ("event_kind", _S), ("phase", _S), ("order_id", _S), ("decision_id", _S),
+    ("ts_event", pa.timestamp("us", tz="UTC")), ("session_date", pa.date32()), ("sleeve_id", _S),
+    ("instrument_id", _S), ("purpose", _S), ("order_type", _S), ("side", _S), ("tif", _S),
+    ("limit_price", _F), ("stop_price", _F), ("trigger_state", _S), ("requested_qty", _I),
+    ("filled_qty", _I), ("cancelled_qty", _I), ("remaining_qty", _I), ("fill_qty", _I),
+    ("fill_price", _F), ("currency", _S), ("fill_value_minor", _I), ("commission_minor", _I),
+    ("tax_minor", _I), ("spread_cost_minor", _I), ("impact_cost_minor", _I),
+    ("other_cost_minor", _I), ("provisional_cost_minor", _I), ("cost_unrounded", _F),
+    ("status", _S), ("reason", _S), ("snapshot_id", _S), ("model_version", _S),
+    ("fill_resolution", _S), ("fill_rule", _S), ("decision_price", _F), ("arrival_price", _F),
+    ("price_unrounded", _F), ("capacity_bound_reason", _S), ("effective_price", _F),
+    ("outside_range", pa.bool_()), ("slip_vs_decision_bps", _F), ("slip_vs_arrival_bps", _F),
+])  # fmt: skip
+#: The key its value hash sorts the rows by (5.9.4): each event has its own id.
+ORDERS_KEY = ("event_id",)

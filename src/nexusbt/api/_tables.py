@@ -1,0 +1,158 @@
+"""A saved backtest's `orders.parquet` (spec 5.9.1; #921): the loop's order events, one row
+each, and a `created` row for each order at the decision that made it."""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import math
+from collections import Counter
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import numpy.typing as npt
+import pyarrow as pa
+
+from nexusbt.accounting import AccountState
+from nexusbt.artifacts._tables import ORDERS
+from nexusbt.contracts import ID_COLUMN, DecisionGrid, MarketView, Phase
+from nexusbt.execution._orders import NO_ORDER, OrderEvent, OrderType, Purpose, Side, Status, Tif
+
+if TYPE_CHECKING:
+    from nexusbt.data._calendar import Calendar
+    from nexusbt.execution import SimResult
+
+#: The loop's event names that 5.9.1 spells another way: a status it enters is `accepted` or
+#: `triggered`, and an end status is `status`, with the status in its own column.
+_KIND = {"ACCEPTED": "accepted", "TRIGGERED": "triggered", **dict.fromkeys(
+    ("FILLED", "CANCELLED", "EXPIRED", "REJECTED"), "status")}  # fmt: skip
+_KINDS = frozenset(("created", "accepted", "triggered", "fill", "blocked", "qty_cancelled",
+                    "exit_resized", "order_rebased", "price_rounded", "status",
+                    "order_suppressed"))  # fmt: skip
+#: #921 Decisions, 8: the time of each phase, of the three the spec has.
+_AT_OPEN = (Phase.SESSION_START, Phase.OPEN)
+_STOPS = (OrderType.STOP, OrderType.STOP_LIMIT)
+_BUYING = (Side.BUY, Side.BUY_TO_COVER)
+
+
+def _id(*parts: object) -> str:
+    """The first 16 characters of the sha256 of `parts`, as 5.6.2's `order_id` is taken."""
+    return hashlib.sha256("|".join(map(str, parts)).encode()).hexdigest()[:16]
+
+
+def _utc(times: npt.NDArray[np.datetime64]) -> list[dt.datetime]:
+    found: list[dt.datetime] = pa.array(times.astype("datetime64[us]"),
+                                        pa.timestamp("us", tz="UTC")).to_pylist()  # fmt: skip
+    return found
+
+
+def _price(value: float) -> float | None:
+    return None if math.isnan(value) else float(value)
+
+
+def _slip(side: Side, price: float, basis: float | None) -> float | None:
+    """5.7's `side·(fill_price/basis - 1)·1e4`: a buy above its basis is a cost."""
+    if basis is None or not basis > 0:
+        return None
+    return (1 if side in _BUYING else -1) * (price / basis - 1) * 1e4
+
+
+def _decision_of(ids: Sequence[str]) -> dict[dt.date, str]:
+    """Each decision's id by its session date (`{sleeve}:{YYYYMMDD}:{clock}`, 5.1.3)."""
+    return {dt.datetime.strptime(i.split(":")[1], "%Y%m%d").date(): i for i in ids}
+
+
+def orders_table(result: SimResult, view: MarketView, calendar: Calendar, grid: DecisionGrid,
+                 decision_ids: Sequence[str], initial: AccountState) -> pa.Table:  # fmt: skip
+    """The run's order events in the order they happened: by session, then phase, then as the
+    loop made them; an order's `created` row is the last of its decision's phase, after the
+    older orders it replaced were cancelled (5.6.3 (7))."""
+    decided = _decision_of(decision_ids)
+    decided_at = dict(zip(grid.session_dates, grid.decision_ts, strict=True))
+    days = calendar.dates.astype("datetime64[D]").tolist()
+    opens = dict(zip(days, _utc(calendar.ts_open), strict=True))
+    closes = dict(zip(days, _utc(calendar.ts_close), strict=True))
+    s = result.state
+    made: dict[int, str] = {}  # each order's decision
+    seen: Counter[str] = Counter()
+    rows: list[dict[str, Any]] = []
+    before = len(initial.order_seq)
+    for t, step in zip(result.sessions, result.steps, strict=True):
+        day = view.calendar[t]
+        events = list(step.events)
+        new = range(before, len(step.state.order_seq))
+        before = len(step.state.order_seq)
+        if len(new):
+            made |= dict.fromkeys(new, decided[day])
+            asked = step.state.order_requested_qty.tolist()
+            created = [(Phase.DECISION, OrderEvent(k, "created", None, 0, Status.NEW,
+                                                   quantities=(asked[k], 0, 0, asked[k])))
+                       for k in new]  # fmt: skip
+            last = max((n for n, (p, _) in enumerate(events) if p <= Phase.DECISION), default=-1)
+            events[last + 1 : last + 1] = created
+        for phase, event in events:
+            if phase is Phase.DECISION:
+                ts = decided_at[day]
+            else:
+                ts = opens[day] if phase in _AT_OPEN else closes[day]
+            row: dict[str, Any] = {
+                "event_kind": _KIND.get(event.kind, event.kind), "phase": phase.name.lower(),
+                "ts_event": ts, "session_date": day, "currency": view.currency,
+                "snapshot_id": view.snapshot_id, "reason": event.reason,
+            }  # fmt: skip
+            if row["event_kind"] not in _KINDS:
+                raise AssertionError(f"an order event {event.kind!r} 5.9.1 does not list")
+            if event.order_seq == NO_ORDER:  # #921 Decisions, 7: of no order
+                row |= {"decision_id": decided[day]}
+                key = decided[day]
+            else:
+                row |= _order(s, event, made[event.order_seq], view, t, phase)
+                key = str(row["order_id"])
+            row["sleeve_id"] = str(row["decision_id"]).split(":")[0]
+            row["event_id"] = _id(key, seen[key])
+            seen[key] += 1
+            rows.append(row)
+    return pa.Table.from_pylist(rows, schema=ORDERS)
+
+
+def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketView,
+           t: int, phase: Phase) -> dict[str, Any]:  # fmt: skip
+    """The cells of an event of order `event.order_seq`: the order's own, its quantities after
+    the event, and a fill's record (5.6.4 "Fill record"), whose rule is its phase's; no cost
+    is booked yet (#841)."""
+    k = event.order_seq
+    i, side = int(s.order_instrument_idx[k]), Side(int(s.order_side[k]))
+    kind, purpose = OrderType(int(s.order_type[k])), Purpose(int(s.order_purpose[k]))
+    instrument = view.instruments[i]
+    if event.quantities is None:
+        raise AssertionError(f"order {k}: an event {event.kind!r} without its quantities")
+    requested, filled, cancelled, remaining = event.quantities
+    decision_price = float(s.order_decision_price[k])
+    cells: dict[str, Any] = {
+        "order_id": _id(decision_id, instrument, purpose.name.lower(), k),
+        "decision_id": decision_id, ID_COLUMN: instrument, "purpose": purpose.name.lower(),
+        "order_type": kind.name.lower(), "side": side.name.lower(),
+        "tif": Tif(int(s.order_tif[k])).name.lower(),
+        "limit_price": _price(float(s.order_limit_price[k])),
+        "stop_price": _price(float(s.order_stop_price[k])),
+        "trigger_state": ("triggered" if s.order_trigger_state[k] else "untriggered")
+        if kind in _STOPS else None,
+        "requested_qty": requested, "filled_qty": filled, "cancelled_qty": cancelled,
+        "remaining_qty": remaining, "status": Status(event.status).name,
+        "decision_price": decision_price,
+    }  # fmt: skip
+    if event.kind != "fill":
+        return cells
+    opened = float(view.open_price[t - view.first, i])
+    arrival = opened if opened > 0 else None  # the open O, null if absent (NaN is not > 0)
+    return cells | {
+        "fill_qty": event.qty, "fill_price": event.price, "fill_value_minor": abs(event.cash_minor),
+        **dict.fromkeys(("commission_minor", "tax_minor", "spread_cost_minor",
+                         "impact_cost_minor", "other_cost_minor", "provisional_cost_minor"), 0),
+        "cost_unrounded": 0.0, "fill_resolution": "1d",
+        "fill_rule": {Phase.OPEN: "open", Phase.CLOSE_FILL: "close"}[phase],
+        "arrival_price": arrival,
+        "slip_vs_decision_bps": _slip(side, event.price, decision_price),
+        "slip_vs_arrival_bps": _slip(side, event.price, arrival),
+    }  # fmt: skip
