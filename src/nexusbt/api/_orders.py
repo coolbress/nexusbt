@@ -20,6 +20,7 @@ from typing import Any
 
 from nexusbt.api._text import count, money
 from nexusbt.execution import SimResult
+from nexusbt.execution._orders import NO_ORDER
 
 _SHOWN = 5  # the five largest names (3.9)
 
@@ -45,6 +46,8 @@ def counts(result: SimResult) -> dict[str, Any]:
         why: dict[int, list[Any]] = {}
         session = {event.order_seq for _, event in step.events if event.kind == "fill"}
         for _, event in step.events:
+            if event.order_seq == NO_ORDER:  # a decision's, of no order (#921 Decisions, 7)
+                continue
             status[event.order_seq] = event.status.name
             if event.kind == "fill":
                 filled[event.order_seq] += event.qty

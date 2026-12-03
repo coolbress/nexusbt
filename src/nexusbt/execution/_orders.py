@@ -60,7 +60,9 @@ class OrderEvent:
     raw price and its cash entry in minor units; a quantity cancelled for lack of cash, the
     price it was not bought at. A ruined sleeve's decision, which is skipped, records
     `order_suppressed` (5.6.2, 5.6.7): `NO_ORDER`, no quantity, and `CANCELLED` in `status`,
-    since nothing was ordered. The events' file schema is T3.14a's."""
+    since nothing was ordered. `quantities`: the order's requested, filled, cancelled and
+    remaining quantities after the event, which `orders.parquet` carries (5.9.1); `None` for
+    the decision's event, which belongs to no order (#921 Decisions, 7)."""
 
     order_seq: int
     kind: str
@@ -69,6 +71,13 @@ class OrderEvent:
     status: Status
     price: float = float("nan")
     cash_minor: int = 0
+    quantities: tuple[int, int, int, int] | None = None
+
+
+def quantities(state: AccountState, row: int) -> tuple[int, int, int, int]:
+    """Order `row`'s requested, filled, cancelled and remaining quantities."""
+    return (int(state.order_requested_qty[row]), int(state.order_filled_qty[row]),
+            int(state.order_cancelled_qty[row]), int(state.order_remaining_qty[row]))  # fmt: skip
 
 
 def add(state: AccountState, **cells: Any) -> AccountState:
@@ -119,7 +128,8 @@ def _apply(state: AccountState, row: int, kind: str, reason: str | None, to: Sta
     columns: dict[str, Any] = {f"order_{k}": getattr(state, f"order_{k}").copy() for k in after}
     for name, value in after.items():
         columns[f"order_{name}"][row] = value
-    return dataclasses.replace(state, **columns), OrderEvent(seq, kind, reason, moved, to)
+    event = OrderEvent(seq, kind, reason, moved, to, quantities=(requested, done, gone, left))
+    return dataclasses.replace(state, **columns), event
 
 
 def move(state: AccountState, row: int, to: Status) -> tuple[AccountState, OrderEvent]:
@@ -216,7 +226,8 @@ def rebase(state: AccountState, row: int, ratio: Fraction,
         columns[f"order_{name}_qty"][row] = value
     state = dataclasses.replace(state, **columns)
     moved = after[2] - gone * num // den
-    events = [OrderEvent(seq, "order_rebased", "split_fraction" if moved > 0 else None, moved, was)]
+    why = "split_fraction" if moved > 0 else None
+    events = [OrderEvent(seq, "order_rebased", why, moved, was, quantities=quantities(state, row))]
     if after[3] == 0:  # nothing left to fill: 5.6.2's end status (#914 Decisions, 18)
         to = end_status(after[0], after[1])
         why = "split_fraction" if to is Status.CANCELLED else None
