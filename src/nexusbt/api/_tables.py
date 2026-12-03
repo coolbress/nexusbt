@@ -162,7 +162,8 @@ def account_events_table(orders: pa.Table, result: SimResult, view: MarketView,
     `funding` at the first session's start; then each session's start rows as the state kept
     them (`accounting._journal`), and its fills' cash, each in the chain of its fill's
     `event_id` in `orders`, in that table's order. `seq` counts the rows from 0 without a gap,
-    a resumed run's too, its state holding the same rows (#921 Cases, 6)."""
+    from the run's last state, which a run resumed from a checkpoint ends with the same rows
+    in (#921 Cases, 6; a saved run is not resumed yet)."""
     days = calendar.dates.astype("datetime64[D]").tolist()
     opens = dict(zip(days, _utc(calendar.ts_open), strict=True))
     s, scale = result.state, 10.0**view.minor_unit

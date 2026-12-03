@@ -253,9 +253,10 @@ def test_account_events_schema_v1(run: Path) -> None:
 
 def test_a_session_starts_rows_come_before_its_fills() -> None:
     """The order the account booked: the starting cash, then a session's start rows as the
-    state kept them (a fraction's share change and its cash, of one chain, the receivable
-    paid), then its fills; a row's `ts_known` is null where its amount had no instant, and a
-    row that moves cash knows its amount as it is booked."""
+    state kept them (a fraction's share change and its cash, of one chain, a receivable
+    paid), then its fills; `cash_after_minor` adds the rows that move cash; a row's
+    `ts_known` is null where its amount had no instant, a payment's that of its amount, and
+    another row that moves cash knows its amount as it is booked."""
     days = (dt.date(2024, 1, 2), dt.date(2024, 1, 3))
     opens = [dt.datetime(2024, 1, d.day, tzinfo=dt.UTC) for d in days]
     view = c.MarketView(
@@ -273,6 +274,9 @@ def test_a_session_starts_rows_come_before_its_fills() -> None:
                              qty_delta=-95)  # fmt: skip
     state, _ = _journal.note(state, "cash_in_lieu", "S", session=1, instrument_idx=0,
                              amount_minor=500, unrounded=500.0)  # fmt: skip
+    told_at = int(opens[0].timestamp() * 1e6)  # its amount known at Tuesday's start
+    state, _ = _journal.note(state, "receivable_paid", "D", session=1, instrument_idx=0,
+                             amount_minor=300, unrounded=300.0, ts_known=told_at)  # fmt: skip
     fill = {"event_id": "F", "event_kind": "fill", "session_date": days[1], "phase": "open",
             "ts_event": opens[1], "side": "sell", "instrument_id": "X", "fill_qty": 10,
             "fill_price": 100.0, "fill_value_minor": 1_000}  # fmt: skip
@@ -286,6 +290,7 @@ def test_a_session_starts_rows_come_before_its_fills() -> None:
     assert told == [(0, 2, "funding", None, 0, 10_000, 10_000),
                     (1, 3, "share_change", "S", -95, 0, 10_000),
                     (2, 3, "cash_in_lieu", "S", 0, 500, 10_500),
-                    (3, 3, "fill_cash", "F", 0, 1_000, 11_500)]  # fmt: skip
+                    (3, 3, "receivable_paid", "D", 0, 300, 10_800),
+                    (4, 3, "fill_cash", "F", 0, 1_000, 11_800)]  # fmt: skip
     known = table.column("ts_known").to_pylist()
-    assert known == [opens[0], None, opens[1], opens[1]]
+    assert known == [opens[0], None, opens[1], opens[0], opens[1]]

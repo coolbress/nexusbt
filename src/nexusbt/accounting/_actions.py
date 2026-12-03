@@ -615,7 +615,8 @@ def pay(state: AccountState, session: int) -> AccountState:
             state, "receivable_paid", ids[state.receivable_journal_row[k]], session=session,
             instrument_idx=int(state.receivable_instrument_idx[k]),
             amount_minor=int(state.receivable_amount_minor[k]),
-            unrounded=float(state.receivable_amount_minor[k]))  # fmt: skip
+            unrounded=float(state.receivable_amount_minor[k]),
+            ts_known=int(state.receivable_ts_known[k]))  # fmt: skip
     cash = state.cash_minor + int(state.receivable_amount_minor[due].sum())
     kept = {f.name: getattr(state, f.name)[~due] for f in dataclasses.fields(state)
             if f.name.startswith("receivable_")}  # fmt: skip
