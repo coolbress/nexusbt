@@ -336,8 +336,9 @@ def test_daily_has_financing_and_flow_bridge_columns(run: Path) -> None:
         assert r["bridge_financing"] == r["bridge_taxes"] == r["bridge_external_flows"] == 0
         assert r["nav_economic"] == r["cash"] + r["positions_value"] + r["receivables"] \
             + r["unknown_entitlements"]  # fmt: skip
-    # a daily rebalance: every session is a decision's
-    assert [r["decision_value"] for r in rows] == [r["nav_decision"] for r in rows]
+    # a daily rebalance: every session's decision runs, but the last session's (5.6.14)
+    values = [r["decision_value"] for r in rows]
+    assert values == [r["nav_decision"] for r in rows[:-1]] + [None]
 
 
 @pytest.fixture(scope="module")
