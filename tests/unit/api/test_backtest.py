@@ -268,7 +268,8 @@ def test_a_run_returns_its_metrics_and_seals_its_files(flat: Path, project: Path
         "period_return", "cagr", "volatility", "sharpe", "sharpe_se", "max_drawdown", "turnover",
     ]  # fmt: skip
     files = {p.name for p in got.path.iterdir()}
-    assert files == {"manifest.json", "metrics.json", "targets.parquet", "source", "SEALED"}
+    assert files == {"manifest.json", "metrics.json", "targets.parquet", "orders.parquet",
+                     "source", "SEALED"}  # fmt: skip
     table = pq.read_table(got.path / "targets.parquet")
     assert (set(table["stage"].to_pylist()), table.num_rows) == ({"risk"}, 15)
     manifest = got.manifest

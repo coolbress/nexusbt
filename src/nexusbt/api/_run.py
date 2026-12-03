@@ -21,6 +21,8 @@ from nexusbt import api
 from nexusbt.accounting import AccountState
 from nexusbt.api import _backtest, _inputs, _orders, _record, _rerun
 from nexusbt.api._prepare import prepare
+from nexusbt.api._tables import orders_table
+from nexusbt.artifacts._tables import ORDERS_KEY
 from nexusbt.config._places import Place
 from nexusbt.contracts import ID_COLUMN, CollateralWarning, PinsPolicy
 from nexusbt.data import (
@@ -127,6 +129,9 @@ def run_backtest(
                                    user_functions=got.user_functions)  # fmt: skip
         table = found.table
         txn.write_table("targets", table, value_sha256=table_value_hash(table, _TARGET_KEY))
+        ids = found.coverage["decision_id"].to_pylist()
+        orders = orders_table(result, view, calendar, grid, ids, start)
+        txn.write_table("orders", orders, value_sha256=table_value_hash(orders, ORDERS_KEY))
         at_end = _record.end_of_run(result, view.calendar)
         txn.write_json("metrics", _record.metrics_document(measured, said) | at_end)
         api._capture(txn, entry, command)
