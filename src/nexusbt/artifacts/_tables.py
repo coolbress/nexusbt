@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pyarrow as pa
 
+from nexusbt.contracts import ID_COLUMN
+
 _S, _I, _F = pa.string(), pa.int64(), pa.float64()
 
 #: `orders.parquet` (5.9.1 [11.6]): one row an order event, and one a decision's
@@ -11,7 +13,7 @@ _S, _I, _F = pa.string(), pa.int64(), pa.float64()
 ORDERS = pa.schema([
     ("event_id", _S), ("event_kind", _S), ("phase", _S), ("order_id", _S), ("decision_id", _S),
     ("ts_event", pa.timestamp("us", tz="UTC")), ("session_date", pa.date32()), ("sleeve_id", _S),
-    ("instrument_id", _S), ("purpose", _S), ("order_type", _S), ("side", _S), ("tif", _S),
+    (ID_COLUMN, _S), ("purpose", _S), ("order_type", _S), ("side", _S), ("tif", _S),
     ("limit_price", _F), ("stop_price", _F), ("trigger_state", _S), ("requested_qty", _I),
     ("filled_qty", _I), ("cancelled_qty", _I), ("remaining_qty", _I), ("fill_qty", _I),
     ("fill_price", _F), ("currency", _S), ("fill_value_minor", _I), ("commission_minor", _I),
