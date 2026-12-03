@@ -157,7 +157,7 @@ def run_backtest(
             "markets": _record.masked_text({market: {
                 "calendar_id": info.calendar_id, "currency": info.currency,
                 "rules_pack": info.rules or "untested",
-                "calendar_sources": calendar.sources}}),
+                "calendar_sources": _record.masked_sources(calendar.sources)}}),
             "data": _record.masked_text(kept), "assumptions": said,
         } | ({"warnings": _record.masked_text(lines)} if lines else {}))  # fmt: skip
         sealed = txn.seal()
