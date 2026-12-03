@@ -1,5 +1,6 @@
 """A saved backtest's `orders.parquet` (spec 5.9.1; #921): the loop's order events, one row
-each, and a `created` row for each order at the decision that made it."""
+each, and a `created` row for each order at the decision that made it; and its
+`account_events.parquet`."""
 
 from __future__ import annotations
 
@@ -13,8 +14,8 @@ import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
 
-from nexusbt.accounting import AccountState
-from nexusbt.artifacts._tables import ORDERS
+from nexusbt.accounting import AccountState, _journal
+from nexusbt.artifacts._tables import ACCOUNT_EVENTS, ORDERS
 from nexusbt.contracts import ID_COLUMN, DecisionGrid, MarketView, Phase
 from nexusbt.execution._orders import NO_ORDER, OrderEvent, OrderType, Purpose, Side, Status, Tif
 
@@ -148,3 +149,63 @@ def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketVie
         "slip_vs_decision_bps": _slip(side, event.price, decision_price),
         "slip_vs_arrival_bps": _slip(side, event.price, arrival),
     }  # fmt: skip
+
+
+#: The kinds whose row moves cash (5.9.1's `cash_after_minor`): its amount, signed.
+_CASH = frozenset(("funding", "fill_cash", "cash_in_lieu", "receivable_paid"))
+
+
+def account_events_table(orders: pa.Table, result: SimResult, view: MarketView,
+                         calendar: Calendar, sleeve: str,
+                         initial: AccountState) -> pa.Table:  # fmt: skip
+    """The run's `account_events.parquet` (5.9.1), in the order booked: the starting cash as
+    `funding` at the first session's start; then each session's start rows as the state kept
+    them (`accounting._journal`), and its fills' cash, each in the chain of its fill's
+    `event_id` in `orders`, in that table's order. `seq` counts the rows from 0 without a gap,
+    a resumed run's too, its state holding the same rows (#921 Cases, 6)."""
+    days = calendar.dates.astype("datetime64[D]").tolist()
+    opens = dict(zip(days, _utc(calendar.ts_open), strict=True))
+    s, scale = result.state, 10.0**view.minor_unit
+    chains = s.journal_event_chain_id.to_pylist()
+    known = _utc(s.journal_ts_known.astype("datetime64[us]"))  # -1 is read as no instant
+    fills: dict[dt.date, list[dict[str, Any]]] = {}
+    for r in orders.to_pylist():
+        if r["event_kind"] == "fill":
+            fills.setdefault(r["session_date"], []).append(r)
+    first = view.calendar[result.sessions[0]] if result.sessions else None
+    found: list[dict[str, Any]] = []
+    if first is not None:
+        found.append({"session_date": first, "phase": "session_start", "ts_event": opens[first],
+                      "kind": "funding", "amount_minor": initial.cash_minor,
+                      "amount_unrounded": float(initial.cash_minor)})  # fmt: skip
+    for t in result.sessions:
+        day = view.calendar[t]
+        for n in np.flatnonzero(s.journal_session == t).tolist():
+            found.append({
+                "session_date": day, "phase": "session_start", "ts_event": opens[day],
+                "kind": _journal.KINDS[s.journal_kind[n]], "event_chain_id": chains[n] or None,
+                ID_COLUMN: view.instruments[s.journal_instrument_idx[n]],
+                "amount_minor": int(s.journal_amount_minor[n]),
+                "amount_unrounded": float(s.journal_amount_unrounded[n]),
+                "qty_delta": int(s.journal_qty_delta[n]),
+                "ts_known": known[n] if s.journal_ts_known[n] >= 0 else None,
+            })  # fmt: skip
+        for f in fills.get(day, []):
+            sign = -1 if f["side"] in ("buy", "buy_to_cover") else 1
+            found.append({
+                "session_date": day, "phase": f["phase"], "ts_event": f["ts_event"],
+                "kind": "fill_cash", "event_chain_id": f["event_id"], ID_COLUMN: f[ID_COLUMN],
+                "amount_minor": sign * f["fill_value_minor"],
+                "amount_unrounded": sign * f["fill_qty"] * f["fill_price"] * scale,
+            })  # fmt: skip
+    cash = 0
+    for seq, row in enumerate(found):
+        moved = row["amount_minor"] if row["kind"] in _CASH else 0
+        cash += moved
+        row |= {"event_id": _id(sleeve, seq), "seq": seq, "sleeve_id": sleeve,
+                "currency": view.currency, "snapshot_id": view.snapshot_id,
+                "cash_after_minor": cash, "shortfall": moved < 0 and cash < 0,
+                "qty_delta": row.get("qty_delta", 0)}  # fmt: skip
+        if row["kind"] in _CASH and row.get("ts_known") is None:  # its amount: known as booked
+            row["ts_known"] = row["ts_event"]
+    return pa.Table.from_pylist(found, schema=ACCOUNT_EVENTS)
