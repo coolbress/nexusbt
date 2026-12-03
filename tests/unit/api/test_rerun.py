@@ -812,6 +812,41 @@ def test_another_user_s_rerun_is_not_another_environment_by_the_masking(
     assert _rerun.environment_differs(folder, project, now) == differs
 
 
+@pytest.mark.parametrize(
+    ("name", "sealed_in", "rerun_in", "version", "differs"),
+    [("kim-research", "kim-research", "kim-research-main", "1.2", []),  # masked, then named
+     ("kim-research", "kim-research-main", "kim-research", "1.2", []),  # named, then masked
+     ("kim-research", "kim-research", "kim-research-main", "1.3", ["packages"]),
+     ("alice-lab", "alice-lab", "alice-lab-main", "1.2", [])],  # then `"<local path>"`
+)  # fmt: skip
+def test_a_renamed_project_folder_is_not_another_environment_by_the_masking(
+    copied: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    name: str, sealed_in: str, rerun_in: str, version: str, differs: list[str],
+) -> None:  # fmt: skip
+    """#1029 Decisions 1: the project's own distribution is `"<folder name>"` only in a folder
+    named as it is, so after a rename one side masks it and the other names it. A distribution
+    that also holds the user's name is then `"<local path>"` (#1003 Decisions 2 to 4)."""
+    from nexusbt.api import _rerun
+
+    project, run_id = copied
+    folder = project / "runs" / run_id
+    site = tmp_path / "site"
+    (info := site / f"{name.replace('-', '_')}-1.2.dist-info").mkdir(parents=True)
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.2\n")
+    monkeypatch.syspath_prepend(str(site))
+    (tmp_path / sealed_in).mkdir()
+    (tmp_path / rerun_in).mkdir()
+    monkeypatch.chdir(tmp_path / sealed_in)
+    found = _manifest(folder)
+    found["environment"] = _as_user(monkeypatch, tmp_path / "alice")
+    _edit(folder / "manifest.json", json.dumps(found, sort_keys=True, indent=2) + "\n")
+    meta = (info / "METADATA").read_text(encoding="utf-8").replace("1.2", version)
+    (info / "METADATA").write_text(meta, encoding="utf-8")
+    monkeypatch.chdir(tmp_path / rerun_in)
+    now = _as_user(monkeypatch, tmp_path / "alice")
+    assert _rerun.environment_differs(folder, project, now) == differs
+
+
 def test_the_new_run_s_environment_is_compared_not_the_caller_s(
     copied: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
