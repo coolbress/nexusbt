@@ -79,6 +79,18 @@ class AccountState:
     order_decision_id_idx: I32
     order_id: pa.Array
     decision_id: pa.Array
+    # The rows a session's start books (`_journal`), one cell per row, and of each receivable
+    # the position of the row that booked it, whose chain its payment's row takes.
+    receivable_journal_row: I64
+    journal_kind: I8
+    journal_session: I32
+    journal_instrument_idx: I32
+    journal_amount_minor: I64
+    journal_amount_unrounded: F64
+    journal_qty_delta: I64
+    journal_ts_known: I64
+    # out of `repr`, which an Arrow array writes with its address: two equal runs compare
+    journal_event_chain_id: pa.Array = dataclasses.field(repr=False)
 
     @classmethod
     def start(cls, n_instruments: int, cash_minor: int) -> AccountState:

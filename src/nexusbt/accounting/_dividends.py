@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import pyarrow as pa
 
-from nexusbt.accounting import _actions, _ratios, _state
+from nexusbt.accounting import _actions, _journal, _ratios, _state
 from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import ActionsAt, CapabilityError, Resolution, SessionInputs
 
@@ -114,13 +114,14 @@ def shares_after(qty: int, then: int, ratio: Fraction) -> int:
 
 
 def book(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionInputs,
-         withholding: object = None, known: dt.datetime | None = None,
+         withholding: object = None, known: dt.datetime | None = None, entitled: bool = False,
 ) -> AccountState:  # fmt: skip
     """The dividend `r`, its amount published, on `held` shares of instrument `i`: a
     receivable of `held x D`, 0 included, to be paid at the first session on or after the pay
     date. A pay date that has passed is paid in this session (5.6.11); the `pay_before_ex`
     count and E30 are not written yet. `known`: when the amount became public, if not at the
-    version's terms time."""
+    version's terms time. `entitled`: its `dividend_entitlement` row was written at the
+    ex-date, before its amount was known."""
     _refused(r, held, withholding)
     effects = r.effects
     cash = effects.cash_per_share
@@ -137,10 +138,11 @@ def book(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionI
     # no session on or after it: the position after the last one, never reached
     paid = max(bisect.bisect_left(inputs.calendar, effects.pay_date), inputs.session)
     micros = ((known or r.ts_terms) - _EPOCH) // dt.timedelta(microseconds=1)
-    return _actions.add_row(state, "receivable", kind=CASH_KINDS[r.kind or ""], instrument_idx=i,
-                            amount_minor=_amount(held, cash, inputs.minor_unit),
-                            pay_session=paid, estimated=effects.pay_date_status == "estimated",
-                            ts_known=micros)  # fmt: skip
+    return _actions.receivable(
+        state, r.chain_id, i, _amount(held, cash, inputs.minor_unit),
+        held * cash * 10.0**inputs.minor_unit, session=inputs.session, ts_known=micros,
+        entitled=not entitled, kind=CASH_KINDS[r.kind or ""], pay_session=paid,
+        estimated=effects.pay_date_status == "estimated")  # fmt: skip
 
 
 def _after_the_fact(inputs: SessionInputs, chain_id: str, shares: int) -> int:
@@ -160,9 +162,19 @@ def entitle(state: AccountState, r: Resolution, i: int, held: int, inputs: Sessi
 ) -> AccountState:  # fmt: skip
     """An entitlement of unknown amount for `held` shares, that quantity fixed (5.3.3a (4));
     `turns_out`: the shares its amount turns out to be on, where a split changes them.
-    `ts_terms_expected` is -1: none is given."""
+    `ts_terms_expected` is -1: none is given. Its `dividend_entitlement` row carries the
+    amount after the fact, as `nav_economic` does (5.9.1's table)."""
     _refused(r, held, withholding)
     amount = _after_the_fact(inputs, r.chain_id, held if turns_out is None else turns_out)
+    state, _ = _journal.note(
+        state,
+        "dividend_entitlement",
+        r.chain_id,
+        session=inputs.session,
+        instrument_idx=i,
+        amount_minor=amount,
+        unrounded=float(amount),
+    )
     state = _actions.add_row(state, "entitlement", instrument_idx=i, qty=held,
                              ts_terms_expected=-1, amount_minor=amount)  # fmt: skip
     ids = state.entitlement_event_chain_id
@@ -181,8 +193,27 @@ def resize(state: AccountState, chain_id: str, then: int | None, ratio: Fraction
     k = ids.index(chain_id)
     qty, amount = state.entitlement_qty.copy(), state.entitlement_amount_minor.copy()
     qty[k] = shares_after(int(qty[k]), int(qty[k]) if then is None else then, ratio)
-    amount[k] = _after_the_fact(inputs, chain_id, int(qty[k]))
+    was, amount[k] = int(amount[k]), _after_the_fact(inputs, chain_id, int(qty[k]))
+    state = _changed(state, chain_id, int(state.entitlement_instrument_idx[k]), was,
+                     int(amount[k]), inputs.session)  # fmt: skip
     return dataclasses.replace(state, entitlement_qty=qty, entitlement_amount_minor=amount)
+
+
+def _changed(state: AccountState, chain_id: str, i: int, was: int, now: int,
+             session: int) -> AccountState:  # fmt: skip
+    """Where an entitlement's amount after the fact becomes another, a `dividend_entitlement`
+    row of the change, so that `distributions` holds what `nav_economic` gains."""
+    if now == was:
+        return state
+    return _journal.note(
+        state,
+        "dividend_entitlement",
+        chain_id,
+        session=session,
+        instrument_idx=i,
+        amount_minor=now - was,
+        unrounded=float(now - was),
+    )[0]
 
 
 def _public_at(r: Resolution, now: ActionsAt) -> dt.datetime | None:
@@ -218,7 +249,9 @@ def publish(state: AccountState, inputs: SessionInputs, withholding: object = No
         if not r.terms_pending and not (r.ts_effective and waits(i, r.ts_effective)):
             waiting[k] = False
             qty, known = int(state.entitlement_qty[k]), _public_at(r, now)
-            state = book(state, r, i, qty, inputs, withholding, known)
+            state = book(state, r, i, qty, inputs, withholding, known, entitled=True)
+            state = _changed(state, chain_id, i, int(state.entitlement_amount_minor[k]),
+                             int(state.receivable_amount_minor[-1]), inputs.session)  # fmt: skip
     names = [f.name for f in dataclasses.fields(state) if f.name.startswith("entitlement_")]
     kept: dict[str, Any] = {}
     for name in names:

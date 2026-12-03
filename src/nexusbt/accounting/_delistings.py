@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from nexusbt.accounting import _actions, _dividends, _ratios, _state
+from nexusbt.accounting import _actions, _dividends, _journal, _ratios, _state
 from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import (
     ID_COLUMN,
@@ -222,8 +222,13 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
     pay_date = row.get("pay_date")
     paid = 0 if pay_date is None else bisect.bisect_left(inputs.calendar, pay_date)
     minor = _state.round_minor(np.array([amount * 10.0**inputs.minor_unit]))
-    state = _actions.add_row(_removed(state, i), "receivable", kind=TERMINAL_CASH,
-                             instrument_idx=i, amount_minor=minor[0],
-                             pay_session=max(paid, inputs.session), estimated=False,
-                             ts_known=(known - _EPOCH) // dt.timedelta(microseconds=1))  # fmt: skip
+    micros = (known - _EPOCH) // dt.timedelta(microseconds=1)
+    # one `terminal_entitlement` row, the holding gone in its `qty_delta` (5.9.1's table)
+    state, row_at = _journal.note(
+        _removed(state, i), "terminal_entitlement", str(row["delisting_id"]),
+        session=inputs.session, instrument_idx=i, amount_minor=int(minor[0]),
+        unrounded=amount * 10.0**inputs.minor_unit, qty_delta=-held, ts_known=micros)  # fmt: skip
+    state = _actions.add_row(state, "receivable", kind=TERMINAL_CASH, instrument_idx=i,
+                             amount_minor=minor[0], pay_session=max(paid, inputs.session),
+                             estimated=False, ts_known=micros, journal_row=row_at)  # fmt: skip
     return _actions.pay(state, inputs.session)  # (c) has passed: nothing else is due

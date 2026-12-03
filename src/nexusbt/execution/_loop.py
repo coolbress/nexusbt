@@ -24,6 +24,7 @@ from nexusbt.accounting import (
     _actions,
     _delistings,
     _dividends,
+    _journal,
     _marks,
     _ratios,
     _state,
@@ -415,7 +416,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     this is leave (`_leave`). A `cash_merger` that takes effect is read at (a)
     (`_cash_mergers`). Into `entries` go the money (a) and (b) book, all of the bridge's
     `distributions`, and a `terminal` where (d) removes a holding."""
-    money = _money(state)
+    money, rows = _money(state), len(state.journal_kind)
     state = _actions.unlock(state, session.session)
     held = state.qty  # at the previous close: a conversion below makes new arrays
     ex_today = held.copy()  # what a dividend ex today is on
@@ -457,7 +458,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
                 low = _actions.lowest_trade(session, i, first, int(then[i]))
                 state = _actions.convert_since(
                     state, i, due.ratio, price, session.minor_unit, session=session.session,
-                    then=kept, low=low, new_terms=new_terms)  # fmt: skip
+                    then=kept, low=low, new_terms=new_terms, chain=due.chain_id)  # fmt: skip
             elif _dividend_since(session, i, due.ts_effective):  # its shares: not decided
                 raise NotImplementedError("a late share event and another share event since,"
                                           " with a fraction or cash: what was booked would"
@@ -465,7 +466,8 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             else:
                 state = _actions.convert_composed(
                     state, i, due.ratio, price, session.minor_unit, session=session.session,
-                    then=int(then[i]), ends=ends, new_terms=new_terms)  # fmt: skip
+                    then=int(then[i]), ends=ends, new_terms=new_terms,
+                    chain=due.chain_id)  # fmt: skip
             ex_today[i] = state.qty[i]
         else:
             if any(d.late and d.instrument_idx == i for d in found):  # at the same start
@@ -485,6 +487,8 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     waits = functools.partial(_waited, state, session, held)
     state = _dividends.publish(state, session, config.withholding, waits)  # (b)
     booked = _money(state) - money
+    if _journal.distributed(state, rows) != booked:  # each entry of (a) and (b) is a row
+        raise AssertionError(f"session {session.session}: {booked} booked, not in its rows")
     state = _actions.pay(state, session.session)  # (c)
     staying = state.qty
     state, rejected = _reject_gone(state, session)
