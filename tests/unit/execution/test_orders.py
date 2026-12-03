@@ -248,6 +248,19 @@ def test_rebase_keeps_the_status_and_names_split_fraction() -> None:
     )
 
 
+def test_each_event_carries_the_orders_quantities_after_it() -> None:
+    # #921: `orders.parquet` writes the four quantities of every event (5.9.1), so the event
+    # holds them as they stand after it: a fill, a cut for cash, a rebase and an end.
+    state = table((Side.BUY, 100))
+    state, filled = o.fill(state, 0, 30)
+    state, cut = o.qty_cancelled(state, 0, 10, "insufficient_cash")
+    state, rebased = o.rebase(state, 0, Fraction(1, 2), 1)
+    state, ended = o.cancel(state, 0, "replaced")
+    assert [e.quantities for e in (filled, cut, *rebased, ended)] == [
+        (100, 30, 0, 70), (100, 30, 10, 60), (50, 15, 5, 30), (50, 15, 35, 0)]  # fmt: skip
+    assert ended.quantities == quantities(state)
+
+
 def test_rebase_of_partly_filled_orders() -> None:
     # #914's cases to cover: 100 with 40 filled across a 2-for-1 split is 200 / 80 / 0 / 120;
     # 10 with 5 filled across a 1-for-3 consolidation is 3 / 1 / 1 / 1, the 1 `split_fraction`.

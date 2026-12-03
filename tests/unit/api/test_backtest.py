@@ -1220,6 +1220,14 @@ def test_orders_line_counts_halt_and_cash_trim_by_how_each_order_ended() -> None
     )  # fmt: skip
 
 
+def test_orders_line_leaves_out_a_decision_of_no_order() -> None:
+    """#921 Decisions, 7: a ruined sleeve's `order_suppressed` belongs to no order, so it is
+    not a cancelled order, nor an (order, session) pair of its reason."""
+    ruined = [(-1, "order_suppressed", "ruined", 0, "CANCELLED", float("nan"))]
+    got = orders.counts(orders_of([(0, "fill", None, 5, "FILLED", 1.0)], ruined))
+    assert (got["filled"], got["cancelled"], got["not_filled"]) == (1, 0, {})
+
+
 def test_orders_line_names_the_five_largest_reasons_and_none_when_all_filled() -> None:
     """3.9: `not filled` lists at most five names, the largest first (ties by name), and reads
     `none` when every order filled; a run that ordered nothing reads zeros."""

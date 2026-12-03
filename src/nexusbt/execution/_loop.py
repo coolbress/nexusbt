@@ -550,7 +550,8 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
             if why is not None:  # 0 filled, and the order carries over (5.6.5)
                 waits = Status(int(state.order_status[row]))
                 left = int(state.order_remaining_qty[row])  # what carries over (#914, 21)
-                events.append(OrderEvent(seq, "blocked", why, left, waits))
+                events.append(OrderEvent(seq, "blocked", why, left, waits,
+                                         quantities=o.quantities(state, row)))  # fmt: skip
                 continue
             fills, over = int(qty[row]), 0
             if side[row] == Side.SELL and fills > state.sellable_qty[i]:  # locked new shares
@@ -576,7 +577,8 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                 events.append(dataclasses.replace(event, price=float(price[i]), cash_minor=entry))
             if over:  # the part above `sellable_qty` carries over, as one `blocked` event
                 still = Status(int(state.order_status[row]))
-                events.append(OrderEvent(seq, "blocked", "not_sellable", over, still))
+                events.append(OrderEvent(seq, "blocked", "not_sellable", over, still,
+                                         quantities=o.quantities(state, row)))  # fmt: skip
             elif fills < qty[row]:  # the part not bought is cancelled, not carried over
                 gone = int(qty[row]) - fills
                 state, event = o.qty_cancelled(state, row, gone, "insufficient_cash")
