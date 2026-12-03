@@ -444,7 +444,8 @@ def _seal(
     `no_price`, the bars read with a price of 0 or below, its `data.no_price` (4.4, #874).
     `said` is the run's E30 lines: with the open's warnings they are `data.warnings` and the
     manifest's `warnings` (3.9, 6.6 (c)). Each market records its calendar's `source` values,
-    and a calendar inferred from bar dates
+    which, with `data`, `assumptions` and `warnings`, are masked as the backtest's run masks
+    the package's own words (5.9.2; #1003), and a calendar inferred from bar dates
     adds its sentence to `assumptions` (#866)."""
     from nexusbt.artifacts import RunStore  # only a saved run opens the store
     from nexusbt.artifacts._runstore import run_h6
@@ -467,7 +468,7 @@ def _seal(
         calendars = {m: opened.calendar(m) for m in opened.markets if m in used}
         markets = {m: {"calendar_id": i.calendar_id, "currency": i.currency,
                        "rules_pack": i.rules or "untested",
-                       "calendar_sources": calendars[m].sources}
+                       "calendar_sources": _record.masked_sources(calendars[m].sources)}
                    for m, i in opened.markets.items() if m in used}  # fmt: skip
         recorded = opened._recorded()
         recorded["assumptions"] += [s for c in calendars.values() if (s := c.said())]
@@ -480,11 +481,13 @@ def _seal(
             recorded["data"]["warnings"] = counts
         if lines:
             recorded["warnings"] = lines
-        txn.set_manifest({"kind": kind, "snapshot_id": opened.id, "markets": markets,
+        # the package's own words, masked as the backtest's run masks them (#919 33, #1003)
+        txn.set_manifest({"kind": kind, "snapshot_id": opened.id,
+                          "markets": _record.masked_text(markets),
                           "snapshot_semantic_hash": opened.semantic_hash,
                           "snapshot_value_hash": opened.value_hash,
                           "snapshot_physical_hash": opened.physical_hash,
-                          **recorded})  # fmt: skip
+                          **_record.masked_text(recorded)})  # fmt: skip
     except BaseException:
         txn.abort()
         raise
