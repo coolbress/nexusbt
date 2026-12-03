@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 from nexusbt.config import _load_layers, _manifest_settings
-from nexusbt.config._places import Place
+from nexusbt.config._places import Place, _shared
+from nexusbt.contracts import LOCAL
 from nexusbt.contracts._machine import names_this_machine
 
 pytestmark = pytest.mark.unit
@@ -58,6 +59,15 @@ def test_an_unread_user_name_leaves_the_host_s_rule(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(getpass, "getuser", unread)
     assert names_this_machine("built on alice-mbp")
+
+
+def test_params_keep_this_machine_s_names_as_written() -> None:
+    """Decision 4: `params` stay as the person wrote them (5.9.3); a path in them is still
+    masked by its shape, as before (#919)."""
+    assert _shared("params", {"who": "alice"}, Place.DEFAULT, None) == {"who": "alice"}
+    assert _shared("params", {"alice": 1}, Place.DEFAULT, None) == {"alice": 1}
+    held = {"who": "alice", "file": "/home/x/p.csv"}
+    assert _shared("params", held, Place.DEFAULT, None) == {"who": "alice", "file": LOCAL}
 
 
 def test_a_setting_that_names_this_machine_is_masked_whole(tmp_path: Path) -> None:

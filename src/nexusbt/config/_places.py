@@ -67,26 +67,26 @@ def _json(value: Any) -> Any:
     return getattr(value, "value", repr(value))
 
 
-def _masked(value: Any) -> Any:
+def _masked(value: Any, names: bool = True) -> Any:
     """`value` with each string of a path's shape masked, in a list or a table too."""
     if isinstance(value, dict):
-        return {k: _masked(x) for k, x in value.items()}
+        return {k: _masked(x, names) for k, x in value.items()}
     if isinstance(value, list):
-        return [_masked(x) for x in value]
-    return LOCAL if isinstance(value, str) and _local(value) else value
+        return [_masked(x, names) for x in value]
+    return LOCAL if isinstance(value, str) and _local(value, names) else value
 
 
-def _local(text: str) -> bool:
-    """Whether `text` shows this machine: a path's shape, or one of its names whatever the
-    shape (#1003 Decisions 2 to 4)."""
-    return bool(_A_PATH.search(text)) or names_this_machine(text)
+def _local(text: str, names: bool = True) -> bool:
+    """Whether `text` shows this machine: a path's shape, or, with `names`, one of its names
+    whatever the shape (#1003 Decisions 2 to 4)."""
+    return bool(_A_PATH.search(text)) or (names and names_this_machine(text))
 
 
-def _names_a_path(value: Any) -> bool:
+def _names_a_path(value: Any, names: bool = True) -> bool:
     """Whether a name in a table of `value`, a group's or an entry's, has a path's shape."""
     if isinstance(value, dict):
-        return any(_local(str(k)) or _names_a_path(x) for k, x in value.items())
-    return isinstance(value, list) and any(map(_names_a_path, value))
+        return any(_local(str(k), names) or _names_a_path(x, names) for k, x in value.items())
+    return isinstance(value, list) and any(_names_a_path(x, names) for x in value)
 
 
 def _shared(key: str, value: Any, place: Place, default: Any) -> Any:
@@ -97,8 +97,9 @@ def _shared(key: str, value: Any, place: Place, default: Any) -> Any:
     if key in PATHS:
         return _json(value) if value in (default, None, "") else LOCAL
     value = _json(value)
+    names = key != "params"  # the parameters keep the names written in them (#1003, 4)
     # a masked name alone could make two entries one: the whole value goes
-    return LOCAL if _names_a_path(value) else _masked(value)
+    return LOCAL if _names_a_path(value, names) else _masked(value, names)
 
 
 def record(
