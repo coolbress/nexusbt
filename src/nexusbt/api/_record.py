@@ -19,6 +19,7 @@ from nexusbt.api._knobs import KNOBS
 from nexusbt.config import _manifest_settings
 from nexusbt.config._places import LOCAL, Place, _shared
 from nexusbt.contracts import ID_COLUMN, ConfigError
+from nexusbt.contracts._machine import names_this_machine
 from nexusbt.research._metrics import ANNUAL
 
 if TYPE_CHECKING:
@@ -131,8 +132,9 @@ def run_warnings(
 
 
 def _line(text: str) -> str:
-    """A sentence of the data's, masked whole where it has a path's mark (33)."""
-    return LOCAL if _IN_A_SENTENCE.search(text) else text
+    """A sentence of the data's, masked whole where it has a path's mark (33) or one of this
+    machine's names (#1003 Decisions 2 to 4)."""
+    return LOCAL if _IN_A_SENTENCE.search(text) or names_this_machine(text) else text
 
 
 def _one_each(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

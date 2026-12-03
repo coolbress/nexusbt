@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import getpass
 import json
 import multiprocessing
 import sys
@@ -10,6 +11,7 @@ import uuid
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from nexusbt.artifacts import RunStore, _environment
@@ -123,3 +125,21 @@ def test_a_run_recorded_without_a_host_id_is_another_machine_here(
 ) -> None:
     no_host_id(monkeypatch, tmp_path, 0x0200_0000_0001)  # this host is identified
     assert not same_machine("unknown")
+
+
+def test_a_distribution_named_for_this_machine_s_user_keeps_its_version_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#1003 Decisions 2 to 4: on a machine whose user is `alice`, `alice-tools` is
+    `"<local path>"` in `environment.packages`, its version kept; other names are as they are."""
+    monkeypatch.setattr(getpass, "getuser", lambda: "alice")
+    info = tmp_path / "site" / "alice_tools-1.2.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: alice-tools\nVersion: 1.2\n")
+    monkeypatch.syspath_prepend(str(tmp_path / "site"))
+    txn = RunStore(tmp_path / "runs").begin("backtest", "mom", None, graph_hash="g1", params={})
+    text = (txn.seal().path / "manifest.json").read_text(encoding="utf-8")
+    packages = json.loads(text)["environment"]["packages"]
+    assert packages["<local path>"] == "1.2"
+    assert packages["numpy"] == np.__version__
+    assert "alice" not in text

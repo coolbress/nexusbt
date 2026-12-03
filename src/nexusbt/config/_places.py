@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
+from nexusbt.contracts._machine import names_this_machine
+
 
 class Place(StrEnum):
     """3.11's words, but for `preset`: `realistic` chooses no value, and `zipline`'s values
@@ -71,13 +73,19 @@ def _masked(value: Any) -> Any:
         return {k: _masked(x) for k, x in value.items()}
     if isinstance(value, list):
         return [_masked(x) for x in value]
-    return LOCAL if isinstance(value, str) and _A_PATH.search(value) else value
+    return LOCAL if isinstance(value, str) and _local(value) else value
+
+
+def _local(text: str) -> bool:
+    """Whether `text` shows this machine: a path's shape, or one of its names whatever the
+    shape (#1003 Decisions 2 to 4)."""
+    return bool(_A_PATH.search(text)) or names_this_machine(text)
 
 
 def _names_a_path(value: Any) -> bool:
     """Whether a name in a table of `value`, a group's or an entry's, has a path's shape."""
     if isinstance(value, dict):
-        return any(_A_PATH.search(str(k)) or _names_a_path(x) for k, x in value.items())
+        return any(_local(str(k)) or _names_a_path(x) for k, x in value.items())
     return isinstance(value, list) and any(map(_names_a_path, value))
 
 
