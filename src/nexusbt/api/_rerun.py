@@ -34,8 +34,7 @@ import pyarrow.parquet as pq
 
 from nexusbt import contracts
 from nexusbt.api._pipeline import COUNT_KEYS, KEYS
-from nexusbt.config._places import LOCAL
-from nexusbt.contracts import ConfigError, NexusBTError, ReplayError, SnapshotError
+from nexusbt.contracts import LOCAL, ConfigError, NexusBTError, ReplayError, SnapshotError
 from nexusbt.data import CapabilityRequest, DataConfig, _package, open_snapshot
 
 if TYPE_CHECKING:

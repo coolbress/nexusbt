@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
+from nexusbt.contracts import FOLDER, LOCAL
 from nexusbt.contracts._machine import names_this_machine
 
 
@@ -28,7 +29,6 @@ PATHS = frozenset({
     "data.root", "data.path", "runs.dir", "live.book_dir", "live.orders_dir",
     "costs.table", "costs.provisional_table",
 })  # fmt: skip
-LOCAL, FOLDER = "<local path>", "<folder name>"
 #: A string with a path's shape, under any other key: a separator, `~` first, a data file's end.
 _A_PATH = re.compile(r"[/\\]|^~|\.(csv|parquet)$", re.IGNORECASE)
 #: The keys 3.11 takes as one number for every market or as a table by market.

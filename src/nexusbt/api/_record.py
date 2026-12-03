@@ -17,8 +17,8 @@ import pyarrow as pa
 
 from nexusbt.api._knobs import KNOBS
 from nexusbt.config import _manifest_settings
-from nexusbt.config._places import LOCAL, Place, _shared
-from nexusbt.contracts import ID_COLUMN, ConfigError
+from nexusbt.config._places import Place, _shared
+from nexusbt.contracts import ID_COLUMN, LOCAL, ConfigError
 from nexusbt.contracts._machine import names_this_machine
 from nexusbt.research._metrics import ANNUAL
 

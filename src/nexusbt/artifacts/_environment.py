@@ -6,6 +6,7 @@ import ctypes
 import hashlib
 import os
 import platform
+import re
 import sys
 import uuid
 from importlib import metadata
@@ -13,9 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
+from nexusbt.contracts import FOLDER, LOCAL
 from nexusbt.contracts._machine import names_this_machine
-
-LOCAL = "<local path>"  # config._places's marker; `artifacts` imports only `contracts` (2.5)
 
 _ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMBA_NUM_THREADS")
 _MACHINE_ID_FILES = (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id"))
@@ -82,10 +82,22 @@ def _named_for_no_machine(packages: dict[str, str]) -> dict[str, str]:
     return kept
 
 
+def _normal(name: str) -> str:
+    """A distribution's name as PEP 503 compares names: lower case, `-` for runs of `-_.`."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _shown(name: str) -> str:
+    """A distribution's name as the manifest writes it: the project's own, named as the
+    working folder is (where `project.name` comes from, 3.11), is `<folder name>`, as
+    `project.name` is (5.9.3; #1003 Decision 1). Its version is kept."""
+    return FOLDER if _normal(name) == _normal(Path.cwd().name) else name
+
+
 def environment(engine_lock: bytes) -> dict[str, object]:
     lock = hashlib.sha256(engine_lock).hexdigest()  # the source tree's or the wheel's copy
     blas = np.show_config(mode="dicts")["Build Dependencies"].get("blas", {})  # a summary of it
-    packages = {d.metadata["Name"]: d.version for d in metadata.distributions()}
+    packages = {_shown(d.metadata["Name"]): d.version for d in metadata.distributions()}
     packages = _named_for_no_machine(packages)
     return {
         "python": platform.python_version(),
