@@ -979,7 +979,7 @@ def test_a_sentence_masked_for_one_user_alone_makes_metrics_differ(
     """5.9.4 (#1031 Decisions 1), accepted: the user `exchange` seals `"<local path>"` for the
     inferred calendar's sentence, which holds that word; `bob` writes it as it is, and
     `metrics.json` is compared by its bytes. `getpass` reads `LOGNAME` first, in both
-    processes."""
+    processes; `HOME`, whose folder's name is masked too, is the made-up user's."""
     _inferred(tmp_path / "pkg")
     family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
     (tmp_path / "nexusbt.toml").write_text(f'[data]\npath = "pkg"\n{family}', encoding="utf-8")
@@ -987,11 +987,13 @@ def test_a_sentence_masked_for_one_user_alone_makes_metrics_differ(
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
     monkeypatch.setenv("LOGNAME", "exchange")
+    monkeypatch.setenv("HOME", str(tmp_path / "exchange"))
     subprocess.run([sys.executable, "m.py"], check=True)
     (folder,) = (p for p in (tmp_path / "runs").iterdir() if p.is_dir())
     sealed = json.loads((folder / "metrics.json").read_text(encoding="utf-8"))
     assert "<local path>" in json.dumps(sealed)
     monkeypatch.setenv("LOGNAME", again)
+    monkeypatch.setenv("HOME", str(tmp_path / again))
     recorded = _manifest(folder)["environment"]["machine_id"]
     monkeypatch.setattr(_environment, "machine_id", lambda: recorded)
     assert nx.rerun(folder.name).comparison == line
