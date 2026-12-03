@@ -34,7 +34,7 @@ import pyarrow.parquet as pq
 
 from nexusbt import contracts
 from nexusbt.api._pipeline import COUNT_KEYS, KEYS
-from nexusbt.contracts import LOCAL, ConfigError, NexusBTError, ReplayError, SnapshotError
+from nexusbt.contracts import FOLDER, LOCAL, ConfigError, NexusBTError, ReplayError, SnapshotError
 from nexusbt.data import CapabilityRequest, DataConfig, _package, open_snapshot
 
 if TYPE_CHECKING:
@@ -331,17 +331,23 @@ def environment_differs(folder: Path, project: Path, now: Mapping[str, Any]) -> 
     return fields + [name for name in _FIELDS if name in saved and not _same(name, saved, now)]
 
 
+#: The names `packages` writes in place of a distribution's own (5.9.3).
+_MASKS = (LOCAL, FOLDER)
+
+
 def _same(name: str, saved: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
     """Whether the field `name` is the same in both. `packages` is masked by the names of the
-    machine and user that sealed it (#1003 Decisions 2 to 4), so a distribution one side writes
-    as `"<local path>"` is the one the other side alone names at that version: the same run on
-    another user's account is not another environment by the masking alone."""
+    machine and user that sealed it (#1003 Decisions 2 to 4) and of the folder it was sealed in
+    (Decision 1), so a distribution one side writes as `"<local path>"` or `"<folder name>"` is
+    the one the other side alone names at that version: the same run on another user's account,
+    or after the project folder is renamed (#1029), is not another environment by the masking
+    alone."""
     one, other = saved.get(name), now.get(name)
     if name != "packages" or not isinstance(one, dict) or not isinstance(other, dict):
         return bool(one == other)
-    hid = [Counter(_versions(p.get(LOCAL))) for p in (one, other)]
+    hid = [Counter(v for k in _MASKS for v in _versions(p.get(k))) for p in (one, other)]
     hid = [hid[0] - hid[1], hid[1] - hid[0]]  # what both sides hide is the same
-    named = [{k: v for k, v in p.items() if k != LOCAL} for p in (one, other)]
+    named = [{k: v for k, v in p.items() if k not in _MASKS} for p in (one, other)]
     both = named[0].keys() & named[1].keys()
     alone = [Counter(v for k, v in n.items() if k not in both) for n in named]
     return all(named[0][k] == named[1][k] for k in both) and alone == [hid[1], hid[0]]
