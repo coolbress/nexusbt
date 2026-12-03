@@ -88,6 +88,7 @@ class BridgeRows:
     action_corrections: int = 0
     costs: int = 0
     financing: int = 0
+    taxes: int = 0  # #921 Decisions, 6
     external_flows: int = 0
     fx: int = 0
     rounding: int = 0
@@ -96,7 +97,48 @@ class BridgeRows:
     def total(self) -> int:
         """The sum INV-06 holds equal to the day's change of `nav_economic`."""
         return (self.price_pnl + self.distributions + self.action_corrections + self.costs
-                + self.financing + self.external_flows + self.fx + self.rounding)  # fmt: skip
+                + self.financing + self.taxes + self.external_flows + self.fx
+                + self.rounding)  # fmt: skip
+
+
+#: 5.9.1's table: the line of the bridge each kind of `account_events` feeds; a kind not here
+#: feeds none. A `price_pnl` kind is a fill's cash, which that line adds to the change of the
+#: positions' values.
+LINE = {
+    **dict.fromkeys(("fill_cash", "user_fill", "user_trade", "user_correct"), "price_pnl"),
+    "cost": "costs",
+    **dict.fromkeys(("dividend_entitlement", "dividend_short", "cash_in_lieu",
+                     "terminal_entitlement", "approximated"), "distributions"),
+    "action_correction": "action_corrections",
+    **dict.fromkeys(("borrow_fee", "short_rebate", "cash_interest", "margin_interest"),
+                    "financing"),
+    **dict.fromkeys(("dividend_tax", "tax_payment"), "taxes"),
+    "external_flow": "external_flows",
+    "fx_conversion": "fx",
+}  # fmt: skip
+_ROWED = ("distributions", "action_corrections", "costs", "financing", "taxes",
+          "external_flows", "fx")  # fmt: skip
+
+
+def bridge_of(positions_change: int, rows: Sequence[tuple[str, int, float]]) -> BridgeRows:
+    """A day's bridge row of one sleeve and currency, each line from its own inputs (5.6.9,
+    #921 Decisions, 3): `price_pnl` the change of the positions' values plus the day's fills'
+    cash; each of the seven lines `distributions` to `fx` the sum of its rows'
+    `amount_unrounded`, rounded once half up; `rounding` those rows' `amount_minor` less the
+    seven. `rows` are the day's `account_events` as (kind, `amount_minor`,
+    `amount_unrounded`). Two dividends of half a cent, each booked as 1 cent, are
+    `distributions` 1 and `rounding` 1."""
+    price, booked = positions_change, 0
+    unrounded = dict.fromkeys(_ROWED, 0.0)
+    for kind, amount, raw in rows:
+        line = LINE.get(kind)
+        if line == "price_pnl":
+            price += amount
+        elif line is not None:
+            unrounded[line] += raw
+            booked += amount
+    lines = {k: int(_state.round_minor(np.array([v]))[0]) for k, v in unrounded.items()}
+    return BridgeRows(price_pnl=price, rounding=booked - sum(lines.values()), **lines)
 
 
 def apply_session_start(
@@ -153,8 +195,8 @@ def bridge(prev: Valuation, cur: Valuation, events: Sequence[Event]) -> BridgeRo
     amounts. Neither is what the other leaves of the change of `nav_economic`. The loop's
     amount is the money its steps up to (b) book, taken together, so `total` against that
     change catches money moved outside them, not a wrong amount within them (P-BRIDGE holds
-    `distributions` to the events' terms). The row of another event comes with the ticket
-    that writes the daily table (T3.14a)."""
+    `distributions` to the events' terms). A saved run's rows are `bridge_of`'s, read from
+    its `account_events`."""
     if other := sorted({e.kind for e in events if e.kind != "distributions"}):
         raise NotImplementedError(f"the bridge rows of events: {', '.join(other)}")
     return BridgeRows(price_pnl=int((cur.position_minor - prev.position_minor).sum()),

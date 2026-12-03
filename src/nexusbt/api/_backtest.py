@@ -21,12 +21,13 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Series:
-    """The valuation series, `nav_economic` in minor units by session date, and the turnover
-    of each rebalance, in date order."""
+    """The valuation series, `nav_economic` in minor units by session date, the turnover of
+    each rebalance, in date order, and the dates of the decisions' sessions."""
 
     dates: tuple[dt.date, ...]
     nav: tuple[int, ...]
     turnovers: tuple[float, ...]
+    decided: frozenset[dt.date] = frozenset()
 
 
 def _total(values: Sequence[float]) -> float:
@@ -62,4 +63,5 @@ def series(run: SimResult, targets: TargetFrame, market: MarketView) -> Series:
             after = decided[t].tolist()
             # all that is not a holding is cash, in V as in the target
             turnovers.append(turnover(before, 1 - _total(before), after, 1 - _total(after)))
-    return Series(tuple(dates), tuple(nav), tuple(turnovers))
+    return Series(tuple(dates), tuple(nav), tuple(turnovers),
+                  frozenset(market.calendar[t] for t in decided))  # fmt: skip

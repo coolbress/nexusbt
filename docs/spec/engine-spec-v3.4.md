@@ -2195,7 +2195,11 @@ runs/<run_id>/
                            cost_other, cost_provisional, sleeve_weight, bridge_price_pnl, bridge_distributions,
                            bridge_action_corrections, bridge_costs, bridge_financing, bridge_taxes, bridge_external_flows, bridge_fx, bridge_rounding
                            (amount columns are int64 minor units + base-currency float; `bridge_financing` and `bridge_external_flows` are always present from v3.2 (value 0) even without short sales or a ledger, and `bridge_taxes` without a tax (#921) —
-                           so that the P-SHORT-OFF baseline does not collide with schema changes in later tickets)
+                           so that the P-SHORT-OFF baseline does not collide with schema changes in later tickets;
+                           for now a market's rows only, `scope` the market and `ccy` its currency, the amounts int64 minor units:
+                           the `ALL` rows and the base-currency amounts come with the ticket that builds the aggregation into the
+                           base currency, so a run made after it has more rows than one made before and is not compared as the
+                           same; a run of the KR market has one row a session, `scope = "KR"`, `ccy = "KRW"` [#921 Decisions, 11])
   scenarios/{gross,cost2x,delist_lo,delist_hi,ca_exit_lo,capacity_x10,capacity_x100}.parquet   daily series with the same columns (only those turned on; cost0x = the single gross file; ca_exit_hi = the base run's `daily.parquet`, no file)
   attribution.parquet      scope(ALL/<MARKET>…), period(date or year), component(local/fx/cross/commission/tax/spread/impact/other/provisional/path/linking_residual), value_base, value_local  [SC-07]
   exposures.parquet        valuation_date, scope, sleeve_weight, ccy_weight(json: currency→weight), sector(within the sleeve; what it groups by is not fixed here, T4.10 chooses it: the classification scheme it read left with `classifications` [#725 Decisions 250]), size_quintile, top10_weight, n_holdings, cash_weight  [SC-07]
