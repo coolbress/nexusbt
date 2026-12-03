@@ -458,7 +458,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
                 low = _actions.lowest_trade(session, i, first, int(then[i]))
                 state = _actions.convert_since(
                     state, i, due.ratio, price, session.minor_unit, session=session.session,
-                    then=kept, low=low, new_terms=new_terms, chain=due.chain_id)  # fmt: skip
+                    then=kept, low=low, new_terms=new_terms, chain=due.first)  # fmt: skip
             elif _dividend_since(session, i, due.ts_effective):  # its shares: not decided
                 raise NotImplementedError("a late share event and another share event since,"
                                           " with a fraction or cash: what was booked would"
@@ -467,7 +467,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
                 state = _actions.convert_composed(
                     state, i, due.ratio, price, session.minor_unit, session=session.session,
                     then=int(then[i]), ends=ends, new_terms=new_terms,
-                    chain=due.chain_id)  # fmt: skip
+                    chain=due.first)  # fmt: skip
             ex_today[i] = state.qty[i]
         else:
             if any(d.late and d.instrument_idx == i for d in found):  # at the same start

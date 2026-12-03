@@ -42,8 +42,10 @@ def test_a_fraction_is_its_own_cash_row_of_the_chain() -> None:
     # Case 3: 105 shares and a 10-to-1 consolidation are 10 and half a share, paid at the
     # previous close of 1,000 in old shares, 10,000 in new: 5,000; events applied as one
     # are written under the smallest of their chains (5.9.1's `share_change`)
-    state, _ = convert_holding(holding(105), 0, Fraction(1, 10), 1_000.0, 0, session=1,
-                               chain="S2+S1")  # fmt: skip
+    due = Due("S2+S1", 0, Fraction(1, 10), late=False, ts_effective=dt.datetime(2024, 1, 8),
+              chains=("S2", "S1"))  # fmt: skip
+    state, _ = convert_holding(holding(105), 0, due.ratio, 1_000.0, 0, session=1,
+                               chain=due.first)  # fmt: skip
     assert rows(state) == [("share_change", "S1", -95, 0), ("cash_in_lieu", "S1", 0, 5_000)]
     assert (int(state.qty[0]), state.cash_minor) == (10, 5_000)
 

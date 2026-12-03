@@ -23,7 +23,7 @@ def note(state: AccountState, kind: str, chain: str, *, session: int, instrument
          amount_minor: int = 0, unrounded: float = 0.0, qty_delta: int = 0,
          ts_known: int = -1) -> tuple[AccountState, int]:  # fmt: skip
     """`state` with one more row, and the row's position. `chain`: the event's
-    `event_chain_id`; of events applied as one (5.6.10), the smallest of theirs. `ts_known`
+    `event_chain_id` (of events applied as one, `Due.first`). `ts_known`
     -1: no instant (an amount not yet known, or none)."""
     cells = {"kind": KINDS.index(kind), "session": session, "instrument_idx": instrument_idx,
              "amount_minor": amount_minor, "amount_unrounded": unrounded,
@@ -32,9 +32,7 @@ def note(state: AccountState, kind: str, chain: str, *, session: int, instrument
                                        np.asarray(v, getattr(state, f"journal_{k}").dtype))
              for k, v in cells.items()}  # fmt: skip
     ids = state.journal_event_chain_id
-    grown["journal_event_chain_id"] = pa.concat_arrays(
-        [ids, pa.array([min(chain.split("+"))], ids.type)]
-    )
+    grown["journal_event_chain_id"] = pa.concat_arrays([ids, pa.array([chain], ids.type)])
     return dataclasses.replace(state, **grown), len(state.journal_kind)
 
 

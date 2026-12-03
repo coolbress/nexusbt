@@ -46,6 +46,13 @@ class Due:
     pay_status: str | None = None
     currency: str | None = None  # of `cash_per_share`; none: the instrument's (TDS 5.11)
     free: Fraction | None = None  # the ratio of the sellable shares, where others share the date
+    chains: tuple[str, ...] = ()  # of events applied as one, each one's
+
+    @property
+    def first(self) -> str:
+        """The chain its rows are written under: of events applied as one, the smallest of
+        theirs (5.9.1's `share_change`)."""
+        return min(self.chains) if self.chains else self.chain_id
 
     @property
     def books(self) -> bool:
@@ -147,7 +154,7 @@ def _one(group: list[Due]) -> Due:
     base = payers[0] if payers else group[0]
     ratio = math.prod((d.ratio for d in group), start=Fraction(1))
     return dataclasses.replace(base, chain_id="+".join(d.chain_id for d in group), ratio=ratio,
-                               free=free)  # fmt: skip
+                               free=free, chains=tuple(d.chain_id for d in group))  # fmt: skip
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -224,7 +231,7 @@ def convert_holding(
         columns["opened_session"][i] = -1
     state = dataclasses.replace(state, cash_minor=cash, **columns)
     at = {"session": session, "instrument_idx": i}
-    if held:
+    if qty != held:
         state, _ = _journal.note(state, "share_change", chain, qty_delta=qty - held, **at)
     if paid:
         state, _ = _journal.note(state, "cash_in_lieu", chain, amount_minor=paid,
@@ -552,7 +559,7 @@ def book_due(state: AccountState, due: Due, prev_close: float, minor_unit: int, 
     free = due.free if lock else None  # where a split shares the date (#914 Decisions, 17)
     state, _ = convert_holding(state, i, due.ratio, prev_close, minor_unit, session=session,
                                locked_until_session=until, free_ratio=free,
-                               chain=due.chain_id)  # fmt: skip
+                               chain=due.first)  # fmt: skip
     if due.cash_per_share is None or held == 0:
         return state
     if due.currency is not None and due.currency != currency:  # #914 Decisions, 20
@@ -562,7 +569,7 @@ def book_due(state: AccountState, due: Due, prev_close: float, minor_unit: int, 
     paid = pay_session(calendar, due.pay_date, session)
     unrounded = held * due.cash_per_share * 10.0**minor_unit
     amount = int(_state.round_minor(np.array([unrounded]))[0])
-    return receivable(state, due.chain_id, i, amount, unrounded, session=session,
+    return receivable(state, due.first, i, amount, unrounded, session=session,
                       kind=CAPITAL_REDUCTION_CASH, pay_session=paid, estimated=False,
                       ts_known=ts_open_us)  # fmt: skip
 
