@@ -21,6 +21,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,7 +34,7 @@ import pyarrow.parquet as pq
 
 from nexusbt import contracts
 from nexusbt.api._pipeline import COUNT_KEYS, KEYS
-from nexusbt.contracts import ConfigError, NexusBTError, ReplayError, SnapshotError
+from nexusbt.contracts import LOCAL, ConfigError, NexusBTError, ReplayError, SnapshotError
 from nexusbt.data import CapabilityRequest, DataConfig, _package, open_snapshot
 
 if TYPE_CHECKING:
@@ -327,7 +328,28 @@ def environment_differs(folder: Path, project: Path, now: Mapping[str, Any]) -> 
             or _lock_sha256(kept / "uv.lock") != _lock_sha256(project / "uv.lock")):  # fmt: skip
         fields.append("uv.lock")
     saved = read(folder).get("environment") or {}
-    return fields + [name for name in _FIELDS if name in saved and saved[name] != now.get(name)]
+    return fields + [name for name in _FIELDS if name in saved and not _same(name, saved, now)]
+
+
+def _same(name: str, saved: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
+    """Whether the field `name` is the same in both. `packages` is masked by the names of the
+    machine and user that sealed it (#1003 Decisions 2 to 4), so a distribution one side writes
+    as `"<local path>"` is the one the other side alone names at that version: the same run on
+    another user's account is not another environment by the masking alone."""
+    one, other = saved.get(name), now.get(name)
+    if name != "packages" or not isinstance(one, dict) or not isinstance(other, dict):
+        return bool(one == other)
+    hid = [Counter(_versions(p.get(LOCAL))) for p in (one, other)]
+    hid = [hid[0] - hid[1], hid[1] - hid[0]]  # what both sides hide is the same
+    named = [{k: v for k, v in p.items() if k != LOCAL} for p in (one, other)]
+    both = named[0].keys() & named[1].keys()
+    alone = [Counter(v for k, v in n.items() if k not in both) for n in named]
+    return all(named[0][k] == named[1][k] for k in both) and alone == [hid[1], hid[0]]
+
+
+def _versions(hidden: object) -> list[str]:
+    """The versions a masked entry of `packages` keeps, joined by ", " where it is several."""
+    return hidden.split(", ") if isinstance(hidden, str) else []
 
 
 def _beyond(old: pa.Table, new: pa.Table, keys: Sequence[str]) -> bool:

@@ -6,6 +6,7 @@ person may hand on."""
 from __future__ import annotations
 
 import json
+import socket
 import sys
 from pathlib import Path
 from typing import Any
@@ -86,6 +87,21 @@ def _shown(text: str) -> None:
 def test_a_screen_masks_the_packages_own_words(tiny: Path, project: Path) -> None:
     found = nx.screen(nx.Price.close.latest, top=2, snapshot=str(tiny))
     _shown(_manifest(project, found.run_id))
+
+
+def test_a_calendar_source_naming_this_machine_is_masked_whatever_its_shape(
+    tiny: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1003 Decisions 2 to 4: on a machine whose host is `exchange.example`, the source
+    `exchange calendar` names it, with no path's shape, and is masked as a path is."""
+    monkeypatch.setattr(socket, "gethostname", lambda: "exchange.example")
+    found = nx.screen(nx.Price.close.latest, top=2, snapshot=str(tiny))
+    text = _manifest(project, found.run_id)
+    markets = json.loads(text)["markets"]
+    assert {m: v["calendar_sources"] for m, v in markets.items()} == {
+        m: ["<local path>"] for m in ("KR", "US")
+    }
+    assert "exchange calendar" not in text
 
 
 def test_a_saved_pipeline_masks_the_packages_own_words(tiny: Path, project: Path) -> None:

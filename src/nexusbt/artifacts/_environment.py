@@ -14,7 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
-from nexusbt.contracts import FOLDER
+from nexusbt.contracts import FOLDER, LOCAL
+from nexusbt.contracts._machine import names_this_machine
 
 _ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMBA_NUM_THREADS")
 _MACHINE_ID_FILES = (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id"))
@@ -71,6 +72,16 @@ def same_machine(recorded: str) -> bool:
     return recorded not in unread and current not in unread and recorded == current
 
 
+def _named_for_no_machine(packages: dict[str, str]) -> dict[str, str]:
+    """`packages` as a shareable file writes them (5.9.3; #1003 Decisions 2 to 4): a name that
+    holds this machine's host or user name is `"<local path>"`, its version kept; where two
+    are, the one entry keeps their versions, sorted and joined by ", ", so none is lost."""
+    kept = {name: v for name, v in packages.items() if not names_this_machine(name)}
+    if hidden := sorted(v for name, v in packages.items() if names_this_machine(name)):
+        kept[LOCAL] = ", ".join(hidden)
+    return kept
+
+
 def _normal(name: str) -> str:
     """A distribution's name as PEP 503 compares names: lower case, `-` for runs of `-_.`."""
     return re.sub(r"[-_.]+", "-", name).lower()
@@ -87,6 +98,7 @@ def environment(engine_lock: bytes) -> dict[str, object]:
     lock = hashlib.sha256(engine_lock).hexdigest()  # the source tree's or the wheel's copy
     blas = np.show_config(mode="dicts")["Build Dependencies"].get("blas", {})  # a summary of it
     packages = {_shown(d.metadata["Name"]): d.version for d in metadata.distributions()}
+    packages = _named_for_no_machine(packages)
     return {
         "python": platform.python_version(),
         "platform": platform.platform(),

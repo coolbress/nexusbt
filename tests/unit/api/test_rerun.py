@@ -8,6 +8,7 @@ machine's, so only the E31 test compares a real one.
 
 from __future__ import annotations
 
+import getpass
 import hashlib
 import json
 import os
@@ -770,6 +771,45 @@ def test_another_host_alone_is_the_same_environment(copied: tuple[Path, str]) ->
     found = _manifest(folder)
     now = {**found["environment"], "machine_id": "1" * 16}
     assert _rerun.environment_differs(folder, project, now) == []
+
+
+def _as_user(monkeypatch: pytest.MonkeyPatch, home: Path) -> dict[str, Any]:
+    """The `environment` a run seals on this host for the user whose home is `home`."""
+    from nexusbt.artifacts._runstore import _engine_lock
+
+    monkeypatch.setattr(getpass, "getuser", lambda: home.name)
+    monkeypatch.setenv("HOME", str(home))
+    return _environment.environment(_engine_lock())
+
+
+@pytest.mark.parametrize(
+    ("named", "version", "differs"),
+    [("alice-tools", "1.2", []),  # masked as the run's, named as the rerun's
+     ("bob-tools", "1.2", []),  # named as the run's, masked as the rerun's
+     ("alice-tools", "1.3", ["packages"])],  # another version is another environment
+)  # fmt: skip
+def test_another_user_s_rerun_is_not_another_environment_by_the_masking(
+    copied: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    named: str, version: str, differs: list[str],
+) -> None:  # fmt: skip
+    """#1003 (the control tower, with Decisions 2 to 4): a distribution named for the user is
+    `"<local path>"` in the run alice sealed and keeps its name in bob's rerun, or the other
+    way round; that alone is not another environment. `rerun` compares no `config`."""
+    from nexusbt.api import _rerun
+
+    project, run_id = copied
+    folder = project / "runs" / run_id
+    site = tmp_path / "site"
+    (info := site / f"{named.replace('-', '_')}-1.2.dist-info").mkdir(parents=True)
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {named}\nVersion: 1.2\n")
+    monkeypatch.syspath_prepend(str(site))
+    found = _manifest(folder)
+    found["environment"] = _as_user(monkeypatch, tmp_path / "alice")
+    _edit(folder / "manifest.json", json.dumps(found, sort_keys=True, indent=2) + "\n")
+    meta = (info / "METADATA").read_text(encoding="utf-8").replace("1.2", version)
+    (info / "METADATA").write_text(meta, encoding="utf-8")
+    now = _as_user(monkeypatch, tmp_path / "bob")
+    assert _rerun.environment_differs(folder, project, now) == differs
 
 
 def test_the_new_run_s_environment_is_compared_not_the_caller_s(
