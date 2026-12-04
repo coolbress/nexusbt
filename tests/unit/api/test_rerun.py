@@ -997,3 +997,34 @@ def test_a_sentence_masked_for_one_user_alone_makes_metrics_differ(
     recorded = _manifest(folder)["environment"]["machine_id"]
     monkeypatch.setattr(_environment, "machine_id", lambda: recorded)
     assert nx.rerun(folder.name).comparison == line
+
+
+def test_backtest_run_reruns_identical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """T3.36 (#925). Done-means: `nexusbt rerun <id>` of a backtest run prints "outputs
+    identical", value and physical hashes alike (INV-09). The entry file saves the run in a
+    process of its own and the rerun starts another for `source/` (2.6); the rerun is a new
+    record beside the run, which is untouched (INV-07)."""
+    make_snapshot(tmp_path / "pkg", preset="small", markets=("KR",), n_kr=4,
+                  start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
+    (tmp_path / "nexusbt.toml").write_text(f'[data]\npath = "pkg"\n{family}', encoding="utf-8")
+    (tmp_path / "m.py").write_text(_BACKTEST, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
+    subprocess.run([sys.executable, "m.py"], check=True)
+    (folder,) = (p for p in (tmp_path / "runs").iterdir() if p.is_dir())
+    for name in ("orders", "account_events"):  # identical, and not by being empty
+        assert pq.read_table(folder / f"{name}.parquet").num_rows > 0
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    recorded = _manifest(folder)["environment"]["machine_id"]
+    monkeypatch.setattr(_environment, "machine_id", lambda: recorded)  # one machine (#635)
+    assert main(["rerun", folder.name]) == 0
+    first, line = capsys.readouterr().out.splitlines()
+    assert line == _SAME
+    records = {p.name for p in (tmp_path / "runs").iterdir() if (p / "manifest.json").is_file()}
+    (new,) = records - {folder.name}  # `runs/.cache` is 4.2's stamps, no record
+    assert first == f"run {new} from {folder.name}"
+    assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == before
+    assert _index_row(tmp_path, new) == ("rerun", folder.name)
