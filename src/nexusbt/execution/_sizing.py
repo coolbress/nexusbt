@@ -23,16 +23,36 @@ def target_shares(weight: F64, value_minor: int, price: F64, lot: I64, minor_uni
     the raw price in the currency's own unit. An instrument with weight 0 has target 0 whatever
     its price cell holds. A V of 0 or below, a weight that is not a number, or a target without a
     positive price, is an engine bug: the ruin check and the stale valuation price come first."""
+    shares = _unrounded(weight, value_minor, price, minor_unit, cost_reserve_bps)
+    return _signed(weight, floor_lot(shares, lot[weight != 0]))
+
+
+def truncated_shares(weight: F64, value_minor: int, price: F64, minor_unit: int,
+                     cost_reserve_bps: float = 0.0) -> I64:  # fmt: skip
+    """The `zipline` preset's quantity (5.6.15, `sizing_rounding = "trunc_toward_zero"`):
+    `sign(w_i) x int(|w'_i| x V / P_i)`, the rest as `target_shares` but with no lot and no
+    tolerance of `floor_lot`."""
+    shares = _unrounded(weight, value_minor, price, minor_unit, cost_reserve_bps)
+    return _signed(weight, shares.astype(np.int64))
+
+
+def _signed(weight: F64, shares: I64) -> I64:
+    """`shares`, one per weight that is not 0, each with its weight's sign; 0 elsewhere."""
+    target = np.zeros(len(weight), np.int64)
+    target[weight != 0] = np.sign(weight[weight != 0]).astype(np.int64) * shares
+    return target
+
+
+def _unrounded(weight: F64, value_minor: int, price: F64, minor_unit: int,
+               cost_reserve_bps: float) -> F64:  # fmt: skip
+    """`|w'_i| x V / P_i`, one per weight that is not 0."""
     wanted = weight != 0
     known = bool(np.isfinite(weight).all() and (price[wanted] > 0).all())
     if wanted.any() and (value_minor <= 0 or not known):
         raise AssertionError(f"sizing needs V > 0, a weight and a positive price: V {value_minor}")
     money = np.abs(weight[wanted]) * (1 - cost_reserve_bps / 1e4) * value_minor / 10.0**minor_unit
-    target = np.zeros(len(weight), np.int64)
-    target[wanted] = np.sign(weight[wanted]).astype(np.int64) * floor_lot(
-        money / price[wanted], lot[wanted]
-    )
-    return target
+    shares: F64 = money / price[wanted]
+    return shares
 
 
 def order_legs(target: I64, held: I64) -> list[tuple[int, Side, int]]:

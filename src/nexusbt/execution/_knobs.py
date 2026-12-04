@@ -17,7 +17,8 @@ if TYPE_CHECKING:
 APPLIED = frozenset({
     "order_type", "at", "information_lag_sessions", "tif", "max_age_sessions",
     "cost_reserve_bps", "withholding", "bonus_shares_tradable", "decimal_ratio",
-    "delisting_policy", "unknown_inclusion",
+    "delisting_policy", "unknown_inclusion", "slippage_bps", "sizing_rounding",
+    "cash_negative_allowed",
 })  # fmt: skip
 #: The loop charges no cost (M1b): `none` asks for what runs, as does the default (#918
 #: Decisions, 3). 5.6.8 reads these knobs only under `realistic`, or under `provisional`.
