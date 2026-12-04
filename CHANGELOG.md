@@ -16,8 +16,6 @@ versions follow [Semantic Versioning](https://semver.org/).
 - A saved backtest writes `decisions.parquet`, one row for each decision of its schedule with
   what it was taken on, and its manifest holds `decision_contexts_hash` (#1036).
   `DecisionContext.availability_policy` is `str | None`.
-- The first screen's `{n} decisions` counts the rows of `decisions.parquet`, decisions that
-  selected nothing among them, and no longer the decisions `targets.parquet` names (#1058).
 - `examples/factors/momentum.py` (12-1 momentum) and `examples/strategies/mom_kr.py`, which
   imports it and holds the top 5 KR names each month on the `init --demo` snapshot (#927).
   Until ticket T3.11, 10 or more names at the example's liquidity floor stop there with E18.
@@ -41,6 +39,8 @@ versions follow [Semantic Versioning](https://semver.org/).
   to #820.
 
 ### Changed
+- The first screen's `{n} decisions` counts the rows of `decisions.parquet`, decisions that
+  selected nothing among them, and no longer the decisions `targets.parquet` names (#1058).
 - Packages written now name `tds_draft = 2026-11-28` (TDS 10.5, #874), and one naming
   2026-11-27 opens with the warning TDS-M017; no hash changes.
 - A package's semantic hash no longer covers `editions` or `roll_rules` (TDS 4.5, #752's 12e),
