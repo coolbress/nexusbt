@@ -13,6 +13,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 - Initial skeleton
+- A saved backtest writes `decisions.parquet`, one row for each decision of its schedule with
+  what it was taken on, and its manifest holds `decision_contexts_hash` (#1036).
+  `DecisionContext.availability_policy` is `str | None`.
 - `examples/factors/momentum.py` (12-1 momentum) and `examples/strategies/mom_kr.py`, which
   imports it and holds the top 5 KR names each month on the `init --demo` snapshot (#927).
   Until ticket T3.11, 10 or more names at the example's liquidity floor stop there with E18.

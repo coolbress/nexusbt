@@ -1,9 +1,10 @@
 """A saved backtest's `orders.parquet` (spec 5.9.1; #921): the loop's order events, one row
-each, and a `created` row for each order at the decision that made it; and its
-`account_events.parquet`."""
+each, and a `created` row for each order at the decision that made it; its
+`account_events.parquet`; and its `decisions.parquet` (#1036)."""
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import hashlib
 from collections import Counter
@@ -15,8 +16,9 @@ import numpy.typing as npt
 import pyarrow as pa
 
 from nexusbt.accounting import AccountState, _journal
-from nexusbt.artifacts._tables import ACCOUNT_EVENTS, ORDERS
-from nexusbt.contracts import ID_COLUMN, DecisionGrid, MarketView, Phase
+from nexusbt.api._record import masked_text
+from nexusbt.artifacts._tables import ACCOUNT_EVENTS, DECISIONS, ORDERS
+from nexusbt.contracts import ID_COLUMN, DecisionContext, DecisionGrid, MarketView, Phase
 from nexusbt.execution._orders import NO_ORDER, OrderEvent, OrderType, Purpose, Side, Status, Tif
 
 if TYPE_CHECKING:
@@ -56,6 +58,25 @@ def _slip(side: Side, price: float, basis: float | None) -> float | None:
 def _decision_of(ids: Sequence[str]) -> dict[dt.date, str]:
     """Each decision's id by its session date (`{sleeve}:{YYYYMMDD}:{clock}`, 5.1.3)."""
     return {dt.datetime.strptime(i.split(":")[1], "%Y%m%d").date(): i for i in ids}
+
+
+def decisions_table(grid: DecisionGrid, snapshot_id: str, semantic_hash: str,
+                    availability_policy: str | None) -> pa.Table:  # fmt: skip
+    """5.1.3: the `DecisionContext` of every decision of the grid, whatever it selected, for
+    the one sleeve of a backtest, its market. Each is on the schedule, and none has an anchor:
+    the recursion is not built (T7.1). The table is a shareable file, so the calendar's name
+    is masked as the manifest's is (5.9.3)."""
+    calendar_id = masked_text(grid.calendar_id)
+    contexts = [
+        DecisionContext(
+            decision_id=f"{grid.market}:{day:%Y%m%d}:{grid.clock}", snapshot_id=snapshot_id,
+            snapshot_semantic_hash=semantic_hash, sleeve_id=grid.market,
+            calendar_id=calendar_id, session_date=day, decision_ts=at, clock=grid.clock,
+            availability_policy=availability_policy, scheduled=True, anchor_decision_id=None,
+        )
+        for day, at in zip(grid.session_dates, grid.decision_ts, strict=True)
+    ]  # fmt: skip
+    return pa.Table.from_pylist([dataclasses.asdict(c) for c in contexts], schema=DECISIONS)
 
 
 def orders_table(result: SimResult, view: MarketView, calendar: Calendar, grid: DecisionGrid,

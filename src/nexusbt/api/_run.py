@@ -22,8 +22,8 @@ from nexusbt.accounting import AccountState
 from nexusbt.api import _backtest, _inputs, _orders, _record, _rerun
 from nexusbt.api._daily import daily_table
 from nexusbt.api._prepare import prepare
-from nexusbt.api._tables import account_events_table, orders_table
-from nexusbt.artifacts._tables import ACCOUNT_EVENTS_KEY, DAILY_KEY, ORDERS_KEY
+from nexusbt.api._tables import account_events_table, decisions_table, orders_table
+from nexusbt.artifacts._tables import ACCOUNT_EVENTS_KEY, DAILY_KEY, DECISIONS_KEY, ORDERS_KEY
 from nexusbt.config._places import Place
 from nexusbt.contracts import ID_COLUMN, CollateralWarning, PinsPolicy
 from nexusbt.data import (
@@ -81,7 +81,7 @@ def run_backtest(
     entry: Path | None = None,
     command: Mapping[str, Any] | None = None,
 ) -> api.Run:
-    """One linear run, sealed with `manifest.json`, `metrics.json`, `targets.parquet` and
+    """One linear run, sealed with `manifest.json`, `metrics.json`, its tables and
     `source/` (#919 Decisions, 22). `given` are `backtest()`'s settings, table → key →
     value. The command line gives `place`, `also` (its `--set`s), `entry` and the `command` that
     `source/command.json` keeps (Decision 44); Python's entry is `__main__`'s file."""
@@ -128,6 +128,10 @@ def run_backtest(
         calendar = opened.calendar(market)
         said = _record.assumptions(got.sim, _lines(opened, market, calendar, view.assumptions),
                                    user_functions=got.user_functions)  # fmt: skip
+        policy = _record.availability_policy(opened._manifest.data.get("policies"))
+        decided = decisions_table(grid, opened.id, opened.semantic_hash, policy)
+        decided_hash = table_value_hash(decided, DECISIONS_KEY)
+        txn.write_table("decisions", decided, value_sha256=decided_hash)
         table = found.table
         txn.write_table("targets", table, value_sha256=table_value_hash(table, _TARGET_KEY))
         ids = found.coverage["decision_id"].to_pylist()
@@ -166,6 +170,7 @@ def run_backtest(
             "snapshot_semantic_hash": opened.semantic_hash,
             "snapshot_value_hash": opened.value_hash,
             "snapshot_physical_hash": opened.physical_hash,
+            "decision_contexts_hash": decided_hash,
             "markets": _record.masked_text({market: {
                 "calendar_id": info.calendar_id, "currency": info.currency,
                 "rules_pack": info.rules or "untested",
