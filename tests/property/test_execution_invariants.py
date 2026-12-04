@@ -1,9 +1,13 @@
-"""Spec 8.3 P-BRIDGE (INV-06) on days without a trade (T3.22a, #917): X, in cents, is halted
-from the day after its last close, and share events and cash distributions take effect at
-random. Each day's bridge rows add to the change of `nav_economic`, valued by
-`accounting.value`, which reads the loop's own stale price function; `distributions` is what
-the events' terms give, a split's fraction paid at the last close times the factors of the
-events before it (5.6.10), and a run stops where one of those still waits for its amount."""
+"""Spec 8.3's P-NAV, P-BRIDGE and P-QTY (INV-06, INV-18; T3.16a, #922) through the session
+loop on `_markets`' random markets, long only and without costs, flows or interest, which are
+not built.
+
+`test_P_BRIDGE_events_on_no_trade_days` (T3.22a, #917): X, in cents, is halted from the day
+after its last close, and share events and cash distributions take effect at random. Each
+day's bridge rows add to the change of `nav_economic`, valued by `accounting.value`, which
+reads the loop's own stale price function; `distributions` is what the events' terms give, a
+split's fraction paid at the last close times the factors of the events before it (5.6.10),
+and a run stops where one of those still waits for its amount."""
 
 from __future__ import annotations
 
@@ -21,9 +25,14 @@ from hypothesis import strategies as st
 
 from nexusbt.accounting import AccountState, FxView, Marks, Valuation, bridge, value
 from nexusbt.accounting._marks import micros
-from nexusbt.contracts import ActionsAt, ResolvedActions, SessionInputs
+from nexusbt.api._daily import daily_table
+from nexusbt.api._tables import account_events_table, orders_table
+from nexusbt.contracts import ActionsAt, DecisionGrid, ResolvedActions, SessionInputs
+from nexusbt.data._calendar import Calendar
 from nexusbt.execution import SimConfig, step_session
+from nexusbt.execution import _orders as o
 from nexusbt_tds.actions import resolve
+from property import _markets as m
 
 pytestmark = pytest.mark.property
 DAYS = tuple(dt.date(2020, 1, d) for d in (3, 6, 7, 8, 9, 10, 13, 14))
@@ -132,3 +141,81 @@ def test_P_BRIDGE_events_on_no_trade_days(qty: int, last_cents: int,  # noqa: N8
         worth = result.value_minor
         assert (after.decision_value, after.nav_economic) == (worth, worth + pending)
         before = after
+
+
+@given(drawn=m.MARKET)
+def test_P_NAV(drawn: m.Drawn) -> None:  # noqa: N802 - spec 10.1's name
+    """Every session, `nav_economic` is the cash, each holding at its valuation price and the
+    distributions not yet paid, to the cent, each worked out from the events' terms and the
+    fills (`_markets.expected`); money and quantities are int64."""
+    _, result, _, rows = m.run(drawn)
+    for step, want in zip(result.steps, m.expected(drawn, result, rows), strict=True):
+        state = step.state
+        for column in (state.qty, state.receivable_amount_minor, state.entitlement_amount_minor,
+                       state.journal_amount_minor):  # fmt: skip
+            assert column.dtype == np.int64
+        assert type(state.cash_minor) is int
+        assert (state.qty.tolist(), state.cash_minor) == (want.qty, want.cash)
+        pending = int(state.entitlement_amount_minor.sum())
+        assert int(state.receivable_amount_minor.sum()) + pending == want.owed
+        assert step.value_minor + pending == want.nav
+
+
+@given(drawn=m.MARKET)
+def test_P_BRIDGE(drawn: m.Drawn) -> None:  # noqa: N802 - spec 10.1's name
+    """Every session, the saved run's bridge row (`daily_table`, from its `account_events`)
+    adds to the change of `nav_economic` with no difference, with splits and distributions on
+    halted days too: `price_pnl` the change of the positions and the fills' cash,
+    `distributions` and `rounding` what the events' terms give, the other lines 0."""
+    view, result, initial, rows = m.run(drawn)
+    opens = np.array([t.replace(tzinfo=None) for t in m.OPEN], "datetime64[us]")
+    closes = tuple(t + CLOSE for t in m.OPEN)
+    shut = np.array([t.replace(tzinfo=None) for t in closes], "datetime64[us]")
+    calendar = Calendar("US", "US", np.array(m.DAYS, "datetime64[D]"), opens, shut,
+                        np.arange(m.N), np.timedelta64(0, "us"))  # fmt: skip
+    grid = DecisionGrid("US", "US", "US_close", m.DAYS[0], m.DAYS[-1], m.DAYS, closes)
+    ids = [f"US:{day:%Y%m%d}:US_close" for day in m.DAYS]
+    orders = orders_table(result, view, calendar, grid, ids, initial)
+    events = account_events_table(orders, result, view, calendar, "US", initial)
+    daily = daily_table(events, orders, result, view, m.DAYS, m.DAYS[:-1], initial).to_pylist()
+    nav, positions = drawn.cash, 0
+    for row, want in zip(daily, m.expected(drawn, result, rows), strict=True):
+        lines = {k[7:]: v for k, v in row.items() if k.startswith("bridge_")}
+        assert sum(lines.values()) == row["nav_economic"] - nav
+        assert row["nav_economic"] == want.nav
+        distributions = m.cents(sum(raw for _, raw in want.booked))
+        assert lines == dict.fromkeys(lines, 0) | {
+            "price_pnl": want.positions - positions + want.fills,
+            "distributions": distributions,
+            "rounding": sum(amount for amount, _ in want.booked) - distributions,
+        }
+        nav, positions = want.nav, want.positions
+
+
+def check_quantities(state: AccountState) -> None:
+    """INV-18 over the whole order table."""
+    asked, filled = state.order_requested_qty, state.order_filled_qty
+    gone, left = state.order_cancelled_qty, state.order_remaining_qty
+    assert (asked == filled + gone + left).all()
+    assert min((q.min(initial=0) for q in (asked, filled, gone, left)), default=0) >= 0
+    ends = [o.Status.FILLED, o.Status.CANCELLED, o.Status.EXPIRED, o.Status.REJECTED]
+    assert not left[np.isin(state.order_status, ends)].any()
+    exits = state.order_purpose == o.Purpose.EXIT
+    assert not (exits & (state.order_status == o.Status.EXPIRED)).any()
+
+
+@given(drawn=m.MARKET)
+def test_P_QTY(drawn: m.Drawn) -> None:  # noqa: N802 - spec 10.1's name
+    """After every order event and every phase of a run with random targets, halts, splits and
+    expiries, `requested = filled + cancelled + remaining`, none below 0 (INV-18)."""
+    _, result, _, _ = m.run(drawn)
+    for step in result.steps:
+        for _, event in step.events:
+            if event.order_seq == o.NO_ORDER:
+                continue
+            assert event.quantities is not None
+            asked, filled, gone, left = event.quantities
+            assert asked == filled + gone + left
+            assert min(event.quantities) >= 0
+        for state in step.after:
+            check_quantities(state)
