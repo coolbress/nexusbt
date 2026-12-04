@@ -88,6 +88,7 @@ class Feed:
             calendar=v.calendar, currency=v.currency, delistings=v.delistings,
             after_the_fact=v.actions(None), last_close=self.last_close.copy(),
             last_close_open_us=self.last_open_us.copy(),
+            volume=None if v.volume is None else v.volume[row],
         )  # fmt: skip
         return self.pending
 

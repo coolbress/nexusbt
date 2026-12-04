@@ -516,6 +516,9 @@ class SessionInputs:
     after_the_fact: ResolvedActions | None = None
     last_close: npt.NDArray[np.float64] | None = None
     last_close_open_us: npt.NDArray[np.int64] | None = None
+    # The bars' raw volume (NaN: none given), read only under the `zipline` preset's
+    # tradability (5.6.15).
+    volume: npt.NDArray[np.float64] | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -554,6 +557,7 @@ class MarketView:
     assumptions: tuple[str, ...] = ()  # the manifest's sentences about what the view took
     #: The bars read with a price of 0 or below, as `MarketBlock.no_price` names them (4.4).
     no_price: frozenset[tuple[str, str, str, int]] = frozenset()
+    volume: npt.NDArray[np.float64] | None = None  # the raw bars' (`SessionInputs`)
 
 
 class EventSink(Protocol): ...

@@ -217,7 +217,8 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -
     manifest, info = snapshot._manifest, snapshot.markets[market]
     calendar = snapshot.calendar(market)
     begin, last = calendar.align(start, end)
-    block = snapshot.market_block(market, ("open", "close"), calendar.dates[begin : last + 1])
+    asked = ("open", "close", "volume")
+    block = snapshot.market_block(market, asked, calendar.dates[begin : last + 1])
     ids = block.instrument_ids
     mine, named, pack, lot, said = _names(snapshot, market, ids)
     events = _rows(manifest, "corporate_actions")
@@ -237,4 +238,5 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -
         close_price=block.values["close"], obs_status=block.obs_status,
         halted_full_day=halts, actions=_resolver(events), delistings=rows,
         close_before=before, close_before_session=at, no_price=block.no_price,
+        volume=block.values["volume"],
     )  # fmt: skip

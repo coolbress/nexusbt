@@ -120,7 +120,7 @@ def test_unapplied_knob_stops_before_the_run() -> None:
              "capacity_basis": SimConfig(capacity_basis="same_bar_volume"),
              "shorting": SimConfig(shorting=True),
              "max_gross": SimConfig(max_gross=2.0),
-             "tradability_rules": SimConfig(tradability_rules="zero_volume_only")}  # fmt: skip
+             "price_grid": SimConfig(price_grid="off")}  # fmt: skip
     for name, config in alone.items():
         with pytest.raises(CapabilityError, match=f"layer  config — SimConfig {name}\n"):
             step_session(start, one, config)

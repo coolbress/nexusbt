@@ -1833,7 +1833,7 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 | `halted` | `blocked` | `bars.obs_status = halted`, 또는 `tradability_daily.halted_full_day = true` | 5.6.5 | T3.4 |
 | `missing_bar` | `blocked` | `bars.obs_status = missing` | 5.6.5 | T3.4 |
 | `close_not_positive` | `blocked` | `close`가 0 이하라 가격 없음으로 읽은 봉의 종가 단계 주문 [#874] | 4.4 | |
-| `no_trade` | `blocked` | `bars.obs_status = no_trade` | 5.6.5 | |
+| `no_trade` | `blocked` | `bars.obs_status = no_trade`. 또는 `tradability_rules = zero_volume_only`일 때 `volume`이 0인 바 (결정 2026-12-05, #923) | 5.6.5 | |
 | `no_open` | `blocked` | 시가 단계 주문에서 `open`이 null이거나 가격 없음으로 읽힘(4.4) | 5.6.4 | |
 | `no_range` | `blocked` | 장중 단계 주문에서 `high`나 `low`가 null이거나 가격 없음으로 읽힘(4.4) | 5.6.4 | |
 | `price_not_reached` | `blocked` | 봉이 닿지 않은 지정가(발동 뒤 stop_limit의 지정가 포함) | 5.6.4 | |
