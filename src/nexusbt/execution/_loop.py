@@ -1,6 +1,7 @@
 """The session loop's skeleton (spec 5.6.3): the seven phases of one session, in order.
 
-Market orders at no cost: one fills at its phase's raw price, and not on a bar that is not
+Market orders at no cost: one fills at its phase's raw price, moved against the order by
+`slippage_bps` where a preset sets it (5.6.15), and not on a bar that is not
 `traded`, that is halted all day, or that has no such price (5.6.5, 5.6.4), where it records a
 `blocked` event and carries over. What a phase does not do yet raises `NotImplementedError`
 where a run would otherwise go on wrongly, or is named in its function: the fill's `avg_cost`,
@@ -43,7 +44,7 @@ from nexusbt.execution import _orders as o
 from nexusbt.execution import _step
 from nexusbt.execution._knobs import refuse_unapplied
 from nexusbt.execution._orders import At, OrderEvent, OrderType, Purpose, Side, Status, Tif
-from nexusbt.execution._sizing import place, target_shares
+from nexusbt.execution._sizing import place, target_shares, truncated_shares
 
 if TYPE_CHECKING:
     from nexusbt.execution import SimConfig
@@ -532,7 +533,9 @@ def _blocked(code: int, at: At, session: SessionInputs, instrument: int) -> str 
 
 
 def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
-    """`open` or `close_fill`: the market orders of that phase, each at the phase's raw price."""
+    """`open` or `close_fill`: the market orders of that phase, each at the phase's raw price
+    x (1 +/- `slippage_bps` / 1e4), a buy or a cover + and a sale - (5.6.15). With
+    `cash_negative_allowed` a buy is not cut to the cash."""
 
     def run(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
         price = session.open_price if at is At.OPEN else session.close_price
@@ -546,6 +549,8 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
         qty = _step.fillable(*cells, np.where(block == 0, price, np.nan), session.session, at)
         side, unit = state.order_side, session.minor_unit
         buys, bought = (side == Side.BUY) & (qty > 0), None
+        slip = config.slippage_bps / 1e4
+        dearer, cheaper = price * (1 + slip), price * (1 - slip)
         order = _step.fill_order(side, state.order_purpose, of)
         events = []
         for row in (int(r) for r in order if due[r]):
@@ -563,22 +568,24 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                 over = int(qty[row]) - fills
                 if fills % int(session.lot[i]):
                     raise NotImplementedError("a sellable quantity that is no whole lot")
-            if buys[row]:  # 5.6.7: within the cash the sells before it have left
+            paid = dearer if side[row] in (Side.BUY, Side.BUY_TO_COVER) else cheaper
+            if buys[row] and not config.cash_negative_allowed:  # 5.6.7: within the cash left
                 if bought is None:
                     if state.cash_minor < 0:
                         raise NotImplementedError("a buy with cash below 0: blocked(collateral)")
                     bought = qty.copy()
-                    bought[buys] = _step.allocate(qty[buys], price[of[buys]], session.lot[of[buys]],
-                                                  of[buys], state.cash_minor, unit)  # fmt: skip
+                    at_cost, lots = dearer[of[buys]], session.lot[of[buys]]
+                    bought[buys] = _step.allocate(qty[buys], at_cost, lots, of[buys],
+                                                  state.cash_minor, unit)  # fmt: skip
                 fills = int(bought[row])
-            entry = int(_step.cash_amounts(side[[row]], np.array([fills]), price[[i]], unit)[0])
+            entry = int(_step.cash_amounts(side[[row]], np.array([fills]), paid[[i]], unit)[0])
             left, short = _state.book(state.cash_minor, entry)
-            if short:
+            if short and not config.cash_negative_allowed:
                 raise NotImplementedError("a cover beyond the cash: its allocation of 5.6.7")
             if fills:
                 state, event = o.fill(state, row, fills)
                 state = dataclasses.replace(state, cash_minor=left)
-                events.append(dataclasses.replace(event, price=float(price[i]), cash_minor=entry))
+                events.append(dataclasses.replace(event, price=float(paid[i]), cash_minor=entry))
             if over:  # the part above `sellable_qty` carries over, as one `blocked` event
                 still = Status(int(state.order_status[row]))
                 events.append(OrderEvent(seq, "blocked", "not_sellable", over, still,
@@ -586,7 +593,7 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
             elif fills < qty[row]:  # the part not bought is cancelled, not carried over
                 gone = int(qty[row]) - fills
                 state, event = o.qty_cancelled(state, row, gone, "insufficient_cash")
-                events.append(dataclasses.replace(event, price=float(price[i])))
+                events.append(dataclasses.replace(event, price=float(paid[i])))
         return state, events
 
     return run
@@ -655,11 +662,14 @@ def _decision(state: AccountState, session: SessionInputs, config: SimConfig) ->
     for row in _rows(state, Status.NEW, *_WAITING):
         state, event = o.end(state, row, Status.CANCELLED, "replaced")
         events.append(event)
-    if value > 0:
+    if value <= 0:
+        target = np.zeros(len(state.qty), np.int64)
+    elif config.sizing_rounding == "trunc_toward_zero":
+        target = truncated_shares(session.weight, value, session.mark, session.minor_unit,
+                                  config.cost_reserve_bps)  # fmt: skip
+    else:
         target = target_shares(session.weight, value, session.mark, session.lot,
                                session.minor_unit, config.cost_reserve_bps)  # fmt: skip
-    else:
-        target = np.zeros(len(state.qty), np.int64)
     oldest = -1 if config.max_age_sessions is None else config.max_age_sessions
     state = place(state, target, session.mark, session.session + 1, at=At[config.at.name],
                   tif=Tif[config.tif.upper()], max_age_sessions=oldest)  # fmt: skip

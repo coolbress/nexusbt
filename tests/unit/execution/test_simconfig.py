@@ -117,7 +117,8 @@ def test_unapplied_knob_stops_before_the_run() -> None:
     ]  # fmt: skip
     # Each of the notes' knobs alone; a knob the loop reads, set away from its default, runs.
     alone = {"max_participation": SimConfig(max_participation=0.1),
-             "slippage_bps": SimConfig(slippage_bps=5.0), "shorting": SimConfig(shorting=True),
+             "capacity_basis": SimConfig(capacity_basis="same_bar_volume"),
+             "shorting": SimConfig(shorting=True),
              "max_gross": SimConfig(max_gross=2.0),
              "tradability_rules": SimConfig(tradability_rules="zero_volume_only")}  # fmt: skip
     for name, config in alone.items():
