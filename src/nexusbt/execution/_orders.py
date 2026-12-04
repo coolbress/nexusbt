@@ -57,12 +57,13 @@ NO_ORDER = -1  # the `order_seq` of a decision's event, which no order has
 class OrderEvent:
     """What one call did to an order: `kind` is `fill`, `qty_cancelled`, `blocked` or a status
     name; `status` is the order's status after it. A fill the session loop made carries its
-    raw price and its cash entry in minor units; a quantity cancelled for lack of cash, the
-    price it was not bought at. A ruined sleeve's decision, which is skipped, records
-    `order_suppressed` (5.6.2, 5.6.7): `NO_ORDER`, no quantity, and `CANCELLED` in `status`,
-    since nothing was ordered. `quantities`: the order's requested, filled, cancelled and
-    remaining quantities after the event, which `orders.parquet` carries (5.9.1); `None` for
-    the decision's event, which belongs to no order (#921 Decisions, 7)."""
+    price (raw, unless a preset's slippage moved it) and its cash entry in minor units; a
+    quantity cancelled for lack of cash, the price it was not bought at. A ruined sleeve's
+    decision, which is skipped, records `order_suppressed` (5.6.2, 5.6.7): `NO_ORDER`, no
+    quantity, and `CANCELLED` in `status`, since nothing was ordered. `quantities`: the
+    order's requested, filled, cancelled and remaining quantities after the event, which
+    `orders.parquet` carries (5.9.1); `None` for the decision's event, which belongs to no
+    order (#921 Decisions, 7)."""
 
     order_seq: int
     kind: str
