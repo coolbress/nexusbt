@@ -21,11 +21,11 @@ checking a TDS package; `nx.run_pipeline` with the built-in factors over prices;
 backtest`; saved runs and `nexusbt rerun`; `nexusbt init`, `doctor` and `stubs`.
 Not built yet: costs, fundamentals, `nx.evaluate`, paper trading, `nexusbt
 bugreport` of a saved run, and the other `nexusbt` commands (`screen` among
-them). There is no release, and `nexusbt` on PyPI is a reserved name only: v1 is
-developed on synthetic data and published after it passes verification on real
-Korean and US data. The sections that later tickets add to this README
-(evaluating a factor, backtesting a strategy, Korea and the US together) are not
-here yet.
+them), which stop with `NotImplementedError`. There is no release, and `nexusbt`
+on PyPI is a reserved name only: v1 is developed on synthetic data and published
+after it passes verification on real Korean and US data. The sections that later
+tickets add to this README (evaluating a factor, backtesting a strategy, Korea
+and the US together) are not here yet.
 
 ## First five minutes
 
@@ -86,8 +86,8 @@ python examples/m1_screen.py
 
 For data of your own, `tds import csv MAPPING.yaml --out PKG` builds a package
 from CSV files; [the data standard](docs/tds/tds-v1.4.md), section 9.5, shows the
-mapping file. A package of the `tds:minimal-daily` profile, such as one of close
-prices only, serves analysis (screening among it), not `backtest`.
+mapping file. A package of close prices only, or of adjusted prices, serves
+analysis (screening among it), not `backtest`.
 
 ## Documentation
 

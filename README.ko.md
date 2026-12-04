@@ -17,15 +17,15 @@ NexusBT는 일봉으로 주식 팩터를 연구하는 오픈소스(Apache-2.0) �
 내장 팩터를 쓰는 `nx.run_pipeline`, 팩터 하나의 `nx.screen`, 그 얇은
 백테스트(`nx.backtest`와 `nexusbt backtest`), 저장된 실행과 `nexusbt rerun`,
 `nexusbt init`·`doctor`·`stubs`. 아직 없는 것: 비용, 재무 자료, `nx.evaluate`,
-모의 운용, 저장된 실행의 `nexusbt bugreport`, 나머지 `nexusbt` 명령(`screen`
-포함). 출시판이 없고, PyPI의 `nexusbt`는 이름만 예약해 두었다. v1은 합성
+모의 운용, 저장된 실행의 `nexusbt bugreport`, 그리고 `NotImplementedError`로
+멈추는 나머지 `nexusbt` 명령(`screen` 포함). 출시판이 없고, PyPI의 `nexusbt`는 이름만 예약해 두었다. v1은 합성
 자료로 개발하고 한국·미국 실자료 검증을 통과한 뒤 게시한다. 뒤 티켓들이 이
 README에 더할 절(팩터 하나 평가, 전략 하나 백테스트, 한국+미국 함께)은 아직
 넣지 않았다.
 
 ## 첫 5분
 
-아무것도 없는 상태에서 만든 자료로 백테스트 하나를 돌려 본다. `git`,
+처음부터 시작해, 지어낸 자료로 백테스트 하나를 돌려 본다. `git`,
 [uv](https://docs.astral.sh/uv/), bash나 zsh 셸(macOS나 Linux)이 필요하다.
 블록마다 그대로 붙여 넣는다. 먼저 원하는 폴더에서 코드를 받고 설치한다:
 
@@ -79,8 +79,8 @@ python examples/m1_screen.py
 
 자기 자료라면 `tds import csv MAPPING.yaml --out PKG`가 CSV 파일로 패키지를
 만든다. 매핑 파일은 [자료 표준](docs/tds/tds-v1.4.ko.md) 9.5절에 있다. 종가만
-담은 패키지처럼 `tds:minimal-daily` 프로파일인 패키지는 분석(스크리닝
-포함)에는 쓰지만 `backtest`에는 쓰지 못한다.
+담았거나 수정 가격을 담은 패키지는 분석(스크리닝 포함)에는 쓰지만
+`backtest`에는 쓰지 못한다.
 
 ## 문서
 
