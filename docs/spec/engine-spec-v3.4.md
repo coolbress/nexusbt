@@ -1829,8 +1829,8 @@ Allowed transitions: NEW→ACCEPTED|CANCELLED|REJECTED, ACCEPTED→TRIGGERED|PAR
 
 | Name | Event | Case | Section | First |
 |---|---|---|---|---|
-| `halted` | `blocked` | `bars.obs_status = halted`, or `tradability_daily.halted_full_day = true` | 5.6.5 | T3.4 |
-| `missing_bar` | `blocked` | `bars.obs_status = missing` | 5.6.5 | T3.4 |
+| `halted` | `blocked` | `bars.obs_status = halted`, or `tradability_daily.halted_full_day = true`; under `tradability_rules = zero_volume_only`, only a bar whose `obs_status` is `halted` and that gives neither a price nor a `volume`, the day's flag not read (decision 2026-12-05, #923) | 5.6.5 | T3.4 |
+| `missing_bar` | `blocked` | `bars.obs_status = missing`; under `tradability_rules = zero_volume_only`, instead any other bar that gives neither a price nor a `volume` (decision 2026-12-05, #923) | 5.6.5 | T3.4 |
 | `close_not_positive` | `blocked` | a close-phase order on a bar whose `close` is 0 or below, read as no price [#874] | 4.4 | |
 | `no_trade` | `blocked` | `bars.obs_status = no_trade`; or, under `tradability_rules = zero_volume_only`, a bar whose `volume` is 0 (decision 2026-12-05, #923) | 5.6.5 | |
 | `no_open` | `blocked` | `open` null, or read as no price (4.4), for an order due in the open phase | 5.6.4 | |

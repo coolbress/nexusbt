@@ -1830,8 +1830,8 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 
 | 이름 | 사건 | 경우 | 절 | 먼저 |
 |---|---|---|---|---|
-| `halted` | `blocked` | `bars.obs_status = halted`, 또는 `tradability_daily.halted_full_day = true` | 5.6.5 | T3.4 |
-| `missing_bar` | `blocked` | `bars.obs_status = missing` | 5.6.5 | T3.4 |
+| `halted` | `blocked` | `bars.obs_status = halted`, 또는 `tradability_daily.halted_full_day = true`. `tradability_rules = zero_volume_only`일 때는 `obs_status`가 `halted`이고 가격도 `volume`도 주지 않는 바만이며, 그날의 플래그는 읽지 않는다 (결정 2026-12-05, #923) | 5.6.5 | T3.4 |
+| `missing_bar` | `blocked` | `bars.obs_status = missing`. `tradability_rules = zero_volume_only`일 때는 이 대신, 가격도 `volume`도 주지 않는 그 밖의 바 (결정 2026-12-05, #923) | 5.6.5 | T3.4 |
 | `close_not_positive` | `blocked` | `close`가 0 이하라 가격 없음으로 읽은 봉의 종가 단계 주문 [#874] | 4.4 | |
 | `no_trade` | `blocked` | `bars.obs_status = no_trade`. 또는 `tradability_rules = zero_volume_only`일 때 `volume`이 0인 바 (결정 2026-12-05, #923) | 5.6.5 | |
 | `no_open` | `blocked` | 시가 단계 주문에서 `open`이 null이거나 가격 없음으로 읽힘(4.4) | 5.6.4 | |

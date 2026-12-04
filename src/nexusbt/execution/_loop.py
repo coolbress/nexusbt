@@ -533,20 +533,23 @@ def _blocked(code: int, at: At, session: SessionInputs, instrument: int) -> str 
 
 
 def _bar_codes(session: SessionInputs, price: _state.F64, config: SimConfig) -> _step.I8:
-    """Per instrument, `_step.bar_block`'s code. Under `zero_volume_only` (5.6.15) the bar's
-    state and the day's halt flag are not read: a volume of 0 is `no_trade`, and else only a
-    missing bar or price keeps an order from filling."""
+    """Per instrument, `_step.bar_block`'s code. Under `zero_volume_only` (5.6.15) the halt
+    rule is off: a volume of 0 is `no_trade`; a bar that gives neither a price nor a volume is
+    `missing_bar`, or `halted` where its row is marked so; a priced bar fills whatever its
+    state. The day's halt flag is not read. A volume above 0 without a price stays code 4."""
     n = len(price)
     status = np.zeros(n, np.int8) if session.obs_status is None else session.obs_status
-    halted = session.halted_full_day
-    flags = np.zeros(n, np.bool_) if halted is None else halted
     if config.tradability_rules == "on":
+        halted = session.halted_full_day
+        flags = np.zeros(n, np.bool_) if halted is None else halted
         return _step.bar_block(status, flags, price)
-    if session.volume is None:
+    volume = session.volume
+    if volume is None:
         raise AssertionError(f"session {session.session}: zero_volume_only without volumes")
-    read = np.where(status == -1, status, 0).astype(np.int8)  # no bar stays no bar
-    read = np.where(session.volume == 0, 1, read).astype(np.int8)  # 1: `no_trade`
-    return _step.bar_block(read, np.zeros(n, np.bool_), price)
+    unpriced = ~(np.isfinite(price) & (price > 0))
+    neither = unpriced & np.isnan(volume)
+    states = [volume == 0, neither & (status == 2), neither, unpriced]  # 2: `halted`
+    return np.select(states, [3, 1, 2, 4], 0).astype(np.int8)
 
 
 def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:

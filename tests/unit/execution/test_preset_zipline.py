@@ -129,14 +129,35 @@ def test_only_zero_volume_blocks() -> None:
         assert fills(due(120, 7, state, flag)) == filled, (state, flag)
     # A volume that is not given is not 0.
     assert fills(due(120, math.nan)) == filled
-    # Without a price and without volume 0, nothing says why: not built yet.
-    for state in (HALTED, MISSING):
-        with pytest.raises(NotImplementedError, match="at a close that is no price"):
-            due(math.nan, math.nan, state)
     # The default rules read the state, not the volume.
     default = replace(ZIPLINE, tradability_rules="on")
     assert fills(due(120, 0, config=default)) == filled
     assert [e.reason for _, e in due(120, 7, HALTED, config=default).events][-1] == "halted"
+
+
+def test_a_bar_without_price_and_volume_blocks_and_the_order_carries() -> None:
+    # Decision 4 (2026-12-05, #923): `missing_bar`, or `halted` where the row is marked so.
+    for state, reason in ((MISSING, "missing_bar"), (TRADED, "missing_bar"), (HALTED, "halted")):
+        blocked = due(math.nan, math.nan, state)
+        assert [(e.kind, e.reason, e.qty) for _, e in blocked.events] == [
+            ("ACCEPTED", None, 0), ("blocked", reason, 5_000)], state  # fmt: skip
+        assert blocked.state.cash_minor == 1_000_000
+    # D+2 has a price and a volume: the order fills there, at its close.
+    after = replace(session(3, [100, 50], [130, 50]), volume=np.array([1.0, 1.0]))
+    done = step_session(due(math.nan, math.nan, MISSING).state, after, ZERO_VOLUME)
+    assert fills(done) == [(Phase.CLOSE_FILL, 5_000, 130.065, -650_325)]
+    # The day's halt flag is a halt rule, and not read: the row's own mark alone is.
+    flagged = due(math.nan, math.nan, MISSING, flag=True)
+    assert [e.reason for _, e in flagged.events][-1] == "missing_bar"
+    # A volume of 0 stays `no_trade` (decision 1), a price or none.
+    assert [e.reason for _, e in due(math.nan, 0, HALTED).events][-1] == "no_trade"
+
+
+def test_a_bar_with_volume_and_no_price_still_stops() -> None:
+    # `close_not_positive` is T3.5a's: no other reason is recorded in its place (decision 4).
+    for close, state in ((math.nan, TRADED), (0.0, TRADED), (-1.0, TRADED), (math.nan, HALTED)):
+        with pytest.raises(NotImplementedError, match="at a close that is no price"):
+            due(close, 7, state)
 
 
 def opened_tiny(path: Path, *degrade: str) -> tuple[Snapshot, list[dt.date]]:
