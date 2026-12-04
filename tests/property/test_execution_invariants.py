@@ -1,6 +1,7 @@
-"""Spec 8.3's P-NAV, P-BRIDGE, P-QTY and P-QTY's integer ratios (INV-06, INV-18; T3.16a, #922)
-through the session loop on `_markets`' random markets, long only and without costs, flows or
-interest, which are not built.
+"""Spec 8.3's P-NAV, P-BRIDGE and P-QTY (INV-06, INV-18; T3.16a, #922) through the session
+loop on `_markets`' random markets, long only and without costs, flows or interest, which are
+not built. The rest of P-QTY calls the order table, with shorts, and the conversion of a
+holding and its ratio's rules directly.
 
 `test_P_BRIDGE_events_on_no_trade_days` (T3.22a, #917): X, in cents, is halted from the day
 after its last close, and share events and cash distributions take effect at random. Each
