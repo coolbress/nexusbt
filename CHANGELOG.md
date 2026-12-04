@@ -13,6 +13,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 - Initial skeleton
+- `examples/factors/momentum.py` (12-1 momentum) and `examples/strategies/mom_kr.py`, which
+  imports it and holds the top 5 KR names each month on the `init --demo` snapshot (#927).
+  Until ticket T3.11, many other numbers of names stop there with E18.
 - `@nx.filter(window=..., inputs=..., mask=None)` makes a Filter from a window function that
   returns bool `(n_alive,)` (#620). A cell is unknown where any cell of the instrument's input
   windows is NaN; a result of another dtype or shape is E8. It is called, hashed and checked
