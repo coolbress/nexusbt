@@ -171,13 +171,29 @@ def test_series_is_empty_with_no_decision() -> None:
     assert series(run_of(held(0, 1000)), targets({}), market()) == Series((), (), ())
 
 
+def four_kr(at: Path, start: dt.date) -> Path:
+    """A KR package of four names, `start` to 2019-03-29."""
+    return make_snapshot(
+        at, preset="small", markets=("KR",), n_kr=4, start=start, end=dt.date(2019, 3, 29)
+    )
+
+
 @pytest.fixture(scope="module")
-def flat(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def moving(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Moving prices over 2019's first quarter, shared: no test writes to it."""
+    return four_kr(tmp_path_factory.mktemp("moving") / "data", dt.date(2019, 1, 1))
+
+
+@pytest.fixture(scope="module")
+def long(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """As `moving`, from 2018: a period of more than a year. Shared: no test writes to it."""
+    return four_kr(tmp_path_factory.mktemp("long") / "data", dt.date(2018, 1, 1))
+
+
+@pytest.fixture(scope="module")
+def flat(tmp_path_factory: pytest.TempPathFactory, moving: Path) -> Path:
     """A KR package at 1,000 throughout with no corporate action: NAV moves by bookings."""
-    root = make_snapshot(
-        tmp_path_factory.mktemp("flat") / "data", preset="small", markets=("KR",), n_kr=4,
-        start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29),
-    )  # fmt: skip
+    root = shutil.copytree(moving, tmp_path_factory.mktemp("flat") / "data")
     data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
     files = {d["name"]: d["files"] for d in data["datasets"]}
     for name in ("bars_1d", "corporate_actions"):
@@ -230,14 +246,28 @@ def waiting(at: Path, kind: str, ex: dt.date, *earlier: Any, **terms: float) -> 
     return at
 
 
+def enter(folder: Path, patch: pytest.MonkeyPatch) -> Path:
+    """Makes `folder` the working folder, whose `runs/` the runs go to."""
+    family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
+    (folder / "nexusbt.toml").write_text(family, encoding="utf-8")
+    patch.chdir(folder)
+    patch.delenv("NEXUSBT_DATA_ROOT", raising=False)
+    return folder
+
+
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The working folder, whose `runs/` the test's runs go to."""
-    family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
-    (tmp_path / "nexusbt.toml").write_text(family, encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
-    return tmp_path
+    return enter(tmp_path, monkeypatch)
+
+
+@pytest.fixture(scope="module")
+def week(flat: Path, tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
+    """The first screen and the details of one `backtested(flat)`, for the tests that only
+    read them. Both are texts: the run's folder is not the reading test's."""
+    with pytest.MonkeyPatch.context() as patch:
+        enter(tmp_path_factory.mktemp("week"), patch)
+        done = backtested(flat)
+        return str(done), done.details()
 
 
 @nx.factor(window=2, inputs=[nx.Price.close])
@@ -934,8 +964,8 @@ def places(text: str) -> dict[str, str]:
     return found
 
 
-def test_headline_opens_the_first_screen_in_its_order(flat: Path, project: Path) -> None:
-    text = screen(flat)
+def test_headline_opens_the_first_screen_in_its_order(week: tuple[str, str]) -> None:
+    text = week[0]
     first, simulated, blank, *_ = text.splitlines()
     assert re.fullmatch(
         r"\w+ · 2019-01-07 → 2019-01-11 \(0\.0 y, 5 decisions\) · capital .*", first
@@ -946,19 +976,19 @@ def test_headline_opens_the_first_screen_in_its_order(flat: Path, project: Path)
     assert places(text)["details"] == "details   run.details() · nexusbt backtest … --full"
 
 
-def test_costs_not_included_line(flat: Path, project: Path) -> None:
-    assert "no costs and no statutory charges included" in places(screen(flat))["costs"]
+def test_costs_not_included_line(week: tuple[str, str]) -> None:
+    assert "no costs and no statutory charges included" in places(week[0])["costs"]
 
 
-def test_headline_costs_place_in_the_thin_backtest(flat: Path, project: Path) -> None:
-    costs = places(screen(flat))["costs"]
+def test_headline_costs_place_in_the_thin_backtest(week: tuple[str, str]) -> None:
+    costs = places(week[0])["costs"]
     assert costs.startswith(
         "costs     n/a (not built yet; available after ticket T3.8) · "
         "no costs and no statutory charges included · turnover ")  # fmt: skip
 
 
-def test_headline_places_not_built_take_the_not_built_form(flat: Path, project: Path) -> None:
-    got = places(screen(flat))
+def test_headline_places_not_built_take_the_not_built_form(week: tuple[str, str]) -> None:
+    got = places(week[0])
     soon = "n/a (not built yet; available after ticket {})"
     assert f"PSR(0) {soon.format('T3.13a')}" in got["trust"]
     assert f"candidates in the family: {soon.format('#860')}" in got["trust"]
@@ -966,61 +996,57 @@ def test_headline_places_not_built_take_the_not_built_form(flat: Path, project: 
     assert f"break-even: {soon.format('#841')}" in got["costs"]
 
 
-def test_headline_benchmark_and_excess_not_built(flat: Path, project: Path) -> None:
-    under = places(screen(flat))["return"]
+def test_headline_benchmark_and_excess_not_built(week: tuple[str, str]) -> None:
+    under = places(week[0])["return"]
     assert "benchmark n/a (not built yet; available after ticket T4.6)" in under
     assert "excess n/a (not built yet; available after ticket T4.12)" in under
     assert "over the period" not in under  # a unit belongs to a number, not to an n/a
 
 
 def test_headline_assumed_names_the_order_settlement_and_dividends(
-    flat: Path, project: Path
+    week: tuple[str, str],
 ) -> None:
-    assert places(screen(flat))["assumed"] == (
+    assert places(week[0])["assumed"] == (
         "assumed   market at next open · immediate settlement · dividends pre-withholding"
         " · no fill cap"
     )
 
 
-def test_fill_cap_place_reads_no_fill_cap(flat: Path, project: Path) -> None:
+def test_fill_cap_place_reads_no_fill_cap(week: tuple[str, str]) -> None:
     """3.9 rule 5 (#901): the headline's `assumed` and the details' `assumptions` both read
     `no fill cap` in the fill cap's place, after the settlement and before what the data
     added."""
-    done = backtested(flat)
-    assert places(str(done))["assumed"].endswith("· no fill cap")
-    (line,) = lined(done.details(), "assumptions")
+    head, details = week
+    assert places(head)["assumed"].endswith("· no fill cap")
+    (line,) = lined(details, "assumptions")
     assert " · immediate settlement · no fill cap · gross " in line
 
 
-def test_evaluation_label_is_research_data(flat: Path, project: Path) -> None:
-    assert "evaluation research data" in places(screen(flat))["trust"]
+def test_evaluation_label_is_research_data(week: tuple[str, str]) -> None:
+    assert "evaluation research data" in places(week[0])["trust"]
 
 
 def test_headline_trust_prints_the_sharpe_with_its_standard_error(
-    flat: Path, project: Path, tmp_path: Path
+    week: tuple[str, str], project: Path, moving: Path
 ) -> None:
     """Over 50 sessions of moving prices: `Sharpe {s} ± {se} (IID-based)`, and under one year it
     says so. (The `flat` package's prices do not move: its Sharpe has no variance.)"""
-    moving = make_snapshot(tmp_path / "moving", preset="small", markets=("KR",), n_kr=4,
-                           start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
     text = screen(moving, start="2019-01-07", end="2019-03-28")
     trust = places(text)["trust"].splitlines()[0]
     assert re.match(
         r"trust {5}Sharpe \S*\d+\.\d\d ± \d+\.\d\d \(IID-based\) · "
         r"under one year: \d+ sessions · PSR\(0\)", trust)  # fmt: skip
-    assert "Sharpe n/a (zero variance) ± n/a (T < 30)" in places(screen(flat))["trust"]
-    few = make_snapshot(tmp_path / "few", preset="small", markets=("KR",), n_kr=4,
-                        start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
-    short = screen(few, start="2019-01-07", end="2019-01-11")  # 4 returns: fewer than 30
+    assert "Sharpe n/a (zero variance) ± n/a (T < 30)" in places(week[0])["trust"]
+    short = screen(moving, start="2019-01-07", end="2019-01-11")  # 4 returns: fewer than 30
     assert "± n/a (T < 30) (IID-based)" in places(short)["trust"]
 
 
 def test_first_screen_prints_the_capital_and_marks_a_default(
-    flat: Path, project: Path, tmp_path: Path
+    flat: Path, week: tuple[str, str], project: Path, tmp_path: Path
 ) -> None:
     """#920 Decision 1 and its place (2026-12-02): the end of the first line, in the currency's
     form, marked `(default)` only where nobody chose it."""
-    first = screen(flat).splitlines()[0]
+    first = week[0].splitlines()[0]
     assert first.endswith(" · capital 1,000,000,000 KRW (default)")
     chosen = run(flat, capital=50_000_000)
     assert str(chosen).splitlines()[0].endswith(" · capital 50,000,000 KRW")
@@ -1031,7 +1057,7 @@ def test_first_screen_prints_the_capital_and_marks_a_default(
 
 
 def test_a_run_under_one_year_prints_the_period_return_not_a_cagr(
-    flat: Path, project: Path, tmp_path: Path
+    flat: Path, project: Path, long: Path
 ) -> None:
     """3.9 rule 8: no annualised figure anywhere on the screen; the form switches where the
     metrics' own CAGR status does, one year of calendar days."""
@@ -1040,8 +1066,6 @@ def test_a_run_under_one_year_prints_the_period_return_not_a_cagr(
     assert not re.search(r"CAGR|/yr", under)
     assert re.search(r"turnover \d+\.\dx over the period", under)
     assert "geom" not in under
-    long = make_snapshot(tmp_path / "long", preset="small", markets=("KR",), n_kr=4,
-                         start=dt.date(2018, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
     over = screen(long, start="2018-01-08", end="2019-03-28")
     assert re.search(r"return {4}CAGR \S*\d+\.\d%", over)
     assert "excess n/a (not built yet; available after ticket T4.12))" in over
@@ -1084,19 +1108,18 @@ def test_a_ruined_run_under_a_year_prints_its_turnover_of_the_period() -> None:
 
 
 def test_a_metric_with_no_value_prints_its_reason_never_nan_or_inf(
-    flat: Path, project: Path
+    flat: Path, week: tuple[str, str], project: Path
 ) -> None:
     """#920 Cases to cover 2 (#919 Decision 16): over a week at one price the returns are all
     0, and over one valuation date there is no return; the Sharpe, its `± se`, the CAGR and
     the volatility print the reason their metric's status gives, on the headline and in the
     details, and no `nan` or `inf` is printed."""
-    held = backtested(flat)
+    head, details = week  # the held week
     one = backtested(flat, "KR", None, start="2019-01-09", end="2019-01-09")
-    for done in (held, one):
-        for shown in (str(done), done.details()):
-            assert not re.search(r"\b(nan|inf)\b", shown, flags=re.IGNORECASE)
-    assert "Sharpe n/a (zero variance) ± n/a (T < 30) (IID-based)" in str(held)
-    assert re.search(r"^Sharpe\s+n/a \(zero variance\)$", held.details(), flags=re.MULTILINE)
+    for shown in (head, details, str(one), one.details()):
+        assert not re.search(r"\b(nan|inf)\b", shown, flags=re.IGNORECASE)
+    assert "Sharpe n/a (zero variance) ± n/a (T < 30) (IID-based)" in head
+    assert re.search(r"^Sharpe\s+n/a \(zero variance\)$", details, flags=re.MULTILINE)
     assert "Sharpe n/a (fewer than 2 returns) ± n/a (no return series) (IID-based)" in str(one)
     assert "CAGR n/a (one valuation date)" in str(one)
     for name in ("vol", "Sharpe"):
@@ -1175,31 +1198,29 @@ def test_details_and_full_print_the_details_after_the_headline(flat: Path, proje
     assert str(done).endswith("details   run.details() · nexusbt backtest … --full")
 
 
-def test_lines_not_built_counts_the_headline_and_the_details(flat: Path, project: Path) -> None:
+def test_lines_not_built_counts_the_headline_and_the_details(week: tuple[str, str]) -> None:
     """3.9 rule 1: `lines not built` is the places printed in the not-built form in the
     headline and the details together."""
-    done = backtested(flat)
-    text = str(done)
+    text, details = week
     said = int(re.search(r"lines not built (\d+)$", text.splitlines()[-2]).group(1))  # type: ignore[union-attr]
-    assert said == text.count("not built yet") + done.details().count("not built yet")
+    assert said == text.count("not built yet") + details.count("not built yet")
     assert said > text.count("not built yet")  # the details have places of their own
 
 
-def test_not_built_line_names_its_ticket(flat: Path, project: Path) -> None:
+def test_not_built_line_names_its_ticket(week: tuple[str, str]) -> None:
     """3.9's "a line not built yet": `n/a (not built yet; available after ticket {ticket})`,
     the ticket or, where none is cut, the issue; none is left without one."""
-    done = backtested(flat)
-    whole = str(done) + "\n" + done.details()
+    whole = week[0] + "\n" + week[1]
     forms = re.findall(r"not built yet[^)]*\)", whole)
     assert forms
     for form in forms:
         assert re.fullmatch(r"not built yet; available after ticket (T\d+\.\d+[a-z]?|#\d+)\)", form)
 
 
-def test_assumptions_pre_withholding_and_pre_tax(flat: Path, project: Path) -> None:
+def test_assumptions_pre_withholding_and_pre_tax(week: tuple[str, str]) -> None:
     """5.6.11 and 5.6.11a: the assumptions line says dividends are before withholding and
     before tax, and the cash item is 3.9's constant form."""
-    line = next(x for x in backtested(flat).details().splitlines() if x.startswith("assump"))
+    line = next(x for x in week[1].splitlines() if x.startswith("assump"))
     assert "cash earns 0% · dividends pre-withholding · pre-tax · immediate settlement" in line
     assert "no fill cap" in line
 
@@ -1213,9 +1234,11 @@ def test_cash_interest_not_built_when_a_rate_is_given(flat: Path, project: Path)
     assert "cash earns" not in line
 
 
-def test_the_period_line_carries_the_capital_words(flat: Path, project: Path) -> None:
+def test_the_period_line_carries_the_capital_words(
+    flat: Path, week: tuple[str, str], project: Path
+) -> None:
     """#920 Decision 2: the details' period line says the same words as the first line."""
-    period = next(x for x in backtested(flat).details().splitlines() if x.startswith("period "))
+    period = next(x for x in week[1].splitlines() if x.startswith("period "))
     assert " · base KRW · capital 1,000,000,000 KRW (default) · clock KR_close" in period
     given = {"defaults": {"capital": 50_000_000, "start": "2019-01-07", "end": "2019-01-11"}}
     chosen = next(x for x in backtested(flat, settings=given).details().splitlines()
@@ -1240,7 +1263,9 @@ def test_overridden_is_named_in_the_details_and_counted_in_the_headline(
     assert "overridden " not in str(plain).split("data      ")[1]  # k = 0 is left out
 
 
-def test_the_first_line_says_what_was_asked_where_it_differs(flat: Path, project: Path) -> None:
+def test_the_first_line_says_what_was_asked_where_it_differs(
+    flat: Path, week: tuple[str, str], project: Path
+) -> None:
     """#920 Decision 3: ` · asked from {start}`, ` · asked to {end}` or both, inside the
     parentheses, only where the request is not the period valued; a start on a Saturday is
     valued from the Monday."""
@@ -1252,7 +1277,7 @@ def test_the_first_line_says_what_was_asked_where_it_differs(flat: Path, project
     assert "5 decisions · asked from 2019-01-05) · capital" in first
     last = str(backtested(flat, start="2019-01-07", end="2019-01-12")).splitlines()[0]
     assert "5 decisions · asked to 2019-01-12) · capital" in last
-    same = str(backtested(flat)).splitlines()[0]
+    same = week[0].splitlines()[0]
     assert "asked" not in same  # given and equal to the period valued
     default = str(backtested(flat, start="2019-01-07", end="2019-01-11")).splitlines()[0]
     assert "asked" not in default
@@ -1332,11 +1357,9 @@ def test_orders_line_names_the_five_largest_reasons_and_none_when_all_filled() -
     )  # fmt: skip
 
 
-def test_the_orders_line_of_a_run_is_read_from_its_manifest(tmp_path: Path, project: Path) -> None:
+def test_the_orders_line_of_a_run_is_read_from_its_manifest(moving: Path, project: Path) -> None:
     """The details' `orders` line of a real run (moving prices, a capital too small for every
     buy): cash cut some orders, and the line is the manifest's `data.orders`, nothing else."""
-    moving = make_snapshot(tmp_path / "moving", preset="small", markets=("KR",), n_kr=4,
-                           start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
     given = {"defaults": {"capital": 10_000_000, "start": "2019-01-07", "end": "2019-03-28"}}
     done = backtested(moving, settings=given)
     found = done.manifest["data"]["orders"]
@@ -1524,7 +1547,7 @@ def lined(text: str, start: str) -> list[str]:
     return [x for x in text.splitlines() if x.startswith(start)]
 
 
-def test_checks_line_names_rows_not_checked(flat: Path, project: Path, tmp_path: Path) -> None:
+def test_checks_line_names_rows_not_checked(flat: Path, project: Path, moving: Path) -> None:
     """3.9 `checks` (#920 Decision 8): below `verify = full` the details say how many datasets
     of the package hold rows that were not read, the first two by name, `, …` for a third;
     the first screen does not carry it; at `full` there is no line. The line's own wording
@@ -1540,9 +1563,7 @@ def test_checks_line_names_rows_not_checked(flat: Path, project: Path, tmp_path:
     assert lined(read_at(flat, "schema").details(), "checks")[0].startswith(
         "checks       verify = schema · rows not checked in "
     )
-    plain = make_snapshot(tmp_path / "plain", preset="small", markets=("KR",), n_kr=4,
-                          start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
-    assert not lined(read_at(plain, "full").details(), "checks")  # `full` reads every row
+    assert not lined(read_at(moving, "full").details(), "checks")  # `full` reads every row
     from nexusbt.api._details import _checks
 
     some = {"unchecked": ["TDS-S001"], "check_level": "manifest"}
@@ -1557,7 +1578,7 @@ def test_checks_line_names_rows_not_checked(flat: Path, project: Path, tmp_path:
 
 
 def test_assumptions_count_the_inferred_calendar_rows(
-    flat: Path, project: Path, tmp_path: Path
+    flat: Path, week: tuple[str, str], project: Path, tmp_path: Path
 ) -> None:
     """3.9 `assumptions`, 4.4 step 5 (#884): a calendar that has rows inferred from bar dates
     says how many sessions are inferred and from which date to which, over those rows only;
@@ -1585,15 +1606,13 @@ def test_assumptions_count_the_inferred_calendar_rows(
     )
     (line,) = lined(backtested(root).details(), "assumptions")
     assert f" · {want}" in line
-    assert "inferred from bar dates" not in backtested(flat).details()
+    assert "inferred from bar dates" not in week[1]
 
 
-def test_headline_repeats_the_numbers_of_the_details(project: Path, tmp_path: Path) -> None:
+def test_headline_repeats_the_numbers_of_the_details(project: Path, long: Path) -> None:
     """3.9 rule 1: the headline's CAGR, maximum drawdown, Sharpe and turnover are the numbers
     the details print, to the digit, over a period of more than a year."""
-    root = make_snapshot(tmp_path / "long", preset="small", markets=("KR",), n_kr=4,
-                         start=dt.date(2018, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
-    done = backtested(root, "KR", None, start="2018-01-08", end="2019-03-22")
+    done = backtested(long, "KR", None, start="2018-01-08", end="2019-03-22")
     head, text = str(done), done.details()
 
     def one(pattern: str, where: str) -> str:
