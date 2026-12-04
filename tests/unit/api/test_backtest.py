@@ -34,6 +34,8 @@ from nexusbt.api._backtest import Series, series
 from nexusbt.api._prepare import prepare
 from nexusbt.api._record import masked_text
 from nexusbt.api._run import run_backtest
+from nexusbt.api._tables import decisions_table
+from nexusbt.data import table_value_hash
 from nexusbt.data._capabilities import FallbackRecord
 from nexusbt.execution import SimConfig, SimResult, StepResult, simulate
 from nexusbt.execution._orders import OrderEvent, Status
@@ -268,8 +270,9 @@ def test_a_run_returns_its_metrics_and_seals_its_files(flat: Path, project: Path
         "period_return", "cagr", "volatility", "sharpe", "sharpe_se", "max_drawdown", "turnover",
     ]  # fmt: skip
     files = {p.name for p in got.path.iterdir()}
-    assert files == {"manifest.json", "metrics.json", "targets.parquet", "orders.parquet",
-                     "account_events.parquet", "daily.parquet", "source", "SEALED"}  # fmt: skip
+    assert files == {"manifest.json", "metrics.json", "decisions.parquet", "targets.parquet",
+                     "orders.parquet", "account_events.parquet", "daily.parquet", "source",
+                     "SEALED"}  # fmt: skip
     table = pq.read_table(got.path / "targets.parquet")
     assert (set(table["stage"].to_pylist()), table.num_rows) == ({"risk"}, 15)
     manifest = got.manifest
@@ -632,6 +635,84 @@ def test_what_the_public_arguments_refuse(
     assert not (project / "runs").exists()
 
 
+@nx.factor(window=6, inputs=[nx.Price.close])
+def sixth_close(close: Any) -> Any:
+    return close[-1]
+
+
+def decisions(got: Any) -> pa.Table:
+    return pq.read_table(got.path / "decisions.parquet")
+
+
+def test_every_decision_of_the_schedule_has_a_row(flat: Path, project: Path) -> None:
+    """5.1.3, #1036 Decisions 1, 2, 4 and 6: a daily week is five decisions. A factor of six
+    sessions has no score on the first two, which select nothing and have a row all the same."""
+    got = run(flat, signal=sixth_close)
+    table = decisions(got)
+    assert table.column_names == [f.name for f in dataclasses.fields(nx.DecisionContext)]
+    ids = [f"KR:201901{day:02d}:KR_close" for day in (7, 8, 9, 10, 11)]
+    assert table["decision_id"].to_pylist() == ids
+    named = set(pq.read_table(got.path / "targets.parquet")["decision_id"].to_pylist())
+    assert named == set(ids[2:])  # every id of the targets is here, not the reverse
+    assert table.to_pylist()[0] == {
+        "decision_id": ids[0], "snapshot_id": got.manifest["snapshot_id"],
+        "snapshot_semantic_hash": got.manifest["snapshot_semantic_hash"], "sleeve_id": "KR",
+        "calendar_id": "XKRX", "session_date": dt.date(2019, 1, 7),
+        "decision_ts": dt.datetime(2019, 1, 7, 6, 30, tzinfo=dt.UTC), "clock": "KR_close",
+        "availability_policy": None, "scheduled": True, "anchor_decision_id": None,
+    }  # fmt: skip
+    assert table["availability_policy"].null_count == table["anchor_decision_id"].null_count == 5
+
+
+@pytest.mark.parametrize(("declared", "written"), [
+    ("next_session_open", "next_session_open"),
+    ("/srv/rules/late.csv", "<local path>"),  # a shareable file holds no path (5.9.3)
+    (["a", "b"], '["a", "b"]'),  # not a name: as tds.json writes it
+])  # fmt: skip
+def test_the_availability_policy_is_the_one_the_package_declares(
+    flat: Path, project: Path, declared: object, written: str
+) -> None:
+    root = shutil.copytree(flat, project / "declared")
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    data["policies"] = {"availability_default": declared}
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+    assert decisions(run(root))["availability_policy"].to_pylist() == [written] * 5
+
+
+def test_the_calendar_id_is_masked_as_the_manifests_is() -> None:
+    """5.9.3: `decisions.parquet` is a shareable file. No run reaches this yet, a calendar no
+    rules pack names being refused before it."""
+    day, at = dt.date(2019, 1, 7), dt.datetime(2019, 1, 7, 6, 30, tzinfo=dt.UTC)
+    grid = c.DecisionGrid("KR", "me/XKRX", "KR_close", day, day, (day,), (at,))
+    table = decisions_table(grid, "synth-0001", "0" * 64, None)
+    assert table["calendar_id"].to_pylist() == ["<local path>"]
+
+
+def test_the_decisions_hash_is_the_value_hash_of_the_table(flat: Path, project: Path) -> None:
+    """5.9.2, #1036 Decision 3: the same run gives the same hash; another period or another
+    clock gives another."""
+
+    def hashed(**given: Any) -> str:
+        got = run(flat, **given)
+        found = str(got.manifest["decision_contexts_hash"])
+        assert found == got.manifest["outputs"]["decisions.parquet"]["value_sha256"]
+        assert found == table_value_hash(decisions(got), ("decision_id",))
+        return found
+
+    first = hashed()
+    assert hashed() == first
+    assert hashed(end="2019-01-10") != first
+
+    two = make_snapshot(
+        project / "two", preset="small", markets=("KR", "US"), n_kr=4, n_us=3,
+        start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29),
+    )  # fmt: skip
+    manifests = [run(two).manifest, run(two, clock="US_close").manifest]
+    assert [m["clock"] for m in manifests] == ["KR_close", "US_close"]
+    assert manifests[0]["decision_contexts_hash"] != manifests[1]["decision_contexts_hash"]
+
+
 def test_nx_backtest_reruns_to_the_same_outputs(flat: Path, project: Path) -> None:
     (project / "mine.py").write_text(
         f"import nexusbt as nx\nnx.backtest({STRATEGY}, snapshot={str(flat)!r},\n"
@@ -646,6 +727,10 @@ def test_nx_backtest_reruns_to_the_same_outputs(flat: Path, project: Path) -> No
     before = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
     levels = (before["data"]["check_level"], again.manifest["data"]["check_level"])
     assert levels == ("manifest", "schema")  # a rerun reads higher, and says so
+    table = before["outputs"]["decisions.parquet"]  # the line is about this table too
+    assert set(table) == {"value_sha256", "physical_sha256"}
+    assert again.manifest["outputs"]["decisions.parquet"] == table
+    assert again.manifest["decision_contexts_hash"] == before["decision_contexts_hash"]
 
 
 def called(root: Path, **given: Any) -> Any:

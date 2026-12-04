@@ -88,6 +88,18 @@ def _shown(key: str, value: Any, default: Any = None) -> Any:
     return _shared(key, value, Place.DEFAULT, default)
 
 
+def availability_policy(policies: Mapping[str, Any] | None) -> str | None:
+    """`DecisionContext.availability_policy` (5.1.3; #1036 Decisions, 6): the package's
+    `policies.availability_default`, null where it declares none. `decisions.parquet` is a
+    shareable file, so it is masked as `policies.snapshot` is; a value that is no text, which
+    `tds.json`'s schema does not forbid, is written as JSON."""
+    declared = (policies or {}).get("availability_default")
+    if declared is None:
+        return None
+    shown = _shown("policies.snapshot", declared)
+    return shown if isinstance(shown, str) else json.dumps(shown, ensure_ascii=False)
+
+
 def _scalar(value: object) -> Any:
     """What JSON does not hold: a NumPy number or string is its own value. Anything else is
     refused, since what the masking cannot read it cannot mask."""
@@ -239,8 +251,8 @@ def manifest_fields(
               "cost_model": None, "cost_table_sha256": None, "delisting": None,
               "dividends": None,
               "corporate_actions": {"decimal_ratio": "literal"} if literal else None}  # fmt: skip
-    unmade = ("segments_touched", "decision_contexts_hash", "candidate_key", "observation_id",
-              "cohort_sha256", "study_id", "trial_counts")  # fmt: skip
+    unmade = ("segments_touched", "candidate_key", "observation_id", "cohort_sha256",
+              "study_id", "trial_counts")  # fmt: skip
     return {
         "annualisation": ANNUAL, "clock": config.resolved["clock"], "sleeves": sleeves,
         "resolved_defaults": dict(config.resolved) | {"sleeves": sleeves},

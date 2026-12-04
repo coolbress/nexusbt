@@ -269,9 +269,10 @@ def test_the_manifests_fields(tmp_path: Path) -> None:
     assert (got["params"], got["sim_config"]) == ({"n": 20}, sim)
     assert got["scenarios"] == {"run": False, "waits_for": "T3.13b"}
     assert got["config"]["defaults.capital"] == {"value": 5_000_000, "place": "backtest()"}
-    for unmade in ("segments_touched", "decision_contexts_hash", "candidate_key",
-                   "observation_id", "cohort_sha256", "study_id", "trial_counts"):  # fmt: skip
+    for unmade in ("segments_touched", "candidate_key", "observation_id", "cohort_sha256",
+                   "study_id", "trial_counts"):  # fmt: skip
         assert got[unmade] is None
+    assert "decision_contexts_hash" not in got  # the run's own, with its table (#1036)
     assert "validation" not in got  # 5.9.2: only beside a method other than linear
     assert '"none"' not in json.dumps({k: v for k, v in got.items() if k != "sim_config"
                                        and k != "config"})  # fmt: skip

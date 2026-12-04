@@ -8,6 +8,15 @@ from nexusbt.contracts import ID_COLUMN
 
 _S, _I, _F = pa.string(), pa.int64(), pa.float64()
 
+#: `decisions.parquet` (5.9.1): `DecisionContext`'s fields (5.1.3), one row a decision.
+DECISIONS = pa.schema([
+    ("decision_id", _S), ("snapshot_id", _S), ("snapshot_semantic_hash", _S), ("sleeve_id", _S),
+    ("calendar_id", _S), ("session_date", pa.date32()),
+    ("decision_ts", pa.timestamp("us", tz="UTC")), ("clock", _S), ("availability_policy", _S),
+    ("scheduled", pa.bool_()), ("anchor_decision_id", _S),
+])  # fmt: skip
+DECISIONS_KEY = ("decision_id",)
+
 #: `orders.parquet` (5.9.1 [11.6]): one row an order event, and one a decision's
 #: `order_suppressed`, which belongs to no order (#921 Decisions, 7).
 ORDERS = pa.schema([

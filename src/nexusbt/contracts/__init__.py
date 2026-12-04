@@ -351,7 +351,7 @@ class DecisionContext:
     session_date: dt.date  # session date of the schedule calendar
     decision_ts: dt.datetime  # UTC
     clock: str
-    availability_policy: str  # tds.json policies.availability_default
+    availability_policy: str | None  # tds.json policies.availability_default; None: not declared
     scheduled: bool  # is the decision on the schedule (False for a screen preview)
     anchor_decision_id: str | None  # where the target-state recursion starts; None: not used
 
