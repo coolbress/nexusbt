@@ -73,11 +73,13 @@ def test_cash_below_zero_cuts_no_order() -> None:
     assert fills(two) == [(Phase.CLOSE_FILL, 5_836, 119.94, 699_970),
                           (Phase.CLOSE_FILL, 9_994, 60.03, -599_940)]  # fmt: skip
     assert two.state.cash_minor == -100_570
-    # With cash already below 0 a buy still fills.
-    again = step_session(two.state, session(4, [100, 50], [120, 60], [1.0, 0]), ZIPLINE)
-    done = step_session(again.state, session(5, [100, 50], [120, 60]), ZIPLINE)
-    assert done.state.cash_minor < 0
-    assert done.state.order_remaining_qty.sum() == 0
+    # A buy with cash already below 0 and no sale before it: X stays at 10,000
+    # (int(1.2008 x 999,400 / 120)), Y is int(0.1 x 999,400 / 50) = 1,998.
+    more = step_session(d.state, session(2, [100, 50], [120, 50], [1.2008, 0.1]), ZIPLINE)
+    assert more.state.cash_minor == -200_600
+    bought = step_session(more.state, session(3, [100, 50], [120, 60]), ZIPLINE)
+    assert fills(bought) == [(Phase.CLOSE_FILL, 1_998, 60.03, -119_940)]
+    assert bought.state.cash_minor == -320_540
 
 
 def test_an_unknown_rounding_is_refused() -> None:
