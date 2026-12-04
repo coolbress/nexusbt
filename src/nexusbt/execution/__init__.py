@@ -93,3 +93,6 @@ class SimConfig:
     def __post_init__(self) -> None:
         if not 0 <= self.cost_reserve_bps <= 500:  # 3.11's range of the key
             raise ValueError(f"cost_reserve_bps is {self.cost_reserve_bps}: use 0 to 500")
+        if self.sizing_rounding not in ("floor_lot", "trunc_toward_zero"):  # appendix C's two
+            raise ValueError(f"sizing_rounding is {self.sizing_rounding!r}: use 'floor_lot' or"
+                             " 'trunc_toward_zero'")  # fmt: skip
