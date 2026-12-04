@@ -13,21 +13,81 @@ evaluation, a backtest, today's screen and a paper book. Korean translation:
 
 ## Status
 
-The first milestone (M1) is being built. Next comes M1b, a thin backtest that
-runs end to end (one market, long only, no costs), which brings `nx.backtest`
-and the `backtest` command before factor evaluation (M2). On `main` today, on
-synthetic data:
-the `tds` checker and its CSV import; opening and checking a TDS package;
-`nx.run_pipeline` with the built-in factors over prices; `nx.screen` of a
-factor; saved runs and `nexusbt rerun`; `nexusbt init`, `doctor` and `stubs`.
-Not built yet: fundamentals, `nx.evaluate`, `nx.backtest`, paper trading,
-`nexusbt bugreport` of a saved run, and every other `nexusbt` command (`screen`
-and `backtest` among them), which stops with `NotImplementedError`. There is no
-release, and `nexusbt` on PyPI is a reserved name only: v1 is developed on
-synthetic data and published after it passes verification on real Korean and
-US data. The commands that later tickets add to this README ("first five
-minutes", evaluating a factor, backtesting a strategy, Korea and the US
-together) are not here yet.
+The first milestones are being built: M1 (data, factors, screening) and M1b, a
+thin backtest that runs end to end (one market, long only, no costs). On `main`
+today, on synthetic data: the `tds` checker and its CSV import; opening and
+checking a TDS package; `nx.run_pipeline` with the built-in factors over prices;
+`nx.screen` of a factor; that thin backtest, as `nx.backtest` and `nexusbt
+backtest`; saved runs and `nexusbt rerun`; `nexusbt init`, `doctor` and `stubs`.
+Not built yet: costs, fundamentals, `nx.evaluate`, paper trading, `nexusbt
+bugreport` of a saved run, and the other `nexusbt` commands (`screen` among
+them), which stop with `NotImplementedError`. There is no release, and `nexusbt`
+on PyPI is a reserved name only: v1 is developed on synthetic data and published
+after it passes verification on real Korean and US data. The sections that later
+tickets add to this README (evaluating a factor, backtesting a strategy, Korea
+and the US together) are not here yet.
+
+## First five minutes
+
+A backtest on made-up data, from nothing. You need `git`,
+[uv](https://docs.astral.sh/uv/) and a bash or zsh shell (macOS or Linux); paste
+each block as it is. First, get the code and install it, in a folder of your
+choice:
+
+```bash
+git clone https://github.com/coolbress/nexusbt
+uv sync --locked --project nexusbt
+```
+
+Then, in the same folder: make a working folder beside the clone, write a demo
+snapshot (synthetic KR and US data) into it, look at it, backtest the momentum
+strategy [`examples/strategies/mom_kr.py`](examples/strategies/mom_kr.py), and
+run that saved run again:
+
+```bash
+mkdir nexusbt-demo
+cp -R nexusbt/examples nexusbt-demo/
+cd nexusbt-demo
+source ../nexusbt/.venv/bin/activate
+nexusbt init --demo
+nexusbt doctor
+nexusbt backtest examples/strategies/mom_kr.py
+nexusbt rerun "$(ls runs | grep backtest-mom_kr | tail -n 1)"
+```
+
+`backtest` prints its first screen: the period, the return and drawdown, what is
+not computed yet (`n/a`), what was assumed, and last `run <id>`, the folder it
+saved under `runs/`. `rerun` ends with `outputs identical (value, physical)`: the
+same values and the same bytes. A `DataProfileWarning [E30] pins` is expected
+here and stops nothing. The data is synthetic, so the figures say nothing about
+momentum.
+
+**Before you change the strategy:** its two numbers (5 names, an average traded
+value above KRW 40 billion) are not a recommendation. They were chosen so that
+the run reaches the end of the demo snapshot. With other numbers or another
+universe a run may stop partway, usually with error `E18`: the engine cannot yet
+value a stock you hold when it is delisted and its exit value is `estimated` or
+`unobserved` (ticket T3.11). It can also stop with `E18` on a revised dividend,
+or with a Python traceback where an exit value is published late
+([#1052](https://github.com/coolbress/nexusbt/issues/1052)).
+
+### Next steps
+
+In the same shell and folder: build a small synthetic snapshot of your own, check
+it with `tds check`, and screen with a factor
+([`examples/m1_screen.py`](examples/m1_screen.py), which makes its own data in a
+temporary folder):
+
+```bash
+python -m nexusbt.testing.synth --preset tiny --out snap
+tds check snap --level full
+python examples/m1_screen.py
+```
+
+For data of your own, `tds import csv MAPPING.yaml --out PKG` builds a package
+from CSV files; [the data standard](docs/tds/tds-v1.4.md), section 9.5, shows the
+mapping file. A package of close prices only, or of adjusted prices, serves
+analysis (screening among it), not `backtest`.
 
 ## Documentation
 
