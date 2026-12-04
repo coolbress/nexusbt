@@ -39,6 +39,8 @@ versions follow [Semantic Versioning](https://semver.org/).
   to #820.
 
 ### Changed
+- The first screen's `{n} decisions` counts the rows of `decisions.parquet`, decisions that
+  selected nothing among them, and no longer the decisions `targets.parquet` names (#1058).
 - Packages written now name `tds_draft = 2026-11-28` (TDS 10.5, #874), and one naming
   2026-11-27 opens with the warning TDS-M017; no hash changes.
 - A package's semantic hash no longer covers `editions` or `roll_rules` (TDS 4.5, #752's 12e),

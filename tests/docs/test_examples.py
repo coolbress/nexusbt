@@ -41,6 +41,8 @@ def test_mom_kr_backtest_runs(tmp_path: Path) -> None:
     # the demo snapshot's last session: the run did not end early
     assert lines[0].startswith("mom_kr · ")
     assert " → 2019-12-30 (" in lines[0]
+    # every month end of the period, the first year's empty decisions too (3.9, #1058)
+    assert ", 59 decisions)" in lines[0]
     assert any(line.startswith("return    CAGR ") for line in lines)
     run_id = lines[-1].removeprefix("run ")
     folder = tmp_path / "runs" / run_id

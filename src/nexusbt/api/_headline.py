@@ -1,5 +1,5 @@
 """The headline of a Run's first screen (spec 3.9; T3.13d, #920; #870, #901): what a person
-reads first. It repeats numbers the Run holds (`metrics`, the manifest, `targets.parquet`) and
+reads first. It repeats numbers the Run holds (`metrics`, the manifest, `decisions.parquet`) and
 adds none, except those 3.9 names: the run's years and decisions, the Sharpe's standard error
 and `lines not built`. A place whose source is not built yet is printed in the not-built form,
 never left out (3.9, #858)."""
@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
-import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from nexusbt.api._text import count, decimals, figure, money, not_built
@@ -41,9 +40,9 @@ def _later(place: str) -> str:
 
 
 def _decisions(path: Path) -> int:
-    """The decisions of the run, as `targets.parquet` holds them."""
-    column = pq.read_table(path / "targets.parquet", columns=["decision_id"])["decision_id"]
-    return int(pc.count_distinct(column).as_py())
+    """The decisions of the run's schedule, one a row of `decisions.parquet` (3.9, #1058): one
+    that selected nothing, which `targets.parquet` does not name, is counted too."""
+    return int(pq.read_metadata(path / "decisions.parquet").num_rows)
 
 
 def _name(manifest: Mapping[str, Any]) -> str:
