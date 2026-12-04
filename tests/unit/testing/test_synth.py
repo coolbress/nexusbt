@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import csv
 import datetime as dt
 import inspect
+import io
 import json
 import math
 import os
@@ -628,10 +630,7 @@ def test_reverse_split_makes_factor_non_monotonic(small: Path, small_checked: st
 
 
 def test_revisions_and_cancellations_present(
-    small: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+    small: Path, short_validated: tuple[Path, str]
 ) -> None:
     actions = rows(small, "corporate_actions")
     by_id = {r["event_id"]: r for r in actions}
@@ -658,10 +657,8 @@ def test_revisions_and_cancellations_present(
     assert {r["instrument_id"][:3] for r in dividends if r["ts_terms_available"]} == {"KR:"}
     assert 30 <= min(late) <= max(late) <= 61  # 30~60 days after the ex-date's close
     # the done line, on a short `small` (#475): it too revises and cancels
-    capsys.readouterr()
-    validate_short(monkeypatch, tmp_path / "cli")
-    printed = capsys.readouterr().out
-    assert applied(tmp_path / "cli") == resolved(tmp_path / "cli")
+    out, printed = short_validated
+    assert applied(out) == resolved(out)
     assert re.search(r"^corporate_actions revisions [1-9]\d*, cancellations [1-9]", printed, re.M)
 
 
@@ -893,10 +890,22 @@ def first_versions(package: Path) -> dict[tuple[str, dt.date], str]:
             for r in rows(package, "corporate_actions") if r["revision_of"] is None}  # fmt: skip
 
 
-def test_injected_event_overrides_random(tmp_path: Path, tiny: Path) -> None:
+#: `small`'s rules on twenty KR names over 2019.
+KR_SHORT: dict[str, Any] = {"markets": ("KR",), "start": dt.date(2019, 1, 2), "n_kr": 20}
+
+
+@pytest.fixture(scope="module")
+def kr_short(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The KR_SHORT package as drawn, nothing injected; shared, no test writes to it."""
+    path = make_snapshot(tmp_path_factory.mktemp("kr_short") / "p", **KR_SHORT)
+    SHARED.add(path)
+    return path
+
+
+def test_injected_event_overrides_random(tmp_path: Path, tiny: Path, kr_short: Path) -> None:
     # spec 4.8 EventSpec: on its day the injected event replaces that instrument's random one
-    short: dict[str, Any] = {"markets": ("KR",), "start": dt.date(2019, 1, 2), "n_kr": 20}
-    drawn = first_versions(make_snapshot(tmp_path / "a", **short))
+    short = KR_SHORT
+    drawn = first_versions(kr_short)
     (iid, day) = next(key for key, kind in sorted(drawn.items()) if kind == "cash_dividend")
     split = {"dataset": "corporate_actions", "kind": "split", "instrument_id": iid,
              "ex_date": day.isoformat(), "ratio_new_per_old": 2.0}  # fmt: skip
@@ -961,7 +970,7 @@ def exit_agrees(package: Path, iid: str) -> dict[str, Any]:
     return out
 
 
-def test_injected_delisting_ends_the_listing(tmp_path: Path) -> None:
+def test_injected_delisting_ends_the_listing(tmp_path: Path, kr_short: Path) -> None:
     # #300, spec 4.8 EventSpec: no bar from the exit on, one delistings row with that exit
     exit_ = {"dataset": "delistings", "instrument_id": "KR:T00003", "exit_date": "2020-03-02"}
     out = exit_agrees(make_snapshot(tmp_path / "t", preset="tiny", events=[exit_]), "KR:T00003")
@@ -974,8 +983,8 @@ def test_injected_delisting_ends_the_listing(tmp_path: Path) -> None:
              if r[ID] == "KR:T00002"]  # fmt: skip
     assert spans == [(dt.date(2020, 1, 2), exit_agrees(renamed, "KR:T00002")["exit_date"])]
     # small: the given columns as given, the rest by 4.8 (6); an exit later than the drawn one
-    short: dict[str, Any] = {"markets": ("KR",), "start": dt.date(2019, 1, 2), "n_kr": 20}
-    drawn = rows(make_snapshot(tmp_path / "a", **short), "delistings")
+    short = KR_SHORT
+    drawn = rows(kr_short, "delistings")
     iid = drawn[0]["instrument_id"]
     given = exit_ | {"instrument_id": iid, "exit_date": "2019-12-02", "ret_policy": -0.25,
                      "exit_value_status": "estimated",
@@ -1001,10 +1010,10 @@ def clear_day(package: Path) -> tuple[str, dt.date]:
                 and (c[ID], c["session_date"]) not in ex)  # fmt: skip
 
 
-def test_injected_halt_blanks_its_bar(tmp_path: Path) -> None:
+def test_injected_halt_blanks_its_bar(tmp_path: Path, kr_short: Path) -> None:
     # #300: a full-day halt on a KR session, as 4.8 (5) makes them
-    short: dict[str, Any] = {"markets": ("KR",), "start": dt.date(2019, 1, 2), "n_kr": 20}
-    iid, day = clear_day(make_snapshot(tmp_path / "a", **short))
+    short = KR_SHORT
+    iid, day = clear_day(kr_short)
     halt = {"dataset": "tradability_daily", ID: iid, "session_date": day.isoformat(),
             "halted_full_day": True}  # fmt: skip
     package = make_snapshot(tmp_path / "b", **short, events=[halt])
@@ -1019,7 +1028,9 @@ def test_injected_halt_blanks_its_bar(tmp_path: Path) -> None:
     assert applied(package) == resolved(package)
 
 
-def test_injected_exits_and_halts_are_refused_with_the_reason(tmp_path: Path) -> None:
+def test_injected_exits_and_halts_are_refused_with_the_reason(
+    tmp_path: Path, kr_short: Path
+) -> None:
     # #300 Decisions: what is not injected, and 4.8 (5)'s sessions kept free of halts
     exit_ = {"dataset": "delistings", ID: "KR:T00003", "exit_date": "2020-03-02"}
     halt = {"dataset": "tradability_daily", ID: "KR:T00003", "session_date": "2020-03-02",
@@ -1041,8 +1052,7 @@ def test_injected_exits_and_halts_are_refused_with_the_reason(tmp_path: Path) ->
             make_snapshot(tmp_path / "x", **opts, events=[spec])
     with pytest.raises(ValueError, match="two injected exits"):
         make_snapshot(tmp_path / "x", preset="tiny", events=[exit_, exit_])
-    short: dict[str, Any] = {"markets": ("KR",), "start": dt.date(2019, 1, 2), "n_kr": 20}
-    plain = make_snapshot(tmp_path / "a", **short)
+    short, plain = KR_SHORT, kr_short
     action = next(r for r in rows(plain, "corporate_actions") if r["status"] == "effective")
     before = max(b["session_date"] for b in rows(plain, "bars")
                  if b[ID] == action[ID] and b["session_date"] < action["ex_date"])  # fmt: skip
@@ -1069,10 +1079,18 @@ DROPS_CORE = {"no_ohlc": True,
 
 
 @pytest.fixture(scope="module")
-def us_dividend_before_split(tmp_path_factory: pytest.TempPathFactory) -> list[dict[str, Any]]:
+def short_plain(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The SHORT package as drawn, nothing injected or degraded; shared, no test writes to it."""
+    path = make_snapshot(tmp_path_factory.mktemp("plain") / "p", **SHORT)
+    SHARED.add(path)
+    return path
+
+
+@pytest.fixture(scope="module")
+def us_dividend_before_split(short_plain: Path) -> list[dict[str, Any]]:
     """A US cash dividend injected 5 sessions before the first drawn US split, of the same
     instrument, so a split-adjusted amount differs from the raw one."""
-    plain = make_snapshot(tmp_path_factory.mktemp("plain") / "p", **SHORT)
+    plain = short_plain
     split = next(r for r in rows(plain, "corporate_actions")
                  if r[ID].startswith("US:") and r["kind"] == "split")  # fmt: skip
     days = sorted(b["session_date"] for b in rows(plain, "bars") if b[ID] == split[ID])
@@ -1148,11 +1166,23 @@ def validate_short(monkeypatch: pytest.MonkeyPatch, out: Path, *more: str) -> No
     assert main(["--preset", "small", "--out", str(out), "--validate", *more]) == 0
 
 
+@pytest.fixture(scope="module")
+def short_validated(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
+    """What `validate_short` with no further argument writes and prints, run once for the
+    tests that only read both."""
+    out = tmp_path_factory.mktemp("validated") / "cli"
+    printed = io.StringIO()
+    with pytest.MonkeyPatch.context() as patch, contextlib.redirect_stdout(printed):
+        validate_short(patch, out)
+    SHARED.add(out)
+    return out, printed.getvalue()
+
+
 def test_exact_ratios_present(
     small: Path,
     small_checked: str,
+    short_validated: tuple[Path, str],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     # 4.8 (4) [V31-01]: every share event has its exact ratio, the others none
@@ -1169,25 +1199,28 @@ def test_exact_ratios_present(
     # [V31-04]: every distribution's exit says if it counts
     assert warned(small_checked, "A011") == 0
     # the done line, on a short `small`: the counts are those of the rows it wrote
-    validate_short(monkeypatch, tmp_path / "cli")
-    written = rows(tmp_path / "cli", "corporate_actions")
-    last = {r[ID]: r["last_trading_date"] for r in rows(tmp_path / "cli", "delistings")}
+    out, printed = short_validated
+    written = rows(out, "corporate_actions")
+    last = {r[ID]: r["last_trading_date"] for r in rows(out, "delistings")}
     n = sum(r["ratio_num"] is not None for r in written)
     k = sum(r["kind"] == "return_of_capital" and r["ex_date"] > last[r[ID]] for r in written)
     assert n > 0
     assert k > 0
     line = f"exact ratios: {n}, distributions before delisting: {k}, off-grid rows: 0"
-    assert line in capsys.readouterr().out.splitlines()
+    assert line in printed.splitlines()
     assert main(["--preset", "tiny", "--out", str(tmp_path / "tiny"), "--validate"]) == 0
     line = "exact ratios: 0, distributions before delisting: 0, off-grid rows: no grid information"
     assert line in capsys.readouterr().out.splitlines()
 
 
 def test_volume_in_lots_triggers_V011(  # noqa: N802 - the ticket's test name
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    short_plain: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     # 4.8 (3), (11a), F-16 [V31-16]: value traded in shares, KR volume in lots of 100
-    plain = make_snapshot(tmp_path / "plain", **SHORT)
+    plain = short_plain
     bars = read(plain, "bars_1d").to_pylist()
     for b in bars:
         halted = b["obs_status"] == "halted"
