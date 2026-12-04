@@ -117,7 +117,8 @@ def run_backtest(
         )
         said_e30: list[str] = []  # the E30 lines this run says, its warnings (6.6 (c))
         dropped = dropped_rows(opened, set(left), said_e30)  # one E30 (4.4 step 5, #866)
-        view = market_view(opened, market, grid.start, grid.end)
+        read_volume = got.knobs.tradability_rules == "zero_volume_only"
+        view = market_view(opened, market, grid.start, grid.end, volume=read_volume)
         no_price = no_price_rows(opened, set(left) | view.no_price, said_e30)  # (4.4, #874)
         start = AccountState.start(len(view.instruments), got.capital)
         result = simulate(found, view, got.knobs, start, None)

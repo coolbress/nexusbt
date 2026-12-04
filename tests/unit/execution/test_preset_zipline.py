@@ -4,6 +4,7 @@ every expected number is written by hand from 5.6.15's table."""
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 from dataclasses import replace
 from pathlib import Path
@@ -12,8 +13,8 @@ import numpy as np
 import pytest
 
 from nexusbt.accounting import AccountState
-from nexusbt.contracts import ExecutionAtPolicy, Phase, SessionInputs
-from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
+from nexusbt.contracts import CapabilityError, ExecutionAtPolicy, Phase, SessionInputs
+from nexusbt.data import CapabilityRequest, DataConfig, Snapshot, market_view, open_snapshot
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution._feed import Feed
 from nexusbt.execution._sizing import target_shares, truncated_shares
@@ -138,12 +139,24 @@ def test_only_zero_volume_blocks() -> None:
     assert [e.reason for _, e in due(120, 7, HALTED, config=default).events][-1] == "halted"
 
 
-def test_the_runner_gives_the_loop_the_bars_volume(tmp_path: Path) -> None:
-    root = make_snapshot(tmp_path / "s", preset="tiny", markets=("KR",))
+def opened_tiny(path: Path, *degrade: str) -> tuple[Snapshot, list[dt.date]]:
+    root = make_snapshot(path, preset="tiny", markets=("KR",), degrade=list(degrade))
     needed = CapabilityRequest(frozenset({"backtest"}))
     opened = open_snapshot(DataConfig(path=root), required=needed)
-    days = opened.calendar("KR").dates.astype("datetime64[D]").tolist()
-    view = market_view(opened, "KR", days[0], days[-1])
+    return opened, opened.calendar("KR").dates.astype("datetime64[D]").tolist()
+
+
+def test_a_run_without_the_preset_reads_no_volume(tmp_path: Path) -> None:
+    # A package whose bars hold no volume backtests as before; the preset's rule cannot.
+    opened, days = opened_tiny(tmp_path / "s", "no_volume")
+    assert market_view(opened, "KR", days[0], days[-1]).volume is None
+    with pytest.raises(CapabilityError, match=r"Price\.volume is not in snapshot"):
+        market_view(opened, "KR", days[0], days[-1], volume=True)
+
+
+def test_the_runner_gives_the_loop_the_bars_volume(tmp_path: Path) -> None:
+    opened, days = opened_tiny(tmp_path / "s")
+    view = market_view(opened, "KR", days[0], days[-1], volume=True)
     block = opened.market_block("KR", ("volume",), opened.calendar("KR").dates)
     assert view.volume is not None
     np.testing.assert_array_equal(view.volume, block.values["volume"])
