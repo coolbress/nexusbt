@@ -15,15 +15,18 @@ from typing import Any
 
 import pyarrow as pa
 import pyarrow.compute as pc
-import pyarrow.parquet as pq
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import nexusbt as nx
+from nexusbt.accounting import AccountState
 from nexusbt.api import _inputs, schema_registry
 from nexusbt.api._prepare import prepare
-from nexusbt.api._run import run_backtest
+from nexusbt.data import every, market_view
+from nexusbt.execution import step_session
+from nexusbt.execution._feed import Feed
+from nexusbt.execution._simulate import weights
 from nexusbt.factors import SMA, Returns
 from nexusbt.testing.synth import make_snapshot
 from property._future import cut_after
@@ -80,16 +83,31 @@ def targets(package: Path, folder: Path, asked: nx.Strategy, start: dt.date,
     return found.table
 
 
-def backtest(package: Path, folder: Path, signal: str, start: dt.date,
-             end: dt.date) -> tuple[pa.Table, list[tuple[Any, ...]]]:  # fmt: skip
-    """A saved run's targets, and each order as its decision made it."""
+def through(package: Path, folder: Path, signal: str, start: dt.date, end: dt.date,
+            last: dt.date) -> tuple[pa.Table, list[tuple[Any, ...]], int]:  # fmt: skip
+    """The targets of a run to `end`, its order table after the session `last`, that session's
+    decision made, and `last`'s calendar position. The loop's own steps: `simulate` does not
+    run the decision of a run's last session (5.6.14), which is the one at τ here."""
+    asked = strategy(signal)
     with project(folder):
-        saved = run_backtest(strategy(signal), given_(package, start, end), {}).path
-        assert saved is not None
-        table = pq.read_table(saved / "targets.parquet")
-        orders = pq.read_table(saved / "orders.parquet").to_pylist()
-    cells = ("decision_id", "instrument_id", "side", "requested_qty", "decision_price")
-    return table, [tuple(r[c] for c in cells) for r in orders if r["event_kind"] == "created"]
+        got = prepare(asked, given_(package, start, end), {})
+        found, _ = _inputs.targets(
+            asked, got.snapshot, got.config, got.grid, got.params, schema_registry
+        )
+        view = market_view(got.snapshot, got.market, got.grid.start, got.grid.end)
+        decided, feed = weights(found, view), Feed(view)
+        state = AccountState.start(len(view.instruments), got.capital)
+        stop = view.calendar.index(last)
+        for t in range(view.first, stop + 1):
+            result = step_session(state, feed.inputs(t, state, decided.get(t)), got.knobs)
+            feed.seen(result)
+            state = result.state
+    # by instrument id: the longer run's market block may hold a name the shorter one's lacks
+    names = [view.instruments[i] for i in state.order_instrument_idx.tolist()]
+    orders = zip(state.order_eligible_from_session.tolist(), names, state.order_side.tolist(),
+                 state.order_requested_qty.tolist(), state.order_decision_price.tolist(),
+                 strict=True)  # fmt: skip
+    return found.table, list(orders), stop
 
 
 def sessions(package: Path) -> list[dt.date]:
@@ -111,42 +129,43 @@ def test_P_FUT_targets_and_orders(  # noqa: N802 - after spec 8.3's name
 ) -> None:
     """INV-02: a run on the package with the data after τ deleted (`cut_after`) has the same
     targets and the same orders, for every decision at or before τ, as a longer run on the
-    whole package. τ is 07:00 UTC, after KR's close, on the first session of a month of 2017."""
+    whole package. τ is 07:00 UTC, after KR's close, on a month's last session of 2017, a
+    decision's: no bar after the decision's own is there to be read."""
     days = sessions(root)
     start = dt.date(2017, 1, 2)
-    end = next(d for d in days if d >= dt.date(2017, month, 1))
+    end = max(d for d in days if d < dt.date(2017, month + 1, 1))
     later = next(d for d in days if d >= dt.date(2017, month + 2, 1))
     tmp = tmp_path_factory.mktemp("future")
     cut = shutil.copytree(root, tmp / "cut")
     try:
         cut_after(cut, dt.datetime.combine(end, dt.time(7), dt.UTC))
-        whole, made = backtest(root, tmp, signal, start, later)
-        earlier, orders = backtest(cut, tmp, signal, start, end)
+        whole, made, stop = through(root, tmp, signal, start, later, end)
+        earlier, orders, _ = through(cut, tmp, signal, start, end, end)
         old = between(whole, start, end)
-        assert old.num_rows > 0
+        assert end in old["session_date"].to_pylist()  # the decision at τ
         assert bits(between(earlier, start, end)) == bits(old)
-        # the run's last session decides nothing (5.6.14), in the shorter run's `end` too
-        before = f"KR:{end:%Y%m%d}"
-        expected = [order for order in made if order[0] < before]
-        assert expected
-        assert orders == expected
+        assert any(order[0] == stop + 1 for order in made)  # which made orders
+        assert orders == made
     finally:
         shutil.rmtree(tmp)
 
 
 @CASES
 @given(signal=st.sampled_from(sorted(SIGNALS)), first=st.integers(0, 250),
-       shift=st.sampled_from([1, 21, 252]))  # fmt: skip
+       shift=st.sampled_from([1, 21, 252]),
+       schedule=st.sampled_from([nx.monthly(), every(5, 2), every(13)]))  # fmt: skip
 def test_P_START_targets(  # noqa: N802 - after spec 8.3's name
-    signal: str, first: int, shift: int, root: Path, tmp_path_factory: pytest.TempPathFactory
-) -> None:
+    signal: str, first: int, shift: int, schedule: Any, root: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:  # fmt: skip
     """INV-14: a run started 1, 21 or 252 sessions later has the same canonical targets, the
-    target weights bit for bit, on every decision both runs have."""
+    target weights bit for bit, on every decision both runs have; monthly and `every(n)`."""
     days = [d for d in sessions(root) if d >= dt.date(2016, 1, 1)]
     start, moved, end = days[first], days[first + shift], dt.date(2019, 6, 28)
     tmp = tmp_path_factory.mktemp("start")
-    whole = targets(root, tmp, strategy(signal), start, end)
-    late = targets(root, tmp, strategy(signal), moved, end)
+    asked = dataclasses.replace(strategy(signal), rebalance=schedule)
+    whole = targets(root, tmp, asked, start, end)
+    late = targets(root, tmp, asked, moved, end)
     old = between(whole, moved, end)
     assert old.num_rows > 0
     assert bits(between(late, moved, end)) == bits(old)
