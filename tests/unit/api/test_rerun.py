@@ -1015,7 +1015,9 @@ def test_backtest_run_reruns_identical(
     monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
     subprocess.run([sys.executable, "m.py"], check=True)
     (folder,) = (p for p in (tmp_path / "runs").iterdir() if p.is_dir())
-    before = (folder / "manifest.json").read_bytes()
+    for name in ("orders", "account_events"):  # identical, and not by being empty
+        assert pq.read_table(folder / f"{name}.parquet").num_rows > 0
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
     recorded = _manifest(folder)["environment"]["machine_id"]
     monkeypatch.setattr(_environment, "machine_id", lambda: recorded)  # one machine (#635)
     assert main(["rerun", folder.name]) == 0
@@ -1024,5 +1026,5 @@ def test_backtest_run_reruns_identical(
     records = {p.name for p in (tmp_path / "runs").iterdir() if (p / "manifest.json").is_file()}
     (new,) = records - {folder.name}  # `runs/.cache` is 4.2's stamps, no record
     assert first == f"run {new} from {folder.name}"
-    assert (folder / "manifest.json").read_bytes() == before
+    assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == before
     assert _index_row(tmp_path, new) == ("rerun", folder.name)
