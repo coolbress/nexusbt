@@ -166,6 +166,15 @@ def test_the_runner_gives_the_loop_the_bars_volume(tmp_path: Path) -> None:
     np.testing.assert_array_equal(given, view.volume[0])
 
 
+def test_zero_volume_only_refuses_what_it_cannot_read() -> None:
+    with pytest.raises(ValueError, match="tradability_rules is 'off'"):
+        SimConfig(tradability_rules="off")
+    # A session built without volumes is an engine bug, not a bar that trades.
+    bare = replace(session(1, [100, 50], [100, 50]), volume=None)
+    with pytest.raises(AssertionError, match="zero_volume_only without volumes"):
+        step_session(AccountState.start(2, 1_000_000), bare, ZERO_VOLUME)
+
+
 def test_an_unknown_rounding_is_refused() -> None:
     with pytest.raises(ValueError, match="sizing_rounding is 'nearest'"):
         SimConfig(sizing_rounding="nearest")
