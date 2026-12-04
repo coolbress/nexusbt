@@ -153,6 +153,15 @@ def test_a_bar_without_price_and_volume_blocks_and_the_order_carries() -> None:
     assert [e.reason for _, e in due(math.nan, 0, HALTED).events][-1] == "no_trade"
 
 
+def test_a_bar_with_a_close_and_no_open_stays_no_open() -> None:
+    # It gives a price: in the open phase the order waits for an open (5.6.2's `no_open`).
+    at_open = replace(ZERO_VOLUME, at=ExecutionAtPolicy.OPEN)
+    d = step_session(AccountState.start(2, 1_000_000),
+                     session(1, [100, 50], [100, 50], [0.5, 0]), at_open)  # fmt: skip
+    day = replace(session(2, [math.nan, 50], [100, 50]), volume=np.array([math.nan, 10.0]))
+    assert [e.reason for _, e in step_session(d.state, day, at_open).events][-1] == "no_open"
+
+
 def test_a_bar_with_volume_and_no_price_still_stops() -> None:
     # `close_not_positive` is T3.5a's: no other reason is recorded in its place (decision 4).
     for close, state in ((math.nan, TRADED), (0.0, TRADED), (-1.0, TRADED), (math.nan, HALTED)):

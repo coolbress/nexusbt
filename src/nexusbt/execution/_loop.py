@@ -547,7 +547,8 @@ def _bar_codes(session: SessionInputs, price: _state.F64, config: SimConfig) -> 
     if volume is None:
         raise AssertionError(f"session {session.session}: zero_volume_only without volumes")
     unpriced = ~(np.isfinite(price) & (price > 0))
-    neither = unpriced & np.isnan(volume)
+    # a bar with a close and no open gives a price: in the open phase it stays code 4
+    neither = unpriced & ~(session.close_price > 0) & np.isnan(volume)
     states = [volume == 0, neither & (status == 2), neither, unpriced]  # 2: `halted`
     return np.select(states, [3, 1, 2, 4], 0).astype(np.int8)
 
