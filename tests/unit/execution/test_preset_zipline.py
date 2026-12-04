@@ -1,16 +1,24 @@
 """Spec 5.6.15's `zipline` preset in the session loop (T3.15a, #923): the fill's price, the
-quantity's truncation and negative cash. Two instruments X and Y in won; every expected number is
-written by hand from 5.6.15's table."""
+quantity's truncation, negative cash and zero-volume tradability. Two instruments X and Y in won;
+every expected number is written by hand from 5.6.15's table."""
 
 from __future__ import annotations
+
+import datetime as dt
+import math
+from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from nexusbt.accounting import AccountState
-from nexusbt.contracts import ExecutionAtPolicy, Phase, SessionInputs
+from nexusbt.contracts import CapabilityError, ExecutionAtPolicy, Phase, SessionInputs
+from nexusbt.data import CapabilityRequest, DataConfig, Snapshot, market_view, open_snapshot
 from nexusbt.execution import SimConfig, StepResult, step_session
+from nexusbt.execution._feed import Feed
 from nexusbt.execution._sizing import target_shares, truncated_shares
+from nexusbt.testing.synth import make_snapshot
 
 pytestmark = pytest.mark.unit
 #: The preset's knobs this file reads: the close fill, 5 bp, `int()` and cash below 0.
@@ -21,8 +29,9 @@ ZIPLINE = SimConfig(at=ExecutionAtPolicy.CLOSE, slippage_bps=5.0,
 def session(n: int, opens: list[float], closes: list[float],
             weight: list[float] | None = None) -> SessionInputs:  # fmt: skip
     target = None if weight is None else np.array(weight)
+    traded = np.array([10.0, 10.0])
     return SessionInputs(n, np.array(opens), np.array(closes), np.array(closes),
-                         np.ones(2, np.int64), 0, target)  # fmt: skip
+                         np.ones(2, np.int64), 0, target, volume=traded)  # fmt: skip
 
 
 def fills(result: StepResult) -> list[tuple[Phase, int, float, int]]:
@@ -80,6 +89,90 @@ def test_cash_below_zero_cuts_no_order() -> None:
     bought = step_session(more.state, session(3, [100, 50], [120, 60]), ZIPLINE)
     assert fills(bought) == [(Phase.CLOSE_FILL, 1_998, 60.03, -119_940)]
     assert bought.state.cash_minor == -320_540
+
+
+#: The preset's tradability beside the knobs above: zero volume blocks, nothing else does.
+ZERO_VOLUME = replace(ZIPLINE, tradability_rules="zero_volume_only")
+#: `obs_status` codes (`SessionInputs`).
+TRADED, NO_TRADE, HALTED, MISSING = range(4)
+
+
+def due(close: float, volume: float, state: int = TRADED, flag: bool = False,
+        config: SimConfig = ZERO_VOLUME) -> StepResult:  # fmt: skip
+    """D decides half of 1,000,000 won into X at 100; D+1, X's bar as given."""
+    d = step_session(AccountState.start(2, 1_000_000),
+                     session(1, [100, 50], [100, 50], [0.5, 0]), config)  # fmt: skip
+    day = replace(session(2, [close, 50], [close, 50]), volume=np.array([volume, 10.0]),
+                  obs_status=np.array([state, TRADED], np.int8),
+                  halted_full_day=np.array([flag, False]))  # fmt: skip
+    return step_session(d.state, day, config)
+
+
+def test_zero_volume_on_the_fill_day_blocks_and_the_order_carries() -> None:
+    # Decision 2026-12-05, #923: `blocked(no_trade)`, whatever the bar's state says.
+    for state in (TRADED, NO_TRADE, HALTED):
+        blocked = due(120, 0, state)
+        assert [(e.kind, e.reason, e.qty) for _, e in blocked.events] == [
+            ("ACCEPTED", None, 0), ("blocked", "no_trade", 5_000)], state  # fmt: skip
+        assert (blocked.state.cash_minor, int(blocked.state.order_remaining_qty[0])) == (
+            1_000_000, 5_000)  # fmt: skip
+    # The next session has volume: the order fills there, at its close.
+    after = replace(session(3, [100, 50], [130, 50]), volume=np.array([1.0, 1.0]))
+    done = step_session(due(120, 0).state, after, ZERO_VOLUME)
+    assert fills(done) == [(Phase.CLOSE_FILL, 5_000, 130.065, -650_325)]
+
+
+def test_only_zero_volume_blocks() -> None:
+    # 5.6.15: halt rules off. A priced bar with volume fills whatever its state or flag.
+    filled = [(Phase.CLOSE_FILL, 5_000, 120.06, -600_300)]
+    for state, flag in ((NO_TRADE, False), (HALTED, False), (MISSING, False), (TRADED, True)):
+        assert fills(due(120, 7, state, flag)) == filled, (state, flag)
+    # A volume that is not given is not 0.
+    assert fills(due(120, math.nan)) == filled
+    # Without a price and without volume 0, nothing says why: not built yet.
+    for state in (HALTED, MISSING):
+        with pytest.raises(NotImplementedError, match="at a close that is no price"):
+            due(math.nan, math.nan, state)
+    # The default rules read the state, not the volume.
+    default = replace(ZIPLINE, tradability_rules="on")
+    assert fills(due(120, 0, config=default)) == filled
+    assert [e.reason for _, e in due(120, 7, HALTED, config=default).events][-1] == "halted"
+
+
+def opened_tiny(path: Path, *degrade: str) -> tuple[Snapshot, list[dt.date]]:
+    root = make_snapshot(path, preset="tiny", markets=("KR",), degrade=list(degrade))
+    needed = CapabilityRequest(frozenset({"backtest"}))
+    opened = open_snapshot(DataConfig(path=root), required=needed)
+    return opened, opened.calendar("KR").dates.astype("datetime64[D]").tolist()
+
+
+def test_a_run_without_the_preset_reads_no_volume(tmp_path: Path) -> None:
+    # A package whose bars hold no volume backtests as before; the preset's rule cannot.
+    opened, days = opened_tiny(tmp_path / "s", "no_volume")
+    assert market_view(opened, "KR", days[0], days[-1]).volume is None
+    with pytest.raises(CapabilityError, match=r"Price\.volume is not in snapshot"):
+        market_view(opened, "KR", days[0], days[-1], volume=True)
+
+
+def test_the_runner_gives_the_loop_the_bars_volume(tmp_path: Path) -> None:
+    opened, days = opened_tiny(tmp_path / "s")
+    view = market_view(opened, "KR", days[0], days[-1], volume=True)
+    block = opened.market_block("KR", ("volume",), opened.calendar("KR").dates)
+    assert view.volume is not None
+    np.testing.assert_array_equal(view.volume, block.values["volume"])
+    assert np.nansum(view.volume) > 0
+    given = Feed(view).inputs(view.first, AccountState.start(len(view.instruments), 1)).volume
+    assert given is not None
+    np.testing.assert_array_equal(given, view.volume[0])
+
+
+def test_zero_volume_only_refuses_what_it_cannot_read() -> None:
+    with pytest.raises(ValueError, match="tradability_rules is 'off'"):
+        SimConfig(tradability_rules="off")
+    # A session built without volumes is an engine bug, not a bar that trades.
+    bare = replace(session(1, [100, 50], [100, 50]), volume=None)
+    with pytest.raises(AssertionError, match="zero_volume_only without volumes"):
+        step_session(AccountState.start(2, 1_000_000), bare, ZERO_VOLUME)
 
 
 def test_an_unknown_rounding_is_refused() -> None:

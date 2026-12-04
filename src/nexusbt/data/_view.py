@@ -209,15 +209,19 @@ def delisted_in_period(
     return len(gone), len(held)
 
 
-def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -> MarketView:
+def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date,
+                volume: bool = False) -> MarketView:  # fmt: skip
     """`market`'s sessions from `start` to `end` of a snapshot opened for `backtest` (4.3:
-    raw bars with `obs_status`, `corporate_actions`, `delistings`)."""
+    raw bars with `obs_status`, `corporate_actions`, `delistings`). `volume`: the bars'
+    volume too, which only the `zipline` preset's tradability reads (5.6.15); a package that
+    holds none then stops with E18, and is not asked for it otherwise."""
     if "backtest" not in snapshot.capabilities.features:
         raise ValueError("open the snapshot with required=CapabilityRequest({'backtest'})")
     manifest, info = snapshot._manifest, snapshot.markets[market]
     calendar = snapshot.calendar(market)
     begin, last = calendar.align(start, end)
-    block = snapshot.market_block(market, ("open", "close"), calendar.dates[begin : last + 1])
+    asked = ("open", "close", "volume") if volume else ("open", "close")
+    block = snapshot.market_block(market, asked, calendar.dates[begin : last + 1])
     ids = block.instrument_ids
     mine, named, pack, lot, said = _names(snapshot, market, ids)
     events = _rows(manifest, "corporate_actions")
@@ -237,4 +241,5 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -
         close_price=block.values["close"], obs_status=block.obs_status,
         halted_full_day=halts, actions=_resolver(events), delistings=rows,
         close_before=before, close_before_session=at, no_price=block.no_price,
+        volume=block.values.get("volume"),
     )  # fmt: skip

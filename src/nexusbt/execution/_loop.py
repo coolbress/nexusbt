@@ -532,6 +532,23 @@ def _blocked(code: int, at: At, session: SessionInputs, instrument: int) -> str 
     return "no_open" if code == 4 else _REASON.get(code)
 
 
+def _bar_codes(session: SessionInputs, price: _state.F64, config: SimConfig) -> _step.I8:
+    """Per instrument, `_step.bar_block`'s code. Under `zero_volume_only` (5.6.15) the bar's
+    state and the day's halt flag are not read: a volume of 0 is `no_trade`, and else only a
+    missing bar or price keeps an order from filling."""
+    n = len(price)
+    status = np.zeros(n, np.int8) if session.obs_status is None else session.obs_status
+    halted = session.halted_full_day
+    flags = np.zeros(n, np.bool_) if halted is None else halted
+    if config.tradability_rules == "on":
+        return _step.bar_block(status, flags, price)
+    if session.volume is None:
+        raise AssertionError(f"session {session.session}: zero_volume_only without volumes")
+    read = np.where(status == -1, status, 0).astype(np.int8)  # no bar stays no bar
+    read = np.where(session.volume == 0, 1, read).astype(np.int8)  # 1: `no_trade`
+    return _step.bar_block(read, np.zeros(n, np.bool_), price)
+
+
 def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
     """`open` or `close_fill`: the market orders of that phase, each at the phase's raw price
     x (1 +/- `slippage_bps` / 1e4), a buy or a cover + and a sale - (5.6.15). With
@@ -540,9 +557,7 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
     def run(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
         price = session.open_price if at is At.OPEN else session.close_price
         n, of = len(price), state.order_instrument_idx
-        status = np.zeros(n, np.int8) if session.obs_status is None else session.obs_status
-        halted = session.halted_full_day
-        block = _step.bar_block(status, np.zeros(n, np.bool_) if halted is None else halted, price)
+        block = _bar_codes(session, price, config)
         cells = (state.order_status, state.order_type, state.order_at,
                  state.order_eligible_from_session, state.order_remaining_qty, of)  # fmt: skip
         due = _step.fillable(*cells, np.ones(n), session.session, at) > 0

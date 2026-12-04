@@ -1832,7 +1832,7 @@ Allowed transitions: NEW→ACCEPTED|CANCELLED|REJECTED, ACCEPTED→TRIGGERED|PAR
 | `halted` | `blocked` | `bars.obs_status = halted`, or `tradability_daily.halted_full_day = true` | 5.6.5 | T3.4 |
 | `missing_bar` | `blocked` | `bars.obs_status = missing` | 5.6.5 | T3.4 |
 | `close_not_positive` | `blocked` | a close-phase order on a bar whose `close` is 0 or below, read as no price [#874] | 4.4 | |
-| `no_trade` | `blocked` | `bars.obs_status = no_trade` | 5.6.5 | |
+| `no_trade` | `blocked` | `bars.obs_status = no_trade`; or, under `tradability_rules = zero_volume_only`, a bar whose `volume` is 0 (decision 2026-12-05, #923) | 5.6.5 | |
 | `no_open` | `blocked` | `open` null, or read as no price (4.4), for an order due in the open phase | 5.6.4 | |
 | `no_range` | `blocked` | `high` or `low` null, or read as no price (4.4), for an order due in the intraday phase | 5.6.4 | |
 | `price_not_reached` | `blocked` | a limit price the bar did not reach (a stop_limit's limit after its trigger included) | 5.6.4 | |
