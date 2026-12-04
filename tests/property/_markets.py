@@ -95,6 +95,18 @@ def _events(drawn: Drawn) -> list[dict[str, Any]]:
     return rows
 
 
+def _no_price(drawn: Drawn, rows: list[dict[str, Any]]) -> bool:
+    """#917 Decisions, 8: a split after a halt with, since the name's last close, a
+    distribution whose amount is not out yet; its fraction has no price."""
+    for split in (r for r in rows if r["kind"] == "split"):
+        n, j = split["_session"], NAMES.index(split["instrument_id"])
+        since = max(s for s in range(n) if not (s and drawn.cells[s][j]["halted"]))
+        if any(r["kind"] != "split" and r["instrument_id"] == split["instrument_id"]
+               and since < r["_session"] < n < r["_published"] for r in rows):  # fmt: skip
+            return True
+    return False
+
+
 def run(drawn: Drawn) -> tuple[c.MarketView, SimResult, AccountState, list[dict[str, Any]]]:
     """The market, its run of the loop, the account at its start and the events' rows."""
     rows = _events(drawn)
@@ -134,9 +146,8 @@ def run(drawn: Drawn) -> tuple[c.MarketView, SimResult, AccountState, list[dict[
     try:
         result = simulate(targets, view, config, initial, object())  # no event reaches it yet
     except NotImplementedError as stop:
-        # #917 Decisions, 8: a split's fraction after a halt, with a distribution before it
-        # still waiting for its amount, has no price yet and the run stops there
-        assume("without a previous raw close" not in str(stop))
+        # the one stop these markets may draw; any other, or this one elsewhere, fails the test
+        assume(not ("without a previous raw close" in str(stop) and _no_price(drawn, rows)))
         raise
     return view, result, initial, rows
 
