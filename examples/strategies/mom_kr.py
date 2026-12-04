@@ -5,11 +5,12 @@ KRW 40 billion.
 Run it in a folder that holds `examples/` and a `nexusbt.toml`, as `nexusbt init --demo` writes:
 `nexusbt backtest examples/strategies/mom_kr.py`.
 
-Why 5 names and KRW 40 billion: they are not a recommendation. The demo snapshot is synthetic and has
-delistings whose exit value is estimated or unobserved, and until ticket T3.11 a held one stops
-the run with E18 (spec 5.6.13). With these two values the run reaches the end of the snapshot;
-many other choices, 10 names at this floor among them, stop. T3.11 lifts the limit. The floor is
-in KRW because the currency form, `AverageTradedValue(63, ccy="USD")`, is not built yet.
+Why 5 names and KRW 40 billion: they are not a recommendation. The demo snapshot is synthetic
+and has delistings whose exit value is estimated or unobserved, and until ticket T3.11 a held one
+stops the run with E18 (spec 5.6.13). With these two values the run reaches the end of the
+snapshot; many other choices, 10 names at this floor among them, stop. T3.11 lifts the limit.
+The floor is in KRW because the currency form, `AverageTradedValue(63, ccy="USD")`, is not built
+yet.
 """
 
 import sys
