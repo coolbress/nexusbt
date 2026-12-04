@@ -662,6 +662,8 @@ def test_every_decision_of_the_schedule_has_a_row(flat: Path, project: Path) -> 
         "availability_policy": None, "scheduled": True, "anchor_decision_id": None,
     }  # fmt: skip
     assert table["availability_policy"].null_count == table["anchor_decision_id"].null_count == 5
+    # 3.9 (#1058): the first screen counts these rows, not the decisions `targets.parquet` names
+    assert f"(0.0 y, {table.num_rows} decisions)" in str(got).splitlines()[0]
 
 
 @pytest.mark.parametrize(("declared", "written"), [
