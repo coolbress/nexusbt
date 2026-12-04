@@ -18,6 +18,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from nexusbt.compute._executor import _BASIS
 from nexusbt.compute._kernels_ref import (
     REGISTERED,
     AdjustmentClass,
@@ -87,6 +88,58 @@ def test_P_ADJ_kernel_classes(  # noqa: N802 - spec 10.1's name
             entry.kernel(cells * k), k ** DEGREE[entry.adjustment] * entry.kernel(cells),
             rtol=1e-12, equal_nan=True, err_msg=name,
         )  # fmt: skip
+
+
+#: A split or reverse split (its price factor, on both bases) or a dividend (total only).
+PRICED = st.tuples(
+    st.integers(0, len(IDS) - 1), st.integers(1, ROWS - 1),
+    st.one_of(st.tuples(st.floats(0.01, 100.0), st.just("split_and_total")),
+              st.tuples(st.floats(0.5, 1.0), st.just("total_only"))),
+)  # fmt: skip
+#: A bar's low and the steps from it to its other prices: low, one of open and close, the
+#: other, high; and whether open is the lower of the two. A step of 0 makes two equal.
+BAR = st.tuples(st.floats(0.01, 1e6), *[st.sampled_from([0.0, 1e-9, 0.01, 0.5])] * 3,
+                st.booleans())  # fmt: skip
+
+
+@given(
+    events=st.lists(PRICED, max_size=8),
+    bars=st.lists(BAR, min_size=ROWS * len(IDS), max_size=ROWS * len(IDS)),
+    every=st.sampled_from([None, "total"]),  # None: each column's own basis, the executor's
+)
+def test_P_ADJ_ORDER(  # noqa: N802 - spec 8.3's name
+    events: list[Any], bars: list[Any], every: str | None
+) -> None:
+    """Adjusted prices keep their order (#874): at every reference row t, each earlier bar's
+    open, high, low and close, adjusted on the basis the executor reads that column on (or
+    all four on the total-return basis, for the dividends), have the same cumulative factor
+    as the close, so keep `low <= min(open, close)` and `max(open, close) <= high`, and each
+    raw price is the adjusted one divided by that factor (relative 1e-12)."""
+    raw = {name: np.empty(ROWS * len(IDS)) for name in ("open", "high", "low", "close")}
+    for k, (low, first, second, third, open_lower) in enumerate(bars):
+        a = low * (1 + first)
+        b = a * (1 + second)
+        raw["low"][k], raw["high"][k] = low, b * (1 + third)
+        raw["open"][k], raw["close"][k] = (a, b) if open_lower else (b, a)
+    grid = {name: values.reshape(ROWS, len(IDS)) for name, values in raw.items()}
+    resolved = actions([(c, row, m, 1 / m, affects, False) for c, row, (m, affects) in events])
+    bases = {name: every or _BASIS[name] for name in grid}
+    assert None not in bases.values()  # each of the four is adjusted
+    for t in range(ROWS):
+        found = {
+            name: adjusted_window(values, t, t + 1, resolved, IDS, TS_OPEN, str(bases[name]))[0]
+            for name, values in grid.items()
+        }
+        factor = adjusted_window(  # `C[t]/C[s]` of each row s
+            np.ones((ROWS, len(IDS))), t, t + 1, resolved, IDS, TS_OPEN, str(bases["close"])
+        )[0]
+        assert (factor > 0).all()
+        assert (found["low"] <= np.minimum(found["open"], found["close"])).all()
+        assert (np.maximum(found["open"], found["close"]) <= found["high"]).all()
+        for name, values in grid.items():
+            np.testing.assert_allclose(
+                found[name] / factor, values[: t + 1], rtol=1e-12, err_msg=name
+            )
 
 
 SPLIT = st.tuples(st.integers(0, len(IDS) - 1), st.integers(1, ROWS - 1), st.floats(0.1, 10.0))

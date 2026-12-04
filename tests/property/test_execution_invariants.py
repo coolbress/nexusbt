@@ -1,6 +1,7 @@
 """Spec 8.3's P-NAV, P-BRIDGE and P-QTY (INV-06, INV-18; T3.16a, #922) through the session
 loop on `_markets`' random markets, long only and without costs, flows or interest, which are
-not built.
+not built. The rest of P-QTY calls the order table, with shorts, and the conversion of a
+holding and its ratio's rules directly.
 
 `test_P_BRIDGE_events_on_no_trade_days` (T3.22a, #917): X, in cents, is halted from the day
 after its last close, and share events and cash distributions take effect at random. Each
@@ -24,13 +25,23 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from nexusbt.accounting import AccountState, FxView, Marks, Valuation, bridge, value
+from nexusbt.accounting._actions import convert_holding
 from nexusbt.accounting._marks import micros
+from nexusbt.accounting._ratios import event_ratio
 from nexusbt.api._daily import daily_table
 from nexusbt.api._tables import account_events_table, orders_table
-from nexusbt.contracts import ActionsAt, DecisionGrid, ResolvedActions, SessionInputs
+from nexusbt.contracts import (
+    AccountingDataError,
+    ActionsAt,
+    DecimalRatioPolicy,
+    DecisionGrid,
+    ResolvedActions,
+    SessionInputs,
+)
 from nexusbt.data._calendar import Calendar
 from nexusbt.execution import SimConfig, step_session
 from nexusbt.execution import _orders as o
+from nexusbt.execution._sizing import order_legs
 from nexusbt_tds.actions import resolve
 from property import _markets as m
 
@@ -219,3 +230,99 @@ def test_P_QTY(drawn: m.Drawn) -> None:  # noqa: N802 - spec 10.1's name
             assert min(event.quantities) >= 0
         for state in step.after:
             check_quantities(state)
+
+
+RATIOS = [(1, 3), (1, 7), (21, 20), (129, 100)]
+OPERATION = st.tuples(st.sampled_from(["fill", "cancel", "rebase", "end", "expire"]),
+                      st.integers(0, 10**6), st.sampled_from([*RATIOS, (2, 1)]))  # fmt: skip
+
+
+@given(held=st.integers(-1_000, 1_000), target=st.integers(-1_000, 1_000),
+       purpose=st.sampled_from(list(o.Purpose)), done=st.lists(OPERATION, max_size=6))  # fmt: skip
+# a partly filled sell and cover, rebased by a ratio that loses a share to the floors
+@example(held=10, target=0, purpose=o.Purpose.REBALANCE,
+         done=[("fill", 1, (1, 3)), ("rebase", 0, (1, 3))])  # fmt: skip
+@example(held=-10, target=0, purpose=o.Purpose.REBALANCE,
+         done=[("fill", 1, (1, 3)), ("rebase", 0, (1, 3))])  # fmt: skip
+def test_P_QTY_orders_with_shorts(held: int, target: int, purpose: Any,  # noqa: N802
+                                  done: list[Any]) -> None:  # fmt: skip
+    """P-QTY on the order table, which the loop does not run for shorts or exits yet: the legs
+    from `held` to `target` cover at most `|held|`; INV-18 holds after each fill, cancel,
+    rebase and end of each; an exit order does not expire."""
+    legs = order_legs(np.array([target]), np.array([held]))
+    assert sum(q for _, side, q in legs if side is o.Side.BUY_TO_COVER) <= max(-held, 0)
+    assert sum(q for _, side, q in legs if side is o.Side.SELL) <= max(held, 0)
+    state = dataclasses.replace(AccountState.start(1, 0), qty=np.array([held]),
+                                sellable_qty=np.array([max(held, 0)]))  # fmt: skip
+    for i, side, qty in legs:  # the reducing leg first
+        state = o.add(state, instrument_idx=i, side=side, requested_qty=qty, purpose=purpose,
+                      decision_price=1.0, eligible_from_session=1)  # fmt: skip
+        row = len(state.order_seq) - 1
+        state, _ = o.move(state, row, o.Status.ACCEPTED)
+        for kind, part, (num, den) in done:
+            left = int(state.order_remaining_qty[row])
+            if not left:
+                break
+            some = 1 + part % left
+            if kind == "fill":
+                now = int(state.qty[0])
+                if side is o.Side.SELL:
+                    some = min(some, now)
+                elif side is o.Side.BUY_TO_COVER:
+                    some = min(some, -now)
+                elif (side is o.Side.BUY and now < 0) or (side is o.Side.SELL_SHORT and now > 0):
+                    continue  # the reducing leg has not filled
+                if some > 0:
+                    state, _ = o.fill(state, row, some)
+            elif kind == "cancel":
+                state, _ = o.qty_cancelled(state, row, some, "insufficient_cash")
+            elif kind == "rebase":  # an exit order's is T3.6's
+                if purpose is o.Purpose.REBALANCE:
+                    state, _ = o.rebase(state, row, Fraction(num, den), 1)
+            elif kind == "end":
+                state, _ = o.cancel(state, row, "replaced")
+            elif purpose is o.Purpose.EXIT:
+                with pytest.raises(AssertionError, match="is not ended this way"):
+                    o.end(state, row, o.Status.EXPIRED, "max_age")
+            else:
+                state, _ = o.end(state, row, o.Status.EXPIRED, "max_age")
+            check_quantities(state)
+
+
+@pytest.mark.parametrize(("num", "den"), RATIOS)
+@given(lots=st.integers(1, 10**9), sign=st.sampled_from([1, -1]),
+       price=st.floats(0.01, 10_000.0))  # fmt: skip
+def test_P_QTY_integer_ratios(num: int, den: int, lots: int, sign: int,  # noqa: N802
+                              price: float) -> None:  # fmt: skip
+    """An exact ratio on a long or short holding of a multiple of its denominator leaves no
+    fraction and books no cash; a missing, invalid or disagreeing ratio is 5.6.1's (#188)."""
+    held = sign * lots * den
+    state = dataclasses.replace(AccountState.start(1, 1_000), qty=np.array([held]),
+                                sellable_qty=np.array([max(held, 0)]))  # fmt: skip
+    after, change = convert_holding(state, 0, Fraction(num, den), price, 2, session=1)
+    assert change.qty == int(after.qty[0]) == sign * lots * num
+    assert change.fraction == 0
+    assert (change.cash_in_lieu_minor, after.cash_minor) == (0, 1_000)
+    assert after.journal_amount_minor.tolist() == [0]  # the `share_change` row alone
+
+    exclude = DecimalRatioPolicy.EXCLUDE_INSTRUMENT
+    exact, literal = DecimalRatioPolicy.REQUIRE_EXACT, DecimalRatioPolicy.LITERAL
+    agrees, off = num / den, num / den * (1 + 1e-9)
+    invalid: list[tuple[int | None, int | None]] = [(num, None), (None, den), (-num, den),
+                                                    (num, 0)]  # fmt: skip
+    for policy in DecimalRatioPolicy:
+        assert event_ratio("E", num, den, agrees, policy).ratio == Fraction(num, den)
+        for top, bottom in invalid:
+            with pytest.raises(AccountingDataError):
+                event_ratio("E", top, bottom, agrees, policy)
+    unusable: list[tuple[int | None, int | None, float, str]] = [
+        (num, den, off, "ca_ratio_disagrees"),
+        (None, None, agrees, "ca_ratio_missing"),
+    ]
+    for top, bottom, decimal, cause in unusable:
+        found = event_ratio("E", top, bottom, decimal, exclude)
+        assert (found.ratio, found.cause) == (None, cause)
+        with pytest.raises(AccountingDataError):
+            event_ratio("E", top, bottom, decimal, exact)
+        read = event_ratio("E", top, bottom, decimal, literal)
+        assert (read.ratio, read.literal) == (Fraction(repr(decimal)), True)
