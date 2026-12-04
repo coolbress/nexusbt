@@ -11,18 +11,76 @@ NexusBT는 일봉으로 주식 팩터를 연구하는 오픈소스(Apache-2.0) �
 
 ## 상태
 
-첫 이정표(M1)를 짓는 중이다. 다음은 처음부터 끝까지 도는 얇은 백테스트(한
-시장, 롱온리, 비용 없음)인 M1b이고, 이것이 `nx.backtest`와 `backtest` 명령을
-팩터 평가(M2)보다 먼저 가져온다. 지금 `main`에서 합성 자료로 돌아가는 것:
-`tds` 검사기와 CSV 가져오기, TDS 패키지 열기와 검사, 가격 위의 내장 팩터를
-쓰는 `nx.run_pipeline`, 팩터 하나의 `nx.screen`, 저장된 실행과
-`nexusbt rerun`, `nexusbt init`·`doctor`·`stubs`. 아직 없는 것: 재무 자료,
-`nx.evaluate`, `nx.backtest`, 모의 운용, 저장된 실행의 `nexusbt bugreport`,
-그리고 `NotImplementedError`로 멈추는 나머지 `nexusbt` 명령(`screen`과
-`backtest` 포함). 출시판이 없고, PyPI의 `nexusbt`는 이름만 예약해
-두었다. v1은 합성 자료로 개발하고 한국·미국 실자료 검증을 통과한 뒤
-게시한다. 뒤 티켓들이 이 README에 더할 명령("첫 5분", 팩터 하나 평가, 전략
-하나 백테스트, 한국+미국 함께)은 아직 넣지 않았다.
+첫 이정표들을 짓는 중이다: M1(자료, 팩터, 스크리닝)과, 처음부터 끝까지 도는
+얇은 백테스트(한 시장, 롱온리, 비용 없음)인 M1b. 지금 `main`에서 합성 자료로
+돌아가는 것: `tds` 검사기와 CSV 가져오기, TDS 패키지 열기와 검사, 가격 위의
+내장 팩터를 쓰는 `nx.run_pipeline`, 팩터 하나의 `nx.screen`, 그 얇은
+백테스트(`nx.backtest`와 `nexusbt backtest`), 저장된 실행과 `nexusbt rerun`,
+`nexusbt init`·`doctor`·`stubs`. 아직 없는 것: 비용, 재무 자료, `nx.evaluate`,
+모의 운용, 저장된 실행의 `nexusbt bugreport`, 나머지 `nexusbt` 명령(`screen`
+포함). 출시판이 없고, PyPI의 `nexusbt`는 이름만 예약해 두었다. v1은 합성
+자료로 개발하고 한국·미국 실자료 검증을 통과한 뒤 게시한다. 뒤 티켓들이 이
+README에 더할 절(팩터 하나 평가, 전략 하나 백테스트, 한국+미국 함께)은 아직
+넣지 않았다.
+
+## 첫 5분
+
+아무것도 없는 상태에서 만든 자료로 백테스트 하나를 돌려 본다. `git`,
+[uv](https://docs.astral.sh/uv/), bash나 zsh 셸(macOS나 Linux)이 필요하다.
+블록마다 그대로 붙여 넣는다. 먼저 원하는 폴더에서 코드를 받고 설치한다:
+
+```bash
+git clone https://github.com/coolbress/nexusbt
+uv sync --locked --project nexusbt
+```
+
+이어서 같은 폴더에서: 받은 코드 옆에 작업 폴더를 만들고, 시연용 스냅숏(합성
+KR·US 자료)을 그 안에 쓰고, 상태를 보고, 모멘텀 전략
+[`examples/strategies/mom_kr.py`](examples/strategies/mom_kr.py)를 백테스트하고,
+저장된 그 실행을 다시 돌린다:
+
+```bash
+mkdir nexusbt-demo
+cp -R nexusbt/examples nexusbt-demo/
+cd nexusbt-demo
+source ../nexusbt/.venv/bin/activate
+nexusbt init --demo
+nexusbt doctor
+nexusbt backtest examples/strategies/mom_kr.py
+nexusbt rerun "$(ls runs | grep backtest-mom_kr | tail -n 1)"
+```
+
+`backtest`는 첫 화면을 출력한다: 기간, 수익률과 낙폭, 아직 계산하지 않는
+것(`n/a`), 가정한 것, 그리고 마지막에 `run <id>`(`runs/` 아래에 저장한 폴더).
+`rerun`은 `outputs identical (value, physical)`로 끝난다: 값도 바이트도 같다는
+뜻이다. 여기서 `DataProfileWarning [E30] pins` 경고는 나오는 것이 정상이고
+아무것도 멈추지 않는다. 자료가 합성이므로 숫자는 모멘텀에 대해 아무것도 말해
+주지 않는다.
+
+**전략을 바꾸기 전에:** 전략의 두 숫자(5종목, 평균 거래대금 400억 원 초과)는
+추천이 아니다. 시연용 스냅숏의 끝까지 실행이 닿도록 고른 값이다. 다른 숫자나
+다른 유니버스를 쓰면 중간에 멈출 수 있고, 대개 `E18` 오류다: 보유한 종목이
+상장폐지되는데 청산 값이 `estimated`나 `unobserved`이면 엔진이 아직 그 값을
+매기지 못한다(티켓 T3.11). 고쳐진 배당에서도 `E18`로 멈출 수 있고, 청산 값이
+늦게 공개된 곳에서는 Python traceback으로 멈출 수 있다
+([#1052](https://github.com/coolbress/nexusbt/issues/1052)).
+
+### 다음 단계
+
+같은 셸과 폴더에서: 작은 합성 스냅숏을 직접 만들고, `tds check`로 검사하고,
+팩터 하나로 스크리닝한다([`examples/m1_screen.py`](examples/m1_screen.py)는 임시
+폴더에 자기 자료를 만든다):
+
+```bash
+python -m nexusbt.testing.synth --preset tiny --out snap
+tds check snap --level full
+python examples/m1_screen.py
+```
+
+자기 자료라면 `tds import csv MAPPING.yaml --out PKG`가 CSV 파일로 패키지를
+만든다. 매핑 파일은 [자료 표준](docs/tds/tds-v1.4.ko.md) 9.5절에 있다. 종가만
+담은 패키지처럼 `tds:minimal-daily` 프로파일인 패키지는 분석(스크리닝
+포함)에는 쓰지만 `backtest`에는 쓰지 못한다.
 
 ## 문서
 
