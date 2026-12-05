@@ -264,17 +264,24 @@ def test_the_datas_first_session_selects_nothing_and_the_run_goes_on(
     assert str(decided[0]) == first  # an empty decision: the run starts there
     only = lagged(root, first, 1, end=first)  # no decision with a signal row at all
     assert chosen(only) == {}
+    # A calendar that starts before the data: the signal row lists no name.
+    set_day(root, {"instruments": "listed_on"}, dt.date.fromisoformat(second))
+    assert chosen(lagged(root, second, 1, end=second)) == {}
 
 
-def delisted_on(root: Path, name: str, day: dt.date) -> None:
-    """`name`'s `delisted_on` and `exit_date` set to `day`, the package's hashes rewritten."""
+#: The columns a delisting's day is in.
+DELISTED = {"instruments": "delisted_on", "delistings": "exit_date"}
+
+
+def set_day(root: Path, columns: dict[str, str], day: dt.date, name: str | None = None) -> None:
+    """Each dataset's column set to `day`, for `name`'s rows or all, hashes rewritten."""
     data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
     for dataset in data["datasets"]:
-        column = {"instruments": "delisted_on", "delistings": "exit_date"}.get(dataset["name"])
+        column = columns.get(dataset["name"])
         for f in dataset["files"] if column else ():
             table = pq.read_table(part := root / f["path"])
             ids, olds = table["instrument_id"].to_pylist(), table[column].to_pylist()
-            days = [day if i == name else old for i, old in zip(ids, olds, strict=True)]
+            days = [day if name in (None, i) else old for i, old in zip(ids, olds, strict=True)]
             at = table.schema.get_field_index(column)
             kind = table.schema.field(at).type
             pq.write_table(table.set_column(at, column, pa.array(days, kind)), part)
@@ -297,7 +304,7 @@ def test_a_name_not_listed_on_the_decisions_session_is_no_candidate(
             "ts_value_available": "2020-01-08T00:00:00+00:00"}  # fmt: skip
     root = make_snapshot(tmp_path / "s", preset="tiny", markets=("KR",), events=[gone])
     if exit_date != "2020-01-13":  # the generator takes a session only
-        delisted_on(root, "KR:T00005", dt.date.fromisoformat(exit_date))
+        set_day(root, DELISTED, dt.date.fromisoformat(exit_date), "KR:T00005")
     run = lagged(root, "2020-01-13", 1, end="2020-01-15")
     before = chosen(lagged(root, "2020-01-10", 0, end="2020-01-10"))
     assert "KR:T00005" in [name for name, _ in before[dt.date(2020, 1, 10)]]

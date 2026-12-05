@@ -232,7 +232,8 @@ def _market(
         ID_COLUMN: cells[ID_COLUMN],
     }
     table = pa.table(head | {name: t["value"] for name, t in kept.items()})
-    return _listed(table, snapshot, market, dates[at]) if lag else table
+    # no cell where the signal rows list no name: nothing to judge
+    return _listed(table, snapshot, market, dates[at]) if lag and len(at) else table
 
 
 def _listed(table: pa.Table, snapshot: Snapshot, market: str, days: Any) -> pa.Table:
