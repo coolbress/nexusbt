@@ -60,7 +60,9 @@ from nexusbt_tds.manifest import Manifest, ManifestError
 from nexusbt_tds.schemas.verify import dictionary_schemas, load_schemas
 
 if TYPE_CHECKING:
+    import numpy as np
     import pyarrow as pa
+    from numpy.typing import NDArray
 
     from nexusbt.config import Config
     from nexusbt.contracts import ResolvedActions
@@ -258,9 +260,11 @@ class Snapshot:
         counts to size its chunks (5.3.8)."""
         return block_columns(self._manifest, market, sessions)
 
-    def _listed_at(self, market: str, sessions: object) -> tuple[tuple[str, ...], Any]:
+    def _listed_at(
+        self, market: str, sessions: NDArray[np.datetime64]
+    ) -> tuple[tuple[str, ...], NDArray[np.bool_]]:
         """`_block.listed_at`: who is listed in each of `sessions`; not public."""
-        return listed_at(self._manifest, market, sessions)  # type: ignore[arg-type]
+        return listed_at(self._manifest, market, sessions)
 
     def intervals(
         self,
