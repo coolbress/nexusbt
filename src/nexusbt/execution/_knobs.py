@@ -27,6 +27,7 @@ ZIPLINE_ONLY = {
     "capacity_basis": "same_bar_volume", "tradability_rules": "zero_volume_only",
     "cash_negative_allowed": True, "cash_allocation": "none",
     "sizing_rounding": "trunc_toward_zero", "slippage_bps": 5.0, "price_grid": "off",
+    "scenarios": "off", "short_bans": "off",
 }  # fmt: skip
 #: The loop charges no cost (M1b): `none` asks for what runs, as does the default (#918
 #: Decisions, 3). 5.6.8 reads these knobs only under `realistic`, or under `provisional`.

@@ -378,7 +378,7 @@ def test_knobs_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "money_rounding_rules": "half_up", "min_trade_value": 0, "min_trade_weight": 0.0,
         "rebalance_band": None, "band_mode": "edge", "tiebreak": "id", "shorting": True,
         "max_gross": "none", "max_net": "none", "borrow_bps": 0, "collateral_ratio": "none",
-        "short_rebate_bps": 0, "cash_rate_bps": 0,
+        "short_rebate_bps": 0, "cash_rate_bps": 0, "scenarios": "off", "short_bans": "off",
     }  # fmt: skip
     assert {k: got.sim[k] for k in expected} == expected
     assert got.fields["config"]["execution.at"] == {"value": "close", "place": "preset"}
@@ -403,6 +403,13 @@ def test_preset_takes_the_height_of_its_place(tmp_path: Path) -> None:
         "portfolio.tiebreak": ("id", "preset", [("hash", "strategy"), ("hash", "nexusbt.toml")]),
         "dividends.withholding": ({"KR": 0.0}, "preset", [({"KR": 0.154}, "nexusbt.toml")]),
     }  # fmt: skip
+    # A table that names some markets at the preset's value replaced nothing.
+    some = "[dividends]\nwithholding = {KR = 0.0}\n[shorting]\nborrow_bps = {KR = 0}\n"
+    (path := tmp_path / "some.toml").write_text(some, encoding="utf-8")
+    assert replaced(_load_layers(path, run=[NAMED], markets=("KR", "US"))) == {}
+    # A dated cash rate gives way to the preset's rate of 0.
+    dated = settings(tmp_path, '[account]\ncash_rate = {KRW = "KR_CALL"}\n', NAMED)
+    assert dated.values["account"]["cash_rate"] is None
     # `realistic` in the file chooses no value (#919 Decision 8).
     named = settings(tmp_path, '[defaults]\npreset = "realistic"\n' + FILE)
     assert (named.values["execution"]["at"], replaced(named)) == ("open", {})
@@ -430,6 +437,7 @@ BESIDE: dict[str, Any] = {
     "shorting.enabled": False, "shorting.max_gross": 1.0, "shorting.max_net": [-1.0, 1.0],
     "shorting.borrow_bps": {"KR": 0}, "shorting.collateral_ratio": {"KR": 0.5},
     "shorting.short_rebate_bps": {"KR": 0}, "account.cash_rate_bps": 0, "rounding.KR": {},
+    "account.cash_rate": {"KRW": "KR_CALL"},
 }  # fmt: skip
 
 

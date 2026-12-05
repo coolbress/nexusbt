@@ -56,6 +56,7 @@ ZIPLINE: Mapping[str, Any] = {
     "shorting.collateral_ratio": "none",
     "shorting.short_rebate_bps": 0,
     "account.cash_rate_bps": 0,
+    "account.cash_rate": None,  # a dated series would replace the rate of 0
 }
 #: The keys whose row states its rule in words and gives no value: the default stands, also
 #: over a farther place's value.
