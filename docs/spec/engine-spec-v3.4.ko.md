@@ -2098,7 +2098,7 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 | 수수료 | PerShare(0.001, min 0), 통화 구분 없음 |
 | 거래 가능 | 거래량 0만 막음. 정지·상하한 규칙 끔 |
 | 현금 | 음수 허용(zipline은 현금 제약 없음) |
-| 수량 | `order_target_percent`와 같이 판단 시점 종가로 `int(목표 가치/가격)`(0 쪽으로 자름; 부호 있는 숏 목표도 0 쪽으로) |
+| 수량 | `order_target_percent`와 같이: 판단 시점 종가로 구한 목표 `목표 가치/가격`을 소수 그대로 두고 보유를 뺀다; 주문은 정수에서 0.0001 이내면 그 정수, 아니면 0 쪽으로 자른다(부호 있는 숏 주문도 0 쪽으로). 예: 10주 보유, 목표 7.1247: 주문 −2.875는 −2이고 8주가 남는다; 주문 3.99995는 4(결정 2026-12-05, #924) |
 | 상장폐지 | `exit_value_status`와 관계없이 마지막 가격으로 정리: `[delisting] policy = last_price`(5.6.13; 결정 2026-12-05, #924) |
 | 지정가·손절 발동·체결 | zipline 3.2.1 방식: 그 봉의 **종가 하나**로 발동을 판단하고(`check_triggers(close)`), 체결 가격은 종가에 슬리피지(`fill_rule = zipline_close`) [고정판 태그 3.2.1 `finance/slippage.py` 169·184행에서 발동 판단 가격 = `data.current(asset, "close")` 확인(2026-10-29); 체결 가격 쪽은 아직 추 — T3.15b가 `finance/execution.py`·`finance/order.py`(발동 상태)·`finance/slippage.py`를 고정판 3.2.1에서 읽고 이 줄을 확정하거나 고친다; 3자 검토는 upstream main에서 같은 방향을 확인했으나 고정판 증거를 대신하지 않는다; OQ-9] |
 | 체결 기록 | `fill_resolution = "1d"`, `fill_rule = zipline_close` |
@@ -3845,7 +3845,7 @@ v1 명세의 O1~O11, 청사진 OQ-1~OQ-15, TDS Q1~Q16을 하나로 모았고, v3
 | `kr_limit_tolerance` | 0.005 | – | `[execution] kr_limit_tolerance` | 5.6.5 |
 | `unknown_tradability` | `assume_tradable` | `assume_tradable` | `[execution] unknown_tradability` | 5.6.5 |
 | `cash_negative_allowed` | false(주문 체결; 꼭 내야 하는 의무는 음수 허용) | true | (프리셋만) | 5.6.7 |
-| `sizing_rounding` | `floor_lot` | `trunc_toward_zero`(부호 있는 값도) | (프리셋만) | 5.6.7 |
+| `sizing_rounding` | `floor_lot` | `trunc_toward_zero`(주문, 목표 − 보유; 정수에서 0.0001 이내면 그 정수; 부호 있는 값도; 결정 2026-12-05, #924) | (프리셋만) | 5.6.7, 5.6.15 |
 | `cash_allocation` | `proportional_actual_cost_then_fill_ratio_desc` | (현금 제약 없음) | (고정) | 5.6.7 |
 | `cost_reserve_bps` | 0 | 0 | `[execution] cost_reserve_bps` | 5.6.7 |
 | `intraday_proceeds` | `next_phase` | – | `[execution] intraday_proceeds`(고정) | 5.6.3 |
