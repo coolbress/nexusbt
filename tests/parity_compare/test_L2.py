@@ -12,6 +12,8 @@ from __future__ import annotations
 import datetime as dt
 import functools
 import json
+import shutil
+import warnings
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
+import pyarrow.parquet as pq
 import pytest
 
 from nexusbt_tds.actions import Resolution, ResolvedActions, resolve
@@ -101,14 +104,216 @@ def resolver_left_out(snapshot: Path, market: str) -> dict[str, list[str]]:
     return found
 
 
-def test_L2_universe_matches_the_resolver(manifest: dict[str, Any]) -> None:  # noqa: N802
+def _semantic_hash(root: Path) -> str:
+    found: str = json.loads((root / "tds.json").read_text(encoding="utf-8"))["hashes"][
+        "semantic_sha256"]  # fmt: skip
+    return found
+
+
+def _without(whole: Path, out: Path, drop: set[str]) -> Path:
+    """A copy of the package `whole` in `out` without the rows of the instruments in `drop`,
+    in every dataset that has `instrument_id`, its hashes rewritten: `parity.l2.subset`'s edit."""
+    from nexusbt_tds.hash import write_hashes
+
+    shutil.copytree(whole, out)
+    manifest = json.loads((out / "tds.json").read_text(encoding="utf-8"))
+    gone = pa.array(sorted(drop), pa.string())
+    for entry in manifest["datasets"]:
+        kept: set[str] = set()
+        for file in entry["files"]:
+            table = pq.read_table(out / file["path"])
+            if "instrument_id" not in table.column_names:
+                continue
+            table = table.filter(pc.invert(pc.is_in(table["instrument_id"], gone)))
+            pq.write_table(table, out / file["path"])
+            kept |= set(table["instrument_id"].to_pylist())
+            file.update(rows=table.num_rows, bytes=(out / file["path"]).stat().st_size)
+        if kept and "instruments" in entry.get("coverage", {}):
+            entry["coverage"]["instruments"] = len(kept)
+    (out / "tds.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    write_hashes(out)
+    return out
+
+
+@pytest.fixture(scope="module")
+def l2_whole(manifest: dict[str, Any], tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """L2's package, made here (#924 Decisions, 9): `small` with 2 decimals, as the runner's
+    command makes it; the same data as zipline's, asserted by the hash the runner recorded."""
+    from nexusbt.testing.synth import make_snapshot
+
+    whole = make_snapshot(tmp_path_factory.mktemp("l2") / "whole", preset="small",
+                          price_decimals=2)  # fmt: skip
+    assert _semantic_hash(whole) == manifest["l2"]["fixture_semantic_hash"]
+    return whole
+
+
+@pytest.fixture(scope="module")
+def l2_package(manifest: dict[str, Any], l2_whole: Path) -> Path:
+    """`l2_whole` without the instruments the resolver leaves out, as zipline's: the hash the
+    runner recorded for its own edit, asserted."""
+    drop = {i for m in manifest["markets"] for ids in resolver_left_out(l2_whole, m).values()
+            for i in ids}  # fmt: skip
+    compared = _without(l2_whole, l2_whole.with_name("compared"), drop)
+    assert _semantic_hash(compared) == manifest["l2"]["compared_semantic_hash"]
+    return compared
+
+
+def test_L2_universe_leaves_out_instruments_with_dividend_terms_known_late(  # noqa: N802
+    manifest: dict[str, Any], l2_whole: Path, l2_package: Path
+) -> None:
     """The zipline side's left-out instruments are the engine resolver's, reason by reason,
-    and as many as #901 measured on `small`."""
-    snapshot = Path(manifest["snapshot"])
+    and as many as #901 measured on `small`: on L1's package, and on L2's (2 decimals, #924
+    Decisions, 8), whose compared package holds none of them."""
+    compared = l2_package
+    ours = {m: resolver_left_out(l2_whole, m) for m in manifest["markets"]}
+    held = set(ds.dataset(compared / "instruments").to_table(
+        columns=["instrument_id"]).column(0).to_pylist())  # fmt: skip
     for market, found in manifest["markets"].items():
-        theirs = found["left_out"]
-        assert theirs == resolver_left_out(snapshot, market), market
-        assert {k: len(v) for k, v in theirs.items()} == LEFT_OUT[market], market
+        assert found["left_out"] == resolver_left_out(Path(manifest["snapshot"]), market), market
+        for theirs in (found["left_out"], manifest["l2"]["left_out"][market]):
+            assert theirs == ours[market], market
+            assert {k: len(v) for k, v in theirs.items()} == LEFT_OUT[market], market
+        assert not held & {i for ids in ours[market].values() for i in ids}, market
+
+
+#: L2-a's run on the engine (8.1): `Returns(window)`, top N at equal weight at each month end
+CCY, MINOR = {"KR": "KRW", "US": "USD"}, {"KR": 0, "US": 2}
+NAV_REL = 1e-8  # the L2-a row
+
+
+def _engine_l2a(spec: dict[str, Any], package: Path, market: str, where: Path) -> Path:
+    """The engine's L2-a run of `market` under the preset with slippage 0, set here alone (#924
+    Decisions, 1). Commission and the volume cap are 0 because the loop applies neither yet
+    (T3.8, T3.5b); the test fails once one is applied, so that it is set to 0 here too."""
+    import nexusbt as nx
+    from nexusbt.execution._knobs import APPLIED, ZIPLINE_ONLY  # the dict `loop_knobs` reads
+    from nexusbt.pipeline.factors import Returns
+
+    assert not APPLIED & {"cost_profile", "max_participation", "capacity_basis"}
+    strategy = nx.Strategy(universe=nx.universe(market), signal=Returns(spec["window"]),
+                           rebalance=nx.monthly(), portfolio=nx.top(spec["top_n"]))  # fmt: skip
+    with pytest.MonkeyPatch.context() as patch, warnings.catch_warnings():
+        # a package `parity.run` wrote has no data root beside it to pin in (4.2)
+        warnings.filterwarnings("ignore", "(?s).*root pin not written")
+        patch.setitem(ZIPLINE_ONLY, "slippage_bps", 0.0)
+        patch.chdir(where)  # its `runs/`, out of the repository
+        run = nx.backtest(strategy, preset="zipline", scenarios=False, snapshot=str(package),
+                          capital=spec["capital"][market], start=spec["start"],
+                          base_ccy=CCY[market])  # fmt: skip
+        assert run.path is not None
+        return Path(run.path).resolve()
+
+
+def _engine_fills(run: Path) -> pd.Series:
+    """Signed quantities by (session, instrument): the fills, and each delisted holding's close
+    at the last price (`terminal_entitlement`), which zipline writes as a transaction."""
+    orders = pd.read_parquet(run / "orders.parquet")
+    fills = orders[orders["event_kind"] == "fill"]
+    sign = fills["side"].map({"buy": 1, "sell": -1, "sell_short": -1, "buy_to_cover": 1})
+    events = pd.read_parquet(run / "account_events.parquet")
+    closed = events[events["kind"] == "terminal_entitlement"]
+    found = pd.concat([
+        pd.DataFrame({"session_date": fills["session_date"],
+                      "instrument_id": fills["instrument_id"],
+                      "qty": (fills["fill_qty"] * sign).astype(int)}),
+        pd.DataFrame({"session_date": closed["session_date"],
+                      "instrument_id": closed["instrument_id"], "qty": closed["qty_delta"]}),
+    ])  # fmt: skip
+    found["session_date"] = pd.to_datetime(found["session_date"])
+    return found.groupby(["session_date", "instrument_id"])["qty"].sum()
+
+
+def write_evidence(manifest: dict[str, Any], suite: str, cases: list[dict[str, Any]]) -> Path:
+    """Spec 8.1's evidence file of an L2 suite, with the instruments its comparison universe
+    leaves out, as counts by reason (the L2-c row; #901), and where its costs came from."""
+    l2 = manifest["l2"]
+    by_market = {m: {r: len(ids) for r, ids in found.items()}
+                 for m, found in l2["left_out"].items()}  # fmt: skip
+    found = {
+        "suite": suite, "zipline_version": manifest["zipline_version"],
+        "fixture": f"{manifest['fixture']} (price_decimals 2)",
+        "fixture_semantic_hash": l2["fixture_semantic_hash"],
+        "note": "parity does not imply realism",
+        "costs": "slippage 0, commission 0, no volume cap: set in the test code, not by the "
+                 "preset, which fixes 5 bp, PerShare(0.001) and 10% (#924 Decisions, 1)",
+        "left_out": {r: sum(m[r] for m in by_market.values()) for r in REASONS},
+        "left_out_by_market": by_market, "cases": cases,
+        "environment": manifest["environment"],
+    }  # fmt: skip
+    day = dt.datetime.now(dt.UTC).strftime("%Y%m%d")
+    path = ROOT / "tests" / "parity" / "evidence" / f"{day}-{manifest['commit']}-{suite}-small.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(found, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.fixture(scope="module")
+def l2a(manifest: dict[str, Any], tmp_path_factory: pytest.TempPathFactory,
+        l2_package: Path) -> tuple[list[dict[str, Any]], Path]:  # fmt: skip
+    """L2-a compared, market by market: the cases, and the evidence file they are in."""
+    cases = []
+    for market in ("KR", "US"):
+        run = _engine_l2a(manifest["l2"], l2_package, market,
+                          tmp_path_factory.mktemp(f"l2a-{market}"))  # fmt: skip
+        daily = pd.read_parquet(run / "daily.parquet")
+        ours = pd.Series(daily["nav_economic"].to_numpy() / 10 ** MINOR[market],
+                         index=pd.to_datetime(daily["valuation_date"]))  # fmt: skip
+        theirs = pd.read_parquet(OUT / f"L2a-{market}-nav.parquet").set_index("session_date")
+        theirs = theirs["nav"].reindex(ours.index)
+        gap = (ours - theirs).abs()
+        rel = gap / theirs.abs()
+        cases.append(
+            {
+                "id": f"L2-a-{market}-nav",
+                "metric": "daily NAV",
+                "n": len(ours),
+                "max_abs": float(gap.max()),
+                "max_rel": float(rel.max()),
+                "tolerance": f"relative {NAV_REL}",
+                "pass": bool(rel.max() <= NAV_REL),
+            }
+        )
+        zf = pd.read_parquet(OUT / f"L2a-{market}-fills.parquet")
+        zf = zf.groupby(["session_date", "instrument_id"])["qty"].sum()
+        both = pd.concat({"ours": _engine_fills(run), "theirs": zf}, axis=1).fillna(0)
+        diff = (both["ours"] - both["theirs"]).abs()
+        cases.append(
+            {
+                "id": f"L2-a-{market}-fills",
+                "metric": "fill quantities",
+                "n": len(both),
+                "max_abs": float(diff.max()),
+                "max_rel": float((diff / both["theirs"].abs().clip(lower=1)).max()),
+                "tolerance": "exact",
+                "pass": bool((diff == 0).all()),
+            }
+        )
+    return cases, write_evidence(manifest, "L2-a", cases)
+
+
+def test_L2a_zero_cost(l2a: tuple[list[dict[str, Any]], Path]) -> None:  # noqa: N802
+    """8.1's L2-a: month-end top 10 on `Returns(21)` at equal weight from 2015-03-02, each
+    market, the costs 0 in this test alone: the daily NAV within 1e-8 relative on every engine
+    session, and every fill's quantity, a delisted holding's close included, equal."""
+    cases, path = l2a
+    for case in cases:
+        print(
+            f"{path.name} {case['id']}: n={case['n']} max_abs={case['max_abs']:.3g}"
+            f" max_rel={case['max_rel']:.3g} {case['tolerance']} pass={case['pass']}"
+        )
+    assert [c["id"] for c in cases if not c["pass"]] == []
+
+
+def test_L2_evidence_counts_the_instruments_left_out(  # noqa: N802
+    l2a: tuple[list[dict[str, Any]], Path],
+) -> None:
+    """The evidence file says how many instruments the comparison universe left out, by reason
+    and by market, as counts only (8.1; #901), and that the costs did not come from the
+    preset."""
+    found = json.loads(l2a[1].read_text(encoding="utf-8"))
+    assert found["left_out"] == {r: sum(m[r] for m in LEFT_OUT.values()) for r in REASONS}
+    assert found["left_out_by_market"] == LEFT_OUT
+    assert "not by the preset" in found["costs"]
 
 
 def test_bundle_closes_a_delisted_holding_on_its_exit_date(manifest: dict[str, Any]) -> None:
