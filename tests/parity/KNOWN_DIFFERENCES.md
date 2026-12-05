@@ -14,6 +14,14 @@ parity failure; when the two engines differ elsewhere, the hand calculation (T-2
   (x 1/10^n), undone by `ScaledDailyBarReader`; the evidence file lists the scaled instruments
   as a limit of the comparison (RV-Q08).
 
+- A cash distribution that goes ex after an instrument's last priced bar (#924 Decisions, 4):
+  zipline 3.2.1 pays it to the holding, then closes the holding at its `auto_close_date` at
+  the last price, which does not take the distribution off: the same money twice. The engine
+  books it and a terminal value of what is left (spec 5.6.13 (c), G-55: 10 shares, last close
+  15.13, a liquidating 15.10, 151.30 in all, where zipline gives 302.30). `parity.bundle`
+  does not give such a distribution to zipline, so both give 151.30. On `small`, 13 of them
+  (KR 5, US 8), all `return_of_capital`.
+
 ## Differences in meaning
 
 - `window_safe` (#252 Decisions, 2026-11-19): `nexusbt.compat.zipline` takes the attribute and
