@@ -190,6 +190,24 @@ def test_cases_first_backtest_expected_present(case_id: str) -> None:
     assert nan_as_text(rows) == nan_as_text(case["expected"])
 
 
+#: The market execution and cash cases (T3.Ga, spec 8.2), read by the first part of M3a (T3.5a,
+#: T3.5b). A tuple that grows with each pull request of the ticket until it holds the nine cases
+#: the plan's 10.1 entry names. One case a line, so a later pull request only adds lines.
+MARKET_EXECUTION = (
+    "G-14",  # a halted order carried over, its age counting, EXPIRED after 20 sessions
+    "G-10",  # the volume cap's remainder carried over 3 sessions; the cap bounds what remains
+    "G-31",  # a null open: blocked(no_open), carried over, filled at the next open
+)
+
+
+@pytest.mark.parametrize("case_id", MARKET_EXECUTION)
+def test_cases_market_execution_expected_present(case_id: str) -> None:
+    case, rows = _case(case_id)
+    assert case["id"] == case_id
+    assert case["expected"], f"{case_id} has no expected rows"
+    assert nan_as_text(rows) == nan_as_text(case["expected"])
+
+
 def test_nan_as_text_tells_nan_apart() -> None:
     assert nan_as_text([{"v": (1.0, math.nan)}]) == [{"v": [1.0, "NaN"]}]
     assert nan_as_text([math.nan]) != nan_as_text([0.0])

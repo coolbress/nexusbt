@@ -1,0 +1,63 @@
+# Golden case G-14 (spec 8.2): a halt carries the order over, and the order expires after 20
+# sessions. Expected values are literals; `check/G-14.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does not
+# change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket
+# ("spec deviation").
+id: G-14
+description: >-
+  A rebalance market buy of 100 shares, `at=open`, `tif=gtc`, is made at the session 0 close
+  decision. KR:T00001 is halted (`obs_status = halted`) from session 1 to session 20 and trades
+  again in session 21. In each halted session the order is `blocked(halted)`: 0 filled, all 100
+  carried over, and its age still counts (5.6.2: the age runs through a halt). At the session 20
+  close_mark its age reaches 20 (`max_age_sessions`, default) and it ends `EXPIRED(max_age)`,
+  100 / 0 / 100 / 0; nothing of it fills in session 21.
+spec: "8.2 G-14; 5.6.2 `EXPIRED`, the age through a halt, the four quantities (INV-18) and why an order did not fill, 5.6.3 (6) the age at close_mark, 5.6.5 `obs_status` other than traded"
+
+input:
+  instrument_id: "KR:T00001"
+  order: {decision_session: 0, side: buy, type: market, at: open, tif: gtc, purpose: rebalance, requested_qty: 100}
+  settings:
+    max_order_age_sessions: 20       # the default (3.11)
+    # Not the 5.6.6 defaults: this is not a volume-cap case. Session 0 is a traded bar with
+    # volume 100,000, so in sessions 1 to 20 the ADV window holds one traded session.
+    max_participation: 1.0
+    max_bar_participation: 1.0
+    adv_min_obs: 1
+  bars:
+    - {sessions: "0", obs_status: traded, open: 10000, high: 10000, low: 10000, close: 10000, volume: 100000}
+    - {sessions: "1 to 20", obs_status: halted}
+    - {sessions: "21", obs_status: traded, open: 10100, high: 10100, low: 10100, close: 10100, volume: 100000}
+
+# One row per session. `event` is the order's event of that session (5.6.2 "Why an order did
+# not fill"), `end` its end-status event. `age_sessions` is the age once close_mark is done.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   The order is made in session 0's decision phase, after that session's close_mark (5.6.3
+#   phase order), with age 0; each later close_mark adds 1 (5.6.3 (6)), halted or not (5.6.2).
+#   Sessions 1 to 19: halted -> blocked(halted), 0 filled; 100 = 0 + 0 + 100; age 1 to 19.
+#   Session 20: halted -> blocked(halted) first; close_mark: age 19 + 1 = 20 = max_age_sessions
+#   -> EXPIRED(max_age); the remaining 100 move to cancelled: 100 = 0 + 100 + 0.
+#   Session 21: the order has ended, so the open at 10,100 fills nothing.
+expected:
+  - {session: 0, event: created, end: null, age_sessions: 0, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: NEW}
+  - {session: 1, event: blocked(halted), end: null, age_sessions: 1, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 2, event: blocked(halted), end: null, age_sessions: 2, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 3, event: blocked(halted), end: null, age_sessions: 3, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 4, event: blocked(halted), end: null, age_sessions: 4, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 5, event: blocked(halted), end: null, age_sessions: 5, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 6, event: blocked(halted), end: null, age_sessions: 6, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 7, event: blocked(halted), end: null, age_sessions: 7, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 8, event: blocked(halted), end: null, age_sessions: 8, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 9, event: blocked(halted), end: null, age_sessions: 9, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 10, event: blocked(halted), end: null, age_sessions: 10, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 11, event: blocked(halted), end: null, age_sessions: 11, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 12, event: blocked(halted), end: null, age_sessions: 12, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 13, event: blocked(halted), end: null, age_sessions: 13, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 14, event: blocked(halted), end: null, age_sessions: 14, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 15, event: blocked(halted), end: null, age_sessions: 15, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 16, event: blocked(halted), end: null, age_sessions: 16, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 17, event: blocked(halted), end: null, age_sessions: 17, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 18, event: blocked(halted), end: null, age_sessions: 18, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 19, event: blocked(halted), end: null, age_sessions: 19, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
+  - {session: 20, event: blocked(halted), end: EXPIRED(max_age), age_sessions: 20, filled_qty: 0, cancelled_qty: 100, remaining_qty: 0, status: EXPIRED}
+  - {session: 21, event: null, end: null, age_sessions: 20, filled_qty: 0, cancelled_qty: 100, remaining_qty: 0, status: EXPIRED}
