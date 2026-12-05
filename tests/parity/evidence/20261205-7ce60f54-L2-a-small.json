@@ -1,0 +1,66 @@
+{
+  "suite": "L2-a",
+  "zipline_version": "3.2.1",
+  "fixture": "small (price_decimals 2)",
+  "fixture_semantic_hash": "46303208f986744ee112d8f9e3bf7e4ae6b3e557e50417bd07dc2ceac1e8cd1f",
+  "note": "parity does not imply realism",
+  "costs": "slippage 0, commission 0, no volume cap: set in the test code, not by the preset, which fixes 5 bp, PerShare(0.001) and 10% (#924 Decisions, 1)",
+  "left_out": {
+    "dividend_amount_after_ex_date": 34,
+    "dividend_changed_after_booked": 1
+  },
+  "left_out_by_market": {
+    "KR": {
+      "dividend_amount_after_ex_date": 34,
+      "dividend_changed_after_booked": 0
+    },
+    "US": {
+      "dividend_amount_after_ex_date": 0,
+      "dividend_changed_after_booked": 1
+    }
+  },
+  "cases": [
+    {
+      "id": "L2-a-KR-nav",
+      "metric": "daily NAV",
+      "n": 1168,
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "tolerance": "relative 1e-08",
+      "pass": true
+    },
+    {
+      "id": "L2-a-KR-fills",
+      "metric": "fill quantities",
+      "n": 940,
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "tolerance": "exact",
+      "pass": true
+    },
+    {
+      "id": "L2-a-US-nav",
+      "metric": "daily NAV",
+      "n": 1198,
+      "max_abs": 1.4551915228366852e-10,
+      "max_rel": 9.411428658514902e-16,
+      "tolerance": "relative 1e-08",
+      "pass": true
+    },
+    {
+      "id": "L2-a-US-fills",
+      "metric": "fill quantities",
+      "n": 1045,
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "tolerance": "exact",
+      "pass": true
+    }
+  ],
+  "environment": {
+    "python": "3.12.11",
+    "platform": "darwin",
+    "pandas": "2.3.3",
+    "numpy": "2.5.5"
+  }
+}

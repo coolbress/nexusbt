@@ -179,19 +179,23 @@ def test_L2_universe_leaves_out_instruments_with_dividend_terms_known_late(  # n
 #: L2-a's run on the engine (8.1): `Returns(window)`, top N at equal weight at each month end
 CCY, MINOR = {"KR": "KRW", "US": "USD"}, {"KR": 0, "US": 2}
 NAV_REL = 1e-8  # the L2-a row
+VALUE_ABS = 0.01  # the L2-c row, in the currency
 
 
-def _engine_l2a(spec: dict[str, Any], package: Path, market: str, where: Path) -> Path:
-    """The engine's L2-a run of `market` under the preset with slippage 0, set here alone (#924
-    Decisions, 1). Commission and the volume cap are 0 because the loop applies neither yet
-    (T3.8, T3.5b); the test fails once one is applied, so that it is set to 0 here too."""
+def _engine_l2a(spec: dict[str, Any], package: Path, market: str, where: Path,
+                case: str = "a") -> Path:  # fmt: skip
+    """The engine's L2 run of `market` (L2-a, or L2-c with every instrument) under the preset
+    with slippage 0, set here alone (#924 Decisions, 1). Commission and the volume cap are 0
+    because the loop applies neither yet (T3.8, T3.5b); the test fails once one is applied, so
+    that it is set to 0 here too."""
     import nexusbt as nx
     from nexusbt.execution._knobs import APPLIED, ZIPLINE_ONLY  # the dict `loop_knobs` reads
     from nexusbt.pipeline.factors import Returns
 
     assert not APPLIED & {"cost_profile", "max_participation", "capacity_basis"}
     strategy = nx.Strategy(universe=nx.universe(market), signal=Returns(spec["window"]),
-                           rebalance=nx.monthly(), portfolio=nx.top(spec["top_n"]))  # fmt: skip
+                           rebalance=nx.monthly(),
+                           portfolio=nx.top(spec["top_n"][case]))  # fmt: skip
     with pytest.MonkeyPatch.context() as patch, warnings.catch_warnings():
         # a package `parity.run` wrote has no data root beside it to pin in (4.2)
         warnings.filterwarnings("ignore", "(?s).*root pin not written")
@@ -223,9 +227,11 @@ def _engine_fills(run: Path) -> pd.Series:
     return found.groupby(["session_date", "instrument_id"])["qty"].sum()
 
 
-def write_evidence(manifest: dict[str, Any], suite: str, cases: list[dict[str, Any]]) -> Path:
+def write_evidence(manifest: dict[str, Any], suite: str, cases: list[dict[str, Any]],
+                   more: dict[str, Any] | None = None) -> Path:  # fmt: skip
     """Spec 8.1's evidence file of an L2 suite, with the instruments its comparison universe
-    leaves out, as counts by reason (the L2-c row; #901), and where its costs came from."""
+    leaves out, as counts by reason (the L2-c row; #901), where its costs came from, and
+    `more`."""
     l2 = manifest["l2"]
     by_market = {m: {r: len(ids) for r, ids in found.items()}
                  for m, found in l2["left_out"].items()}  # fmt: skip
@@ -238,7 +244,7 @@ def write_evidence(manifest: dict[str, Any], suite: str, cases: list[dict[str, A
                  "preset, which fixes 5 bp, PerShare(0.001) and 10% (#924 Decisions, 1)",
         "left_out": {r: sum(m[r] for m in by_market.values()) for r in REASONS},
         "left_out_by_market": by_market, "cases": cases,
-        "environment": manifest["environment"],
+        "environment": manifest["environment"], **(more or {}),
     }  # fmt: skip
     day = dt.datetime.now(dt.UTC).strftime("%Y%m%d")
     path = ROOT / "tests" / "parity" / "evidence" / f"{day}-{manifest['commit']}-{suite}-small.json"
@@ -247,39 +253,43 @@ def write_evidence(manifest: dict[str, Any], suite: str, cases: list[dict[str, A
     return path
 
 
-@pytest.fixture(scope="module")
-def l2a(manifest: dict[str, Any], tmp_path_factory: pytest.TempPathFactory,
-        l2_package: Path) -> tuple[list[dict[str, Any]], Path]:  # fmt: skip
-    """L2-a compared, market by market: the cases, and the evidence file they are in."""
-    cases = []
+Compared = tuple[list[dict[str, Any]], dict[str, Path]]
+
+
+def _compare(manifest: dict[str, Any], package: Path, case: str,
+             tmp_path_factory: pytest.TempPathFactory) -> Compared:  # fmt: skip
+    """L2-`case` compared, market by market: the daily value within the row's tolerance (L2-a
+    relative 1e-8, L2-c absolute 0.01 of the currency) and every fill exact; with the runs."""
+    cases, runs = [], {}
     for market in ("KR", "US"):
-        run = _engine_l2a(manifest["l2"], l2_package, market,
-                          tmp_path_factory.mktemp(f"l2a-{market}"))  # fmt: skip
+        where = tmp_path_factory.mktemp(f"l2{case}-{market}")
+        run = runs[market] = _engine_l2a(manifest["l2"], package, market, where, case)
         daily = pd.read_parquet(run / "daily.parquet")
         ours = pd.Series(daily["nav_economic"].to_numpy() / 10 ** MINOR[market],
                          index=pd.to_datetime(daily["valuation_date"]))  # fmt: skip
-        theirs = pd.read_parquet(OUT / f"L2a-{market}-nav.parquet").set_index("session_date")
+        theirs = pd.read_parquet(OUT / f"L2{case}-{market}-nav.parquet").set_index("session_date")
         theirs = theirs["nav"].reindex(ours.index)
         gap = (ours - theirs).abs()
         rel = gap / theirs.abs()
+        within = rel.max() <= NAV_REL if case == "a" else gap.max() <= VALUE_ABS
         cases.append(
             {
-                "id": f"L2-a-{market}-nav",
+                "id": f"L2-{case}-{market}-nav",
                 "metric": "daily NAV",
                 "n": len(ours),
                 "max_abs": float(gap.max()),
                 "max_rel": float(rel.max()),
-                "tolerance": f"relative {NAV_REL}",
-                "pass": bool(rel.max() <= NAV_REL),
+                "tolerance": f"relative {NAV_REL}" if case == "a" else f"absolute {VALUE_ABS}",
+                "pass": bool(within),
             }
         )
-        zf = pd.read_parquet(OUT / f"L2a-{market}-fills.parquet")
+        zf = pd.read_parquet(OUT / f"L2{case}-{market}-fills.parquet")
         zf = zf.groupby(["session_date", "instrument_id"])["qty"].sum()
         both = pd.concat({"ours": _engine_fills(run), "theirs": zf}, axis=1).fillna(0)
         diff = (both["ours"] - both["theirs"]).abs()
         cases.append(
             {
-                "id": f"L2-a-{market}-fills",
+                "id": f"L2-{case}-{market}-fills",
                 "metric": "fill quantities",
                 "n": len(both),
                 "max_abs": float(diff.max()),
@@ -288,7 +298,91 @@ def l2a(manifest: dict[str, Any], tmp_path_factory: pytest.TempPathFactory,
                 "pass": bool((diff == 0).all()),
             }
         )
+    return cases, runs
+
+
+@pytest.fixture(scope="module")
+def l2a(manifest: dict[str, Any], tmp_path_factory: pytest.TempPathFactory,
+        l2_package: Path) -> tuple[list[dict[str, Any]], Path]:  # fmt: skip
+    """L2-a compared: the cases, and the evidence file they are in."""
+    cases, _ = _compare(manifest, l2_package, "a", tmp_path_factory)
     return cases, write_evidence(manifest, "L2-a", cases)
+
+
+def _inputs(package: Path, market: str, run: Path) -> dict[str, Any]:
+    """How many of #924's inputs L2-c went through in `market`, from the package, the engine's
+    run and zipline's holdings; the fractions are those zipline settled at the previous close
+    (#924 Decisions, 10). A split and a cash event on one ex-date is not in `small`
+    (#924 Decisions, 11)."""
+    ca = ds.dataset(package / "corporate_actions").to_table().to_pandas()
+    ca = ca[ca["instrument_id"].str.startswith(f"{market}:")]
+    ca = ca.assign(session_date=pd.to_datetime(ca["ex_date"]))
+    events = pd.read_parquet(run / "account_events.parquet")["kind"].value_counts()
+    fills = _engine_fills(run).reset_index()
+    daily = pd.read_parquet(run / "daily.parquet")
+    held = pd.read_parquet(OUT / f"L2c-{market}-held.parquet")
+    bars = ds.dataset(package / "bars", partitioning="hive").to_table(
+        columns=["instrument_id", "session_date", "volume", "market"]).to_pandas()  # fmt: skip
+    zero = bars[(bars["market"] == market) & (bars["volume"] == 0)]
+    zero = zero.assign(session_date=pd.to_datetime(zero["session_date"]))
+    scaled = json.loads((OUT / "manifest.json").read_text("utf-8"))["markets"][market]["scaled"]
+    shares = ca[ca["affects"] == "split_and_total"]
+    return {
+        "fractions_settled_at_previous_close": len(pd.read_parquet(
+            OUT / f"L2c-{market}-fractions.parquet")),
+        "share_changes": int(events.get("share_change", 0)),
+        "cash_in_lieu": int(events.get("cash_in_lieu", 0)),
+        "cash_dividends_held": int(events.get("dividend_entitlement", 0)),
+        "delistings_closed": int(events.get("terminal_entitlement", 0)),
+        "fills_on_an_ex_date": len(fills.merge(ca, on=["instrument_id", "session_date"])),
+        "sessions_with_cash_below_zero": int((daily["cash"] < 0).sum()),
+        "scaled_instruments_held": int(held["instrument_id"].isin(scaled).sum()),
+        "zero_volume_bars_held": len(held.merge(zero, on=["instrument_id", "session_date"])),
+        "split_and_cash_on_one_ex_date": len(shares.merge(ca[ca["affects"] == "total_only"],
+                                                          on=["instrument_id", "session_date"])),
+    }  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def l2c(manifest: dict[str, Any], tmp_path_factory: pytest.TempPathFactory,
+        l2_package: Path) -> tuple[list[dict[str, Any]], dict[str, Path], Path]:  # fmt: skip
+    """L2-c compared: the cases, the engine's runs, and the evidence file with the inputs."""
+    cases, runs = _compare(manifest, l2_package, "c", tmp_path_factory)
+    inputs = {m: _inputs(l2_package, m, run) for m, run in runs.items()}
+    more = {"inputs": inputs, "not_compared": "a split and a cash dividend on one ex-date: "
+            "not in synthetic small (#924 Decisions, 11; G-46, G-34; #1077)"}  # fmt: skip
+    return cases, runs, write_evidence(manifest, "L2-c", cases, more)
+
+
+def test_L2c_corporate_actions(l2c: tuple[list[dict[str, Any]], dict[str, Path], Path]  # noqa: N802
+                               ) -> None:  # fmt: skip
+    """8.1's L2-c: L2-a's rule over every instrument, so it holds through each split, cash
+    dividend and delisting: the daily NAV within 0.01 of the currency and every fill equal, with
+    the fraction a split leaves paid at the previous close on both sides (#924 Decisions, 10).
+    By hand: 4 shares of US:T00110 and a 1-for-10 reverse split, previous close 272.75, leave 0
+    shares and 0.4 x 272.75 x 10 = 1,091.00."""
+    cases, runs, path = l2c
+    for case in cases:
+        print(f"{path.name} {case['id']}: n={case['n']} max_abs={case['max_abs']:.3g}"
+              f" {case['tolerance']} pass={case['pass']}")  # fmt: skip
+    assert [c["id"] for c in cases if not c["pass"]] == []
+    events = pd.read_parquet(runs["US"] / "account_events.parquet")
+    mine = events[(events["instrument_id"] == "US:T00110")
+                  & (events["session_date"] == dt.date(2015, 6, 30))]  # fmt: skip
+    assert mine.set_index("kind")["qty_delta"]["share_change"] == -4
+    assert mine.set_index("kind")["amount_minor"]["cash_in_lieu"] == 109_100  # 1,091.00
+    theirs = pd.read_parquet(OUT / "L2c-US-fractions.parquet").set_index("instrument_id")
+    assert theirs.loc["US:T00110", ["held", "ratio", "prev_close", "cash"]].tolist() == [
+        4, 10.0, 272.75, 1091.0]  # fmt: skip
+    inputs = json.loads(path.read_text(encoding="utf-8"))["inputs"]
+    assert inputs["US"]["fractions_settled_at_previous_close"] == 2
+    assert inputs["KR"]["fractions_settled_at_previous_close"] == 0
+    for key in ("cash_dividends_held", "delistings_closed", "sessions_with_cash_below_zero"):
+        assert all(inputs[m][key] > 0 for m in inputs), key
+    assert inputs["US"]["fills_on_an_ex_date"] > 0
+    assert inputs["KR"]["scaled_instruments_held"] > 0
+    assert inputs["KR"]["zero_volume_bars_held"] > 0
+    assert all(inputs[m]["split_and_cash_on_one_ex_date"] == 0 for m in inputs)
 
 
 def test_L2a_zero_cost(l2a: tuple[list[dict[str, Any]], Path]) -> None:  # noqa: N802
