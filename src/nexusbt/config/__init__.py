@@ -15,6 +15,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NoReturn
 
+from nexusbt.config import _presets
 from nexusbt.config._places import Place, plain, record, same
 from nexusbt.contracts import (
     AccountTypePolicy,
@@ -694,6 +695,9 @@ def _load_layers(
                 if not same(dotted, first[1], found[1], m, DEFAULTS.get(table, {}).get(key)):
                     _twice(dotted, first, found)
                 values[table][key] = copy.deepcopy(first[1])  # as written at the place recorded
+    zipline = values["defaults"]["preset"] == "zipline"  # named for the run: at its height
+    if zipline:
+        _presets.refuse_beside(at_run)
     for dotted, found in at_run.items():
         places.setdefault(dotted, []).append(found)
     written = {k for src in (given, code) for k in src.get("account", {})} & _MARGIN_ONLY
@@ -727,6 +731,8 @@ def _load_layers(
         fix = "set [project] name in nexusbt.toml"
         _raise(what, "[project] name", fix, "spec 3.11 limits it", value=folder)
     values["project"]["name"] = values["project"]["name"] or folder
+    if zipline:  # after the checks of what people write: `off` and `none` are not theirs
+        _presets.apply(values, places, m, DEFAULTS)
     resolved = {
         "clock": d["clock"],
         "base_ccy": d["base_ccy"],

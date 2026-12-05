@@ -5,8 +5,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from nexusbt.config._places import Place
 from nexusbt.contracts import CapabilityError
 from nexusbt.execution import SimConfig
+from nexusbt.execution._knobs import ZIPLINE_ONLY
 
 if TYPE_CHECKING:
     from nexusbt.config import Config
@@ -49,9 +51,8 @@ def loop_knobs(config: Config, market: str) -> SimConfig:
             fix="leave [account] cash_rate out and give [account] cash_rate_bps",
             more="spec 5.7 and 6.6 E18", layer="config — [account] cash_rate",
         )  # fmt: skip
-    if config.values["defaults"]["preset"] != "realistic":
-        raise NotImplementedError("the zipline preset's values: T3.15a")
-    found: dict[str, Any] = {}
+    zipline = config.values["defaults"]["preset"] == "zipline"
+    found: dict[str, Any] = dict(ZIPLINE_ONLY) if zipline else {}
     if f"rounding.{market}" in config.given:
         found["money_rounding_rules"] = config.values["rounding"][market]
     for key, name in KNOBS.items():
@@ -67,3 +68,12 @@ def loop_knobs(config: Config, market: str) -> SimConfig:
             continue
         found[name] = tuple(value) if isinstance(value, list) else value
     return SimConfig(**found)
+
+
+def preset_set(config: Config) -> set[str]:
+    """The `SimConfig` fields a preset set: its own, and those of the keys it gave."""
+    if config.values["defaults"]["preset"] != "zipline":
+        return set()
+    keys = {key for key, places in config.given.items() if places[-1][0] is Place.PRESET}
+    rounding = {"money_rounding_rules"} if any(k.startswith("rounding.") for k in keys) else set()
+    return set(ZIPLINE_ONLY) | {KNOBS[k] for k in keys if k in KNOBS} | rounding

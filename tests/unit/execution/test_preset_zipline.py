@@ -7,8 +7,10 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -18,8 +20,18 @@ import pytest
 import nexusbt as nx
 from nexusbt.accounting import AccountState
 from nexusbt.api import _knobs
+from nexusbt.api._prepare import prepare
 from nexusbt.api._run import run_backtest
-from nexusbt.contracts import CapabilityError, ExecutionAtPolicy, Phase, SessionInputs
+from nexusbt.config import Config, _load_layers, _manifest_settings
+from nexusbt.config._places import Place
+from nexusbt.config._presets import ZIPLINE as ZIPLINE_KEYS
+from nexusbt.contracts import (
+    CapabilityError,
+    ConfigError,
+    ExecutionAtPolicy,
+    Phase,
+    SessionInputs,
+)
 from nexusbt.data import CapabilityRequest, DataConfig, Snapshot, market_view, open_snapshot
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution._feed import Feed
@@ -323,6 +335,116 @@ def test_the_loop_sizes_a_lagged_decision_at_its_own_close() -> None:
     assert d.state.order_requested_qty.tolist() == [2_500]
     with pytest.raises(ValueError, match="information_lag_sessions is 2"):
         SimConfig(information_lag_sessions=2)
+
+
+#: The run's own height naming the preset, and a project file that says otherwise.
+NAMED = (Place.CLI, {"defaults": {"preset": "zipline"}})
+FILE = ('[execution]\nat = "open"\nmax_bar_participation = 0.2\n[portfolio]\ntiebreak = "hash"\n'
+        "[dividends]\nwithholding = {KR = 0.154}\n")  # fmt: skip
+
+
+def settings(tmp_path: Path, text: str, *run: tuple[Place, Mapping[str, Any]]) -> Config:
+    (path := tmp_path / "nexusbt.toml").write_text(text, encoding="utf-8")
+    return _load_layers(path, run=run, markets=("KR",))
+
+
+def replaced(config: Config) -> dict[str, tuple[Any, str, list[tuple[Any, str]]]]:
+    """The manifest's `config_overrides`: each key's value, place and what it replaced."""
+    found = _manifest_settings(config)["config_overrides"]
+    return {o["key"]: (o["value"], o["place"], [(r["value"], r["place"]) for r in o["replaced"]])
+            for o in found}  # fmt: skip
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_knobs_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 5.6.15's rows and appendix C's zipline column, as a run of the preset resolves them.
+    monkeypatch.chdir(tmp_path)
+    root = make_snapshot(tmp_path / "s", preset="tiny", markets=("KR",))
+    strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
+                           rebalance=nx.daily(), portfolio=nx.top(2))  # fmt: skip
+    given = {"defaults": {"preset": "zipline", "start": "2020-01-06", "end": "2020-01-10"},
+             "data": {"path": str(root)}}  # fmt: skip
+    got = prepare(strategy, given, {})  # no E18: what acts later is the preset's own
+    expected = {
+        "fill_model": "zipline-close-v1", "order_type": "market", "at": "close",
+        "information_lag_sessions": 1, "max_age_sessions": None, "max_participation": 0.10,
+        "capacity_basis": "same_bar_volume", "tradability_rules": "zero_volume_only",
+        "unknown_tradability": "assume_tradable", "cash_negative_allowed": True,
+        "sizing_rounding": "trunc_toward_zero", "cash_allocation": "none",
+        "cost_reserve_bps": 0.0, "settlement": "immediate", "cost_profile": "per_share(0.001)",
+        "slippage_bps": 5.0, "cost_sensitivity": [], "withholding": 0.0, "rights": "lapse",
+        "unsupported": "fail", "bonus_shares_tradable": "at_ex",
+        "delisting_policy": "observed_only", "price_grid": "off",
+        "money_rounding_rules": "half_up", "min_trade_value": 0, "min_trade_weight": 0.0,
+        "rebalance_band": None, "band_mode": "edge", "tiebreak": "id", "shorting": True,
+        "max_gross": "none", "max_net": "none", "borrow_bps": 0, "collateral_ratio": "none",
+        "short_rebate_bps": 0, "cash_rate_bps": 0,
+    }  # fmt: skip
+    assert {k: got.sim[k] for k in expected} == expected
+    assert got.fields["config"]["execution.at"] == {"value": "close", "place": "preset"}
+    assert got.fields["config"]["delisting.scenarios"] == {"value": False, "place": "preset"}
+
+
+def test_forbidden_in_toml(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"\[defaults\] preset = 'zipline'"):
+        settings(tmp_path, '[defaults]\npreset = "zipline"\n')
+
+
+def test_preset_takes_the_height_of_its_place(tmp_path: Path) -> None:
+    strategy = {"portfolio": {"tiebreak": "hash"}}
+    (path := tmp_path / "nexusbt.toml").write_text(FILE, encoding="utf-8")
+    config = _load_layers(path, strategy=strategy, run=[NAMED], markets=("KR",))
+    # Named for the run, it wins over the strategy and the file, and says so.
+    assert config.values["execution"]["at"] == "close"
+    assert replaced(config) == {
+        "execution.at": ("close", "preset", [("open", "nexusbt.toml")]),
+        # its row gives no value: the default stands over the file's
+        "execution.max_bar_participation": (0.10, "preset", [(0.2, "nexusbt.toml")]),
+        "portfolio.tiebreak": ("id", "preset", [("hash", "strategy"), ("hash", "nexusbt.toml")]),
+        "dividends.withholding": ({"KR": 0.0}, "preset", [({"KR": 0.154}, "nexusbt.toml")]),
+    }  # fmt: skip
+    # `realistic` in the file chooses no value (#919 Decision 8).
+    named = settings(tmp_path, '[defaults]\npreset = "realistic"\n' + FILE)
+    assert (named.values["execution"]["at"], replaced(named)) == ("open", {})
+
+
+def test_explicit_value_beside_realistic_wins_and_is_reported(tmp_path: Path) -> None:
+    asked = (Place.CLI, {"defaults": {"preset": "realistic"}, "execution": {"at": "close"}})
+    config = settings(tmp_path, '[execution]\nat = "open"\n', asked)
+    assert config.values["execution"]["at"] == "close"
+    assert replaced(config) == {"execution.at": ("close", "CLI", [("open", "nexusbt.toml")])}
+
+
+#: A value for each key the preset fixes, the preset's own among them.
+BESIDE: dict[str, Any] = {
+    "execution.order": "market", "execution.at": "close", "execution.limit_fill": "touch",
+    "execution.max_order_age_sessions": 5, "execution.max_participation": 0.1,
+    "execution.max_bar_participation": 0.2, "execution.unknown_tradability": "assume_tradable",
+    "execution.cost_reserve_bps": 0.0, "execution.min_trade_value": 0,
+    "execution.min_trade_weight": 0.0, "execution.rebalance_band": 0.1,
+    "execution.band_mode": "edge", "settlement.model": "immediate", "costs.profile": "none",
+    "costs.sensitivity": [0, 1], "delisting.scenarios": False,
+    "delisting.policy": "observed_only", "dividends.withholding": {"KR": 0.0},
+    "corporate_actions.rights": "lapse", "corporate_actions.unsupported": "fail",
+    "corporate_actions.bonus_shares_tradable": "at_ex", "portfolio.tiebreak": "id",
+    "shorting.enabled": False, "shorting.max_gross": 1.0, "shorting.max_net": [-1.0, 1.0],
+    "shorting.borrow_bps": {"KR": 0}, "shorting.collateral_ratio": {"KR": 0.5},
+    "shorting.short_rebate_bps": {"KR": 0}, "account.cash_rate_bps": 0, "rounding.KR": {},
+}  # fmt: skip
+
+
+def test_value_zipline_fixes_given_beside_it_E16(tmp_path: Path) -> None:  # noqa: N802 - plan's name
+    assert set(BESIDE) == {*ZIPLINE_KEYS, "rounding.KR"}  # each fixed key is tried
+    for key, value in BESIDE.items():
+        table, name = key.split(".")
+        for place in (Place.CLI, Place.BACKTEST):  # the preset's height, either way round
+            with pytest.raises(ConfigError) as refused:
+                settings(tmp_path, "", NAMED, (place, {table: {name: value}}))
+            assert f"preset='zipline' fixes {key} ({place})" in str(refused.value)
+            assert f"leave {key} out" in str(refused.value)
+    # A key the preset does not fix is taken beside it.
+    other = settings(tmp_path, "", NAMED, (Place.CLI, {"execution": {"adv_window": 30}}))
+    assert other.values["execution"]["adv_window"] == 30
 
 
 def test_an_unknown_rounding_is_refused() -> None:

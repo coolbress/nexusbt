@@ -91,6 +91,8 @@ def run_backtest(
     how: dict[str, Any] = {"place": place, "also": also} if command else {}  # else as before
     got = prepare(strategy, given, params, **how)
     config, opened, market, grid = got.config, got.snapshot, got.market, got.grid
+    if config.values["defaults"]["preset"] == "zipline":  # its values resolve; no run yet
+        raise NotImplementedError("the zipline preset's first screen: T3.15a")
     check_lots(opened, market, grid.start, grid.end)  # E13 before the run (Decisions, 37)
     check_pay_dates(opened, market)  # E18 before the run (Decision 48)
     if entry is None:

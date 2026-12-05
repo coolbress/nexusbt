@@ -14,11 +14,11 @@ from nexusbt.contracts._machine import names_this_machine
 
 
 class Place(StrEnum):
-    """3.11's words, but for `preset`: `realistic` chooses no value, and `zipline`'s values
-    come with its ticket (T3.15a)."""
+    """3.11's six words. `preset` is `zipline`'s alone: `realistic` chooses no value."""
 
     CLI = "CLI"
     BACKTEST = "backtest()"
+    PRESET = "preset"
     STRATEGY = "strategy"
     FILE = "nexusbt.toml"
     DEFAULT = "default"

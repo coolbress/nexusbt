@@ -83,7 +83,6 @@ def test_a_backtest_is_prepared_with_its_market_and_manifest_fields(
      ({"capital": 0.4}, "", NotImplementedError, "less than one minor unit"),
      ({"capital": 1e19}, "", NotImplementedError, r"past 2\*\*53 minor units"),
      ({"capital": -1}, "", ConfigError, "config — argument capital=-1\n"),
-     ({"preset": "zipline"}, "", NotImplementedError, "zipline preset"),
      ({}, "[execution]\nrebalance_band = 0.1\n", CapabilityError, r"rebalance_band=0\.1")],
 )  # fmt: skip
 def test_what_the_settings_and_arguments_refuse(

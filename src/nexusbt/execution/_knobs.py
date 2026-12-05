@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING
 
 from nexusbt.contracts import CapabilityError, CostProfilePolicy
@@ -20,6 +20,14 @@ APPLIED = frozenset({
     "delisting_policy", "unknown_inclusion", "slippage_bps", "sizing_rounding",
     "cash_negative_allowed", "tradability_rules",
 })  # fmt: skip
+#: The `zipline` preset's knobs that no `nexusbt.toml` key gives (5.6.15, appendix C); its
+#: keys' values are `config`'s (`_presets.ZIPLINE`). `cash_allocation`: no cash constraint.
+ZIPLINE_ONLY = {
+    "fill_model": "zipline-close-v1", "information_lag_sessions": 1,
+    "capacity_basis": "same_bar_volume", "tradability_rules": "zero_volume_only",
+    "cash_negative_allowed": True, "cash_allocation": "none",
+    "sizing_rounding": "trunc_toward_zero", "slippage_bps": 5.0, "price_grid": "off",
+}  # fmt: skip
 #: The loop charges no cost (M1b): `none` asks for what runs, as does the default (#918
 #: Decisions, 3). 5.6.8 reads these knobs only under `realistic`, or under `provisional`.
 _REALISTIC_ONLY = frozenset({"impact_y", "impact_a2", "impact_a3", "spread_estimator",
@@ -146,14 +154,17 @@ _MARKET_ONLY = frozenset({"order_type"})
 
 
 def refuse_unapplied(
-    config: SimConfig, *, thin: bool = False, also: Sequence[tuple[str, str]] = ()
-) -> None:
+    config: SimConfig, *, thin: bool = False, also: Sequence[tuple[str, str]] = (),
+    preset: Collection[str] = (),
+) -> None:  # fmt: skip
     """E18 before the run where a knob the loop does not read is set away from its default to
     a value that asks for other than what the loop does, naming every such knob at once with
     its value and its default (#918 Decisions, 2 and 3). `thin` is a thin backtest's, which
     names a limit order too, and `also` the other requests it does not
-    do, as (name, line): they are in the same E18 (#919 Decision 46)."""
-    held = APPLIED - _MARKET_ONLY if thin else APPLIED
+    do, as (name, line): they are in the same E18 (#919 Decision 46). `preset` names the knobs
+    a preset set, which no other place can have: its commission and same-bar volume cap act
+    once T3.8 and T3.5b are in (5.6.15)."""
+    held = (APPLIED - _MARKET_ONLY if thin else APPLIED) | set(preset)
     off = [(f.name, getattr(config, f.name), f.default) for f in dataclasses.fields(config)
            if f.name not in held and getattr(config, f.name) != f.default
            and not _runs_as_set(f.name, config)]  # fmt: skip
