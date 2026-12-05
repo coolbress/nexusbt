@@ -14,11 +14,11 @@ from nexusbt.contracts._machine import names_this_machine
 
 
 class Place(StrEnum):
-    """3.11's words, but for `preset`: `realistic` chooses no value, and `zipline`'s values
-    come with its ticket (T3.15a)."""
+    """3.11's six words. `preset` is `zipline`'s alone: `realistic` chooses no value."""
 
     CLI = "CLI"
     BACKTEST = "backtest()"
+    PRESET = "preset"
     STRATEGY = "strategy"
     FILE = "nexusbt.toml"
     DEFAULT = "default"
@@ -37,11 +37,15 @@ BY_MARKET = frozenset({
 })  # fmt: skip
 
 
-def same(key: str, one: Any, other: Any, markets: tuple[str, ...], default: Any) -> bool:
+def same(key: str, one: Any, other: Any, markets: tuple[str, ...], default: Any,
+         by_market: bool = False) -> bool:  # fmt: skip
     """Whether two givings of `key` are one value, as validated. A key written as one number
     or as a table by market is compared market by market, a market the table leaves out at
-    the key's default (#919 Decisions, 10 and 14)."""
-    if key in BY_MARKET and markets:
+    the key's default (#919 Decisions, 10 and 14). So is `by_market`, a preset's table over
+    every market, against the table it replaced, which may name some of them."""
+    if by_market:
+        default = getattr(default, "value", default)  # "the same in every market"
+    if (by_market or key in BY_MARKET) and markets:
         one, other = (
             {m: v.get(m, default) if isinstance(v, dict) else v for m in markets}
             for v in (one, other)
@@ -122,10 +126,11 @@ def record(
             default = defaults.get(table, {}).get(name)
             entry = {"value": _shared(key, value, place, default), "place": str(place)}
             config[key] = entry
+            tables = place is Place.PRESET and isinstance(value, dict)
             replaced = [
                 {"value": _shared(key, was, at, default), "place": str(at)}
                 for at, was in reversed(places[:-1])
-                if not same(key, was, places[-1][1], markets, default)
+                if not same(key, was, places[-1][1], markets, default, tables)
             ]
             if replaced:
                 overrides.append({"key": key, **entry, "replaced": replaced})

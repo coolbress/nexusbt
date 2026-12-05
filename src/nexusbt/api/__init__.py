@@ -28,7 +28,7 @@ from nexusbt.api._pipeline import PipelineResult as PipelineResult
 from nexusbt.api._screen import Screen as Screen
 from nexusbt.api._strategy import Strategy as Strategy
 from nexusbt.api._strategy import param as param
-from nexusbt.config import Config, load_config
+from nexusbt.config import Config, _presets, load_config
 from nexusbt.contracts import (
     ID_COLUMN,
     ConfigError,
@@ -232,6 +232,8 @@ def backtest(
     for name, table in (("params", params), ("sleeves", sleeves)):
         if table is not None and not isinstance(table, Mapping):
             raise TypeError(f"{name} is a mapping of names to values, not {table!r}")
+    if preset == "zipline" and not (scenarios is None or isinstance(scenarios, bool)):
+        _presets.refuse_scenarios("scenarios")
     unbuilt = {
         "costs": costs, "offsets": offsets, "grid": grid, "save_signal": save_signal or None,
         "method": None if method == "linear" else method,

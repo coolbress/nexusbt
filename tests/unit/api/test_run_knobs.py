@@ -95,10 +95,7 @@ def test_every_key_of_the_knobs_tables_is_mapped_or_named() -> None:
     assert set(KNOBS.values()) <= set(SimConfig.__dataclass_fields__)
 
 
-def test_a_cash_rate_series_and_the_zipline_preset_stop(tmp_path: Path) -> None:
+def test_a_cash_rate_series_stops(tmp_path: Path) -> None:
     series = configured(tmp_path, '[account]\ncash_rate = {KRW = "KR_CALL"}\n')
     with pytest.raises(CapabilityError, match="cash_rate names a dated series"):
         loop_knobs(series, "KR")
-    zipline = configured(tmp_path, asked={"defaults": {"preset": "zipline"}})
-    with pytest.raises(NotImplementedError, match="zipline preset"):
-        loop_knobs(zipline, "KR")

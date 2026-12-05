@@ -247,6 +247,9 @@ def manifest_fields(
         for name, value in table.items():
             _refuse_non_finite(f"{what}{name}", where, value)
     literal = sim["decimal_ratio"] == "literal"
+    scenarios: dict[str, Any] = {"run": False, "waits_for": "T3.13b"}
+    if config.values["defaults"]["preset"] == "zipline":  # off, and waits for none (#923, 8)
+        scenarios = {"run": False, "value": "off", "place": "preset"}
     engine = {"fill_model": sim["fill_model"], "settlement": sim["settlement"],
               "cost_model": None, "cost_table_sha256": None, "delisting": None,
               "dividends": None,
@@ -258,7 +261,7 @@ def manifest_fields(
         "resolved_defaults": dict(config.resolved) | {"sleeves": sleeves},
         "segment": config.values["split"]["default_segment"],
         "params": _shown("params", held),  # as one table: a name may be the path
-        "scenarios": {"run": False, "waits_for": "T3.13b"},
+        "scenarios": scenarios,
         "checks": {"truncation_probe": {  # 6.5's, whatever `config` says of it (34)
             "run": False, "user_functions": user_functions,
             "waits_for": "T6.9" if user_functions else None}},
