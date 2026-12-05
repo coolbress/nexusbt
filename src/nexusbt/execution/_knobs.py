@@ -87,8 +87,9 @@ KNOBS: tuple[tuple[str, str, str, str, str], ...] = (
      "[execution] unknown_tradability", "5.6.5"),
     ("cash_negative_allowed", "false (order fills; mandatory obligations may go negative)",
      "true", "(preset only)", "5.6.7"),
-    ("sizing_rounding", "floor_lot", "trunc_toward_zero (signed values too)", "(preset only)",
-     "5.6.7"),
+    ("sizing_rounding", "floor_lot",
+     f"trunc_toward_zero (the order, target {MINUS} holding; within 0.0001 of an integer, that "
+     "integer; signed values too; decision 2026-12-05, #924)", "(preset only)", "5.6.7, 5.6.15"),
     ("cash_allocation", "proportional_actual_cost_then_fill_ratio_desc", "(no cash constraint)",
      "(fixed)", "5.6.7"),
     ("cost_reserve_bps", "0", "0", "[execution] cost_reserve_bps", "5.6.7"),

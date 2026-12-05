@@ -683,8 +683,8 @@ def _decision(state: AccountState, session: SessionInputs, config: SimConfig) ->
     if value <= 0:
         target = np.zeros(len(state.qty), np.int64)
     elif config.sizing_rounding == "trunc_toward_zero":
-        target = truncated_shares(session.weight, value, session.mark, session.minor_unit,
-                                  config.cost_reserve_bps)  # fmt: skip
+        target = truncated_shares(session.weight, value, session.mark, state.qty,
+                                  session.minor_unit, config.cost_reserve_bps)  # fmt: skip
     else:
         target = target_shares(session.weight, value, session.mark, session.lot,
                                session.minor_unit, config.cost_reserve_bps)  # fmt: skip

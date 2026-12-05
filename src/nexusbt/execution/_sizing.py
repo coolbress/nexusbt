@@ -27,13 +27,24 @@ def target_shares(weight: F64, value_minor: int, price: F64, lot: I64, minor_uni
     return _signed(weight, floor_lot(shares, lot[weight != 0]))
 
 
-def truncated_shares(weight: F64, value_minor: int, price: F64, minor_unit: int,
+#: An order within this of an integer is that integer (zipline 3.2.1's `round_if_near_integer`)
+NEAR_INTEGER = 1e-4
+
+
+def truncated_shares(weight: F64, value_minor: int, price: F64, held: I64, minor_unit: int,
                      cost_reserve_bps: float = 0.0) -> I64:  # fmt: skip
-    """The `zipline` preset's quantity (5.6.15, `sizing_rounding = "trunc_toward_zero"`):
-    `sign(w_i) x int(|w'_i| x V / P_i)`, the rest as `target_shares` but with no lot and no
-    tolerance of `floor_lot`."""
-    shares = _unrounded(weight, value_minor, price, minor_unit, cost_reserve_bps)
-    return _signed(weight, shares.astype(np.int64))
+    """The `zipline` preset's target (5.6.15, `sizing_rounding = "trunc_toward_zero"`): the
+    holding plus the order. The order is the target `sign(w_i) x |w'_i| x V / P_i`, kept as a
+    fraction, minus the holding `held`, taken as the nearest integer when it is within
+    `NEAR_INTEGER` of one and otherwise truncated toward 0 (decision 2026-12-05, #924). No lot,
+    and not `floor_lot`'s tolerance."""
+    wanted = np.zeros(len(weight))
+    wanted[weight != 0] = _unrounded(weight, value_minor, price, minor_unit, cost_reserve_bps)
+    order = np.sign(weight) * wanted - held
+    near = np.round(order)
+    order = np.where(np.abs(order - near) <= NEAR_INTEGER, near, np.trunc(order))
+    target: I64 = held + order.astype(np.int64)
+    return target
 
 
 def _signed(weight: F64, shares: I64) -> I64:

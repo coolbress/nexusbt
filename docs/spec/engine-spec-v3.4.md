@@ -2097,7 +2097,7 @@ It stops after the close valuation of the last session. No forced liquidation. R
 | Commission | PerShare(0.001, min 0), no currency distinction |
 | Tradability | blocks zero volume only. Halt and limit rules off |
 | Cash | negative allowed (zipline has no cash constraint) |
-| Quantity | like `order_target_percent`, `int(target value/price)` at the close at the decision (truncated toward 0; signed short targets toward 0 too) |
+| Quantity | like `order_target_percent`: the target `target value/price` at the close at the decision is kept as a fraction and the holding taken off it; the order is the nearest integer when it is within 0.0001 of one, and otherwise truncated toward 0 (signed short orders toward 0 too). Example: 10 held, a target of 7.1247: the order −2.875 is −2 and 8 are kept; an order of 3.99995 is 4 (decision 2026-12-05, #924) |
 | Delisting | settled at the last price, whatever the `exit_value_status`: `[delisting] policy = last_price` (5.6.13; decision 2026-12-05, #924) |
 | Limit and stop trigger and fill | the zipline 3.2.1 way: the trigger is judged on the bar's **close alone** (`check_triggers(close)`), and the fill price is the close plus slippage (`fill_rule = zipline_close`) [in the pinned tag 3.2.1, `finance/slippage.py` lines 169 and 184, the trigger price = `data.current(asset, "close")` was confirmed (2026-10-29); the fill-price side is still an estimate — T3.15b reads `finance/execution.py`, `finance/order.py` (trigger state) and `finance/slippage.py` at the pinned 3.2.1 and confirms or fixes this row; the three-reviewer review confirmed the same direction on upstream main, but that does not replace evidence from the pinned version; OQ-9] |
 | Fill record | `fill_resolution = "1d"`, `fill_rule = zipline_close` |
@@ -3844,7 +3844,7 @@ Every field of `SimConfig`. All of them, defaults included, stay in the manifest
 | `kr_limit_tolerance` | 0.005 | – | `[execution] kr_limit_tolerance` | 5.6.5 |
 | `unknown_tradability` | `assume_tradable` | `assume_tradable` | `[execution] unknown_tradability` | 5.6.5 |
 | `cash_negative_allowed` | false (order fills; mandatory obligations may go negative) | true | (preset only) | 5.6.7 |
-| `sizing_rounding` | `floor_lot` | `trunc_toward_zero` (signed values too) | (preset only) | 5.6.7 |
+| `sizing_rounding` | `floor_lot` | `trunc_toward_zero` (the order, target − holding; within 0.0001 of an integer, that integer; signed values too; decision 2026-12-05, #924) | (preset only) | 5.6.7, 5.6.15 |
 | `cash_allocation` | `proportional_actual_cost_then_fill_ratio_desc` | (no cash constraint) | (fixed) | 5.6.7 |
 | `cost_reserve_bps` | 0 | 0 | `[execution] cost_reserve_bps` | 5.6.7 |
 | `intraday_proceeds` | `next_phase` | – | `[execution] intraday_proceeds` (fixed) | 5.6.3 |

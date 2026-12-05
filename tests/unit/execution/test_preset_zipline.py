@@ -39,6 +39,7 @@ from nexusbt.data import CapabilityRequest, DataConfig, Snapshot, market_view, o
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution._feed import Feed
 from nexusbt.execution._knobs import ZIPLINE_ONLY, refuse_unapplied
+from nexusbt.execution._orders import Side
 from nexusbt.execution._sizing import target_shares, truncated_shares
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.hash import write_hashes
@@ -76,18 +77,48 @@ def test_a_decision_fills_at_the_next_sessions_close_with_5bp() -> None:
 def test_quantity_is_cut_toward_zero_at_the_decisions_close() -> None:
     # 500,000 / 300 = 1,666.67 -> 1,666; a short target toward 0 too, -1,666.
     weight, price = np.array([0.5, -0.5]), np.array([300.0, 300.0])
-    assert truncated_shares(weight, 1_000_000, price, 0).tolist() == [1_666, -1_666]
-    # `int()` as written: 0.57 x 100,000 / 1,000 = 56.99999999999999 is 56, where
-    # `floor_lot`'s tolerance (5.6.1), the default, gives 57.
+    none = np.zeros(2, np.int64)
+    assert truncated_shares(weight, 1_000_000, price, none, 0).tolist() == [1_666, -1_666]
+    # 0.57 x 100,000 / 1,000 = 56.99999999999999 is within 0.0001 of 57, so 57, as zipline's
+    # `round_order` takes it (#924 Decisions, 6) and as `floor_lot`'s tolerance (5.6.1) does.
     weight, price = np.array([0.57, 0]), np.array([1_000.0, 1_000.0])
     lot = np.ones(2, np.int64)
     floored = target_shares(weight, 100_000, price, lot, 0)
-    cut = truncated_shares(weight, 100_000, price, 0)
-    assert (cut.tolist(), floored.tolist()) == ([56, 0], [57, 0])
+    cut = truncated_shares(weight, 100_000, price, none, 0)
+    assert (cut.tolist(), floored.tolist()) == ([57, 0], [57, 0])
     # In the loop: the order carries the cut quantity.
     d = step_session(AccountState.start(2, 1_000_000),
                      session(1, [300, 50], [300, 50], [0.5, 0]), ZIPLINE)  # fmt: skip
     assert d.state.order_requested_qty.tolist() == [1_666]
+
+
+def test_the_order_is_cut_not_the_target() -> None:
+    # #924 Decisions, 6: 10 held, target 0.1 x 101,619,200 / 1,426,300 = 7.1247. The order
+    # 7.1247 - 10 = -2.875 is cut toward 0, -2: 8 are kept, not the 7 of `int(target)`.
+    # 9 held at 1,159,000: 8.767 - 9 = -0.233 is no order. Short: -7.1247 + 10 = 2.875 -> 2.
+    weight = np.array([0.1, 0.1, -0.1])
+    price = np.array([1_426_300.0, 1_159_000.0, 1_426_300.0])
+    held = np.array([10, 9, -10])
+    assert truncated_shares(weight, 101_619_200, price, held, 0).tolist() == [8, 9, -8]
+    # An instrument out of the targets is sold whole, whatever its price.
+    out = np.array([0.0, 0.0, 0.0])
+    assert truncated_shares(out, 101_619_200, price, held, 0).tolist() == [0, 0, 0]
+    # In the loop: the order is a sale of 2.
+    ten = np.array([10, 0], np.int64)  # 10 x 1,426,300 + 87,356,200 = 101,619,200
+    start = replace(AccountState.start(2, 87_356_200), qty=ten, sellable_qty=ten)
+    d = step_session(start,
+                     session(1, [1_426_300, 50], [1_426_300, 50], [0.1, 0]), ZIPLINE)  # fmt: skip
+    assert d.state.order_requested_qty.tolist() == [2]
+    assert d.state.order_side.tolist() == [Side.SELL]
+
+
+def test_an_order_within_a_ten_thousandth_of_an_integer_is_that_integer() -> None:
+    # zipline 3.2.1's `round_order`: 399,995 / 100,000 = 3.99995 is 4, as `round_if_near_integer`
+    # (1e-4) takes it; 3.9998 is 0.0002 away, cut to 3. Toward 0 on a sale too: -3.99995 is -4.
+    price, none = np.array([100_000.0]), np.zeros(1, np.int64)
+    assert truncated_shares(np.array([1.0]), 399_995, price, none, 0).tolist() == [4]
+    assert truncated_shares(np.array([1.0]), 399_980, price, none, 0).tolist() == [3]
+    assert truncated_shares(np.array([1.0]), 5, price, np.array([4]), 0).tolist() == [0]
 
 
 def test_cash_below_zero_cuts_no_order() -> None:
@@ -99,12 +130,13 @@ def test_cash_below_zero_cuts_no_order() -> None:
     assert fills(one) == [(Phase.CLOSE_FILL, 10_000, 120.06, -1_200_600)]
     assert [e.kind for _, e in one.events] == ["ACCEPTED", "fill"]
     assert (one.state.cash_minor, one.value_minor) == (-200_600, 999_400)
-    # V = 999,400: X int(499,700 / 120) = 4,164, Y int(499,700 / 50) = 9,994. The sell fills at
-    # 120 x 0.9995; the buy at 60 x 1.0005, in full though the cash does not cover it.
+    # V = 999,400: X's order 499,700 / 120 - 10,000 = -5,835.83 is cut to -5,835 (#924
+    # Decisions, 6), Y's 499,700 / 50 = 9,994. The sell fills at 120 x 0.9995; the buy at
+    # 60 x 1.0005, in full though the cash does not cover it.
     two = step_session(one.state, session(3, [100, 50], [120, 60]), ZIPLINE)
-    assert fills(two) == [(Phase.CLOSE_FILL, 5_836, 119.94, 699_970),
+    assert fills(two) == [(Phase.CLOSE_FILL, 5_835, 119.94, 699_850),
                           (Phase.CLOSE_FILL, 9_994, 60.03, -599_940)]  # fmt: skip
-    assert two.state.cash_minor == -100_570
+    assert two.state.cash_minor == -100_690
     # A buy with cash already below 0 and no sale before it: X stays at 10,000
     # (int(1.2008 x 999,400 / 120)), Y is int(0.1 x 999,400 / 50) = 1,998.
     more = step_session(d.state, session(2, [100, 50], [120, 50], [1.2008, 0.1]), ZIPLINE)
