@@ -10,9 +10,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pyarrow.parquet as pq
 import pytest
 
+import nexusbt as nx
 from nexusbt.accounting import AccountState
+from nexusbt.api import _knobs
+from nexusbt.api._run import run_backtest
 from nexusbt.contracts import CapabilityError, ExecutionAtPolicy, Phase, SessionInputs
 from nexusbt.data import CapabilityRequest, DataConfig, Snapshot, market_view, open_snapshot
 from nexusbt.execution import SimConfig, StepResult, step_session
@@ -203,6 +207,51 @@ def test_zero_volume_only_refuses_what_it_cannot_read() -> None:
     bare = replace(session(1, [100, 50], [100, 50]), volume=None)
     with pytest.raises(AssertionError, match="zero_volume_only without volumes"):
         step_session(AccountState.start(2, 1_000_000), bare, ZERO_VOLUME)
+
+
+def chosen(root: Path, start: str, lag: int) -> dict[dt.date, list[tuple[str, float]]]:
+    """A daily top-2-by-close backtest to 2020-01-10, by the knob's value, which no setting
+    gives yet: each decision's session and its targets' names and scores."""
+    strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
+                           rebalance=nx.daily(), portfolio=nx.top(2))  # fmt: skip
+    given = {"defaults": {"start": start, "end": "2020-01-10"}, "data": {"path": str(root)}}
+    knobs = _knobs.loop_knobs
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_knobs, "loop_knobs",
+                      lambda c, m: replace(knobs(c, m), information_lag_sessions=lag))  # fmt: skip
+        run = run_backtest(strategy, given, {})
+    assert run.path is not None
+    found: dict[dt.date, list[tuple[str, float]]] = {}
+    for row in pq.read_table(run.path / "targets.parquet").to_pylist():
+        found.setdefault(row["session_date"], []).append((row["instrument_id"], row["score"]))
+    return found
+
+
+@pytest.mark.filterwarnings("ignore")  # the tiny package's data profile, no entry file
+def test_the_signal_is_read_one_session_before_the_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    root = make_snapshot(tmp_path / "s", preset="tiny", markets=("KR",))
+    plain, late = chosen(root, "2020-01-06", 0), chosen(root, "2020-01-07", 1)
+    days = sorted(plain)
+    assert sorted(late) == days[1:]  # the decisions keep their own sessions
+    assert [late[day] for day in days[1:]] == [plain[day] for day in days[:-1]]
+    assert [late[day] for day in days[1:]] != [plain[day] for day in days[1:]]
+    # The calendar's first session has no session before it: not built yet.
+    first = open_snapshot(DataConfig(path=root)).calendar("KR").dates[0]
+    with pytest.raises(NotImplementedError, match="no signal row"):
+        chosen(root, str(first.astype("datetime64[D]")), 1)
+
+
+def test_the_loop_sizes_a_lagged_decision_at_its_own_close() -> None:
+    # 5.6.15: only the signal is a session older. 500,000 / 200, the decision day's close.
+    config = replace(ZIPLINE, information_lag_sessions=1)
+    d = step_session(AccountState.start(2, 1_000_000),
+                     session(1, [100, 50], [200, 50], [0.5, 0]), config)  # fmt: skip
+    assert d.state.order_requested_qty.tolist() == [2_500]
+    with pytest.raises(ValueError, match="information_lag_sessions is 2"):
+        SimConfig(information_lag_sessions=2)
 
 
 def test_an_unknown_rounding_is_refused() -> None:

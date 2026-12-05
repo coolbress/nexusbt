@@ -670,9 +670,8 @@ def _decision(state: AccountState, session: SessionInputs, config: SimConfig) ->
     24)."""
     if session.weight is None:
         return state, []
-    market = config.order_type is OrderTypePolicy.MARKET and not config.information_lag_sessions
-    if not market or (session.weight < 0).any():
-        raise NotImplementedError("limit orders, an information lag and short targets")
+    if config.order_type is not OrderTypePolicy.MARKET or (session.weight < 0).any():
+        raise NotImplementedError("limit orders and short targets")
     state, events = _ruin(state, session)
     if state.ruined:  # the decision's event, of no order
         skipped = o.OrderEvent(o.NO_ORDER, "order_suppressed", "ruined", 0, Status.CANCELLED)

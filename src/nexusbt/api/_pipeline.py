@@ -77,9 +77,11 @@ def run(
     snapshot: str | Snapshot | None,
     cfg: Config,
     registry: Callable[[Snapshot, Config], SchemaRegistry],
+    lag: int = 0,
 ) -> PipelineResult:
     """3.5's `nx.run_pipeline`, given the resolved `nexusbt.toml` and how `api` builds the
-    schema registry it binds against (2.5)."""
+    schema registry it binds against (2.5). With `lag`, the `zipline` preset's, a decision's
+    values are those of the row `lag` sessions before its own (5.6.15)."""
     if not pipeline.columns:  # 3.5: the rows are `<columns…>` at the decisions
         raise ValueError("a pipeline for run_pipeline names one column or more")
     opened = _open(snapshot, cfg)
@@ -105,7 +107,7 @@ def run(
         opened._check_fields(fields, m)
     counted: list[tuple[str, dt.date, str, str, int]] = []
     dropped: set[tuple[str, str, str, int]] = set()
-    tables = [_market(pipeline, terms, fields, opened, m, p, freq, cfg, counted, dropped)
+    tables = [_market(pipeline, terms, fields, opened, m, p, freq, cfg, counted, dropped, lag)
               for m, p in periods.items()]  # fmt: skip
     found = [t for t in tables if t is not None]
     table = pa.concat_tables(found) if found else _empty(pipeline)
@@ -178,6 +180,7 @@ def _market(
     pipeline: Pipeline, terms: list[Term], fields: list[str], snapshot: Snapshot, market: str,
     period: tuple[int, int], freq: Freq | Schedule, cfg: Config,
     counted: list[tuple[str, dt.date, str, str, int]], dropped: set[tuple[str, str, str, int]],
+    lag: int,
 ) -> pa.Table | None:  # fmt: skip
     """One market's rows on its own calendar (3.5 `market_local`), or None with no decision;
     its 5.4.1 counts go to `counted` as `(market, session, graph hash, diagnostic, n)`, and
@@ -194,6 +197,11 @@ def _market(
     rows = rows[(rows >= first) & (rows <= last)]
     if not rows.size:
         return None
+    rows = rows - lag  # the rows the values are read at; the decisions stay `lag` later
+    if rows[0] < 0:
+        raise NotImplementedError("a decision under an information lag with no signal row: it is"
+                                  " on the calendar's first session")  # fmt: skip
+    first = min(first, int(rows[0]))
     dates = calendar.dates
     width = len(snapshot.block_columns(market, dates[: last + 1]))  # the most, for every chunk
     budget = float(cfg.values["compute"]["memory_budget_gb"])
@@ -215,7 +223,7 @@ def _market(
                 for (r, key, name), n in counts.items()]  # fmt: skip
     kept = screened(pipeline, frames)
     cells = next(iter(kept.values()))
-    at = cells["row"].to_numpy()
+    at = cells["row"].to_numpy() + lag  # each cell's decision
     head = {
         "market": pa.array([market] * len(at), pa.string()),
         "session_date": pa.array(dates[at].astype("datetime64[D]"), pa.date32()),
