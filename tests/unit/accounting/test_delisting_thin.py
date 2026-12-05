@@ -99,7 +99,7 @@ def test_estimated_delisting_held_E18() -> None:  # noqa: N802 - beside the plan
     # #916 Decisions, 1: under every policy, `observed_only` and a given range included.
     # The zipline preset's `last_price` is the one that settles it (#924 Decisions, 3).
     row = exit_row("estimated", ret_policy=-0.3, ret_lo=-0.8, ret_hi=-0.1)
-    for policy in set(DelistingPolicy) - {DelistingPolicy.LAST_PRICE}:
+    for policy in (p for p in DelistingPolicy if p is not DelistingPolicy.LAST_PRICE):
         with pytest.raises(CapabilityError, match="exit value is estimated is not built"):
             step(100, delistings=(row,), config=SimConfig(delisting_policy=policy))
 

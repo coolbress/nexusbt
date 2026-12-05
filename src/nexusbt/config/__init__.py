@@ -171,18 +171,15 @@ def one(*choices: Any) -> Check:
     )
 
 
-def choice(enum: type[StrEnum]) -> Check:  # a 2.4 policy enum's values; loads the member
-    check = one(*(member.value for member in enum))
+def choice(enum: type[StrEnum], without: StrEnum | None = None) -> Check:
+    """A 2.4 policy enum's values, but `without`, one no place a person writes takes; loads
+    the member."""
+    check = one(*(member.value for member in enum if member is not without))
     return lambda v, m: enum(check(v, m))
 
 
 def policy(default: StrEnum) -> tuple[Any, Check]:  # the 3.11 default: not always the first member
     return default, choice(type(default))
-
-
-#: `[delisting] policy`'s choices a person may write: `last_price` is the preset's (5.6.15)
-_PEOPLE = one(*(p.value for p in DelistingPolicy if p is not DelistingPolicy.LAST_PRICE))
-_DELISTING: Check = lambda v, m: DelistingPolicy(_PEOPLE(v, m))  # noqa: E731
 
 
 def fixed(value: str) -> tuple[Any, Check]:  # a reserved key: anything but `value` is E18
@@ -370,7 +367,8 @@ SCHEMA: dict[str, dict[str, tuple[Any, Check]]] = {
     },
     "delisting": {
         "unknown_inclusion": policy(UnknownInclusionPolicy.CONSERVATIVE),
-        "scenarios": (True, BOOL), "policy": (DelistingPolicy.OBSERVED_THEN_POLICY, _DELISTING),
+        "scenarios": (True, BOOL), "policy": (DelistingPolicy.OBSERVED_THEN_POLICY,
+                                               choice(DelistingPolicy, DelistingPolicy.LAST_PRICE)),
     },
     "settlement": {"model": fixed("immediate")},
     "taxes": {
