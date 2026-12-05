@@ -171,8 +171,14 @@ def one(*choices: Any) -> Check:
     )
 
 
-def choice(enum: type[StrEnum]) -> Check:  # a 2.4 policy enum's values; loads the member
-    check = one(*(member.value for member in enum))
+#: The policy values a preset alone has: no place a person writes takes them, and given there
+#: they are E16 (3.11; decision 2026-12-05, #924)
+PRESET_ONLY: frozenset[StrEnum] = frozenset({DelistingPolicy.LAST_PRICE})
+
+
+def choice(enum: type[StrEnum]) -> Check:
+    """A 2.4 policy enum's values but those of `PRESET_ONLY`; loads the member."""
+    check = one(*(member.value for member in enum if member not in PRESET_ONLY))
     return lambda v, m: enum(check(v, m))
 
 

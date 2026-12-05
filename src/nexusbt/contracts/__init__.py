@@ -126,12 +126,14 @@ class Phase(IntEnum):
 
 
 class DelistingPolicy(StrEnum):
-    """`[delisting] policy` (5.6.13)."""
+    """`[delisting] policy` (5.6.13). `LAST_PRICE` is the `zipline` preset's alone: no place a
+    person writes accepts it (#924 Decisions, 2)."""
 
     OBSERVED_THEN_POLICY = "observed_then_policy"
     OBSERVED_ONLY = "observed_only"
     LO = "lo"
     HI = "hi"
+    LAST_PRICE = "last_price"
 
 
 class RightsPolicy(StrEnum):

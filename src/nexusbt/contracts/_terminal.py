@@ -65,7 +65,8 @@ def terminal_value(
     open; a policy value from x's open. Before that instant, at `as_of`, the amount and the
     basis are None: an entitlement of unknown amount (INV-01)."""
     row, ref_units = delisting_row, delisting_row["ref_price"] * held_path.unit_factor
-    observed = row["exit_value_status"] == "observed"
+    # `last_price` reads no observed return: (c) at 0 whatever the status (#924 Decisions, 2)
+    observed = row["exit_value_status"] == "observed" and policy.policy != "last_price"
     known: dt.datetime = held_path.ends
     if observed:
         known = row.get("ts_value_available") or row.get("ts_exit_known") or known
@@ -94,7 +95,7 @@ def terminal_value(
 def _policy_return(row: Mapping[str, Any], policy: TerminalRule) -> float:
     """The table's column for an exit that was not observed; an unobserved row's null range
     is `ret_lo = -1`, `ret_hi = 0` (5.6.13 "A null range"), an estimated row's is E13."""
-    if policy.policy == "observed_only":
+    if policy.policy in ("observed_only", "last_price"):
         return 0.0
     for name, assumed in (("lo", -1.0), ("hi", 0.0)):
         if policy.policy == name:

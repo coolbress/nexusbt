@@ -190,7 +190,8 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
     their ex-dates, and an inclusive amount, those subtracted, is not cut even below 0
     (basis (a)); with them and no inclusion flag it stops, (d) being T3.22's. A held exit
     that was not observed is E18, `estimated` or `unobserved` under every `[delisting]
-    policy` (#916 Decisions, 1, 4)."""
+    policy` (#916 Decisions, 1, 4) but the `zipline` preset's `last_price`, which settles
+    every held exit at its last price and needs no inclusion flag (#924 Decisions, 2, 3)."""
     held = int(state.qty[i])
     if held == 0:
         return state
@@ -198,8 +199,8 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
         raise NotImplementedError("a delisting of a short holding: 5.6.13's obligation")
     if row.get("handled_by_event_id") is not None:  # TDS 5.13: no terminal value then
         raise NotImplementedError("a held delisting that a corporate action handles: T3.11")
-    status = row["exit_value_status"]
-    if status != "observed":
+    status, last_price = row["exit_value_status"], rule.policy == "last_price"
+    if status != "observed" and not last_price:  # the preset's: no policy value to choose
         raise not_built(
             inputs, "delistings", f"delisting {row['delisting_id']}", inputs.instruments[i],
             f"a held delisting whose exit value is {status}",
@@ -208,7 +209,7 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
     if not (math.isfinite(row["ref_price"]) and row["ref_price"] > 0):
         raise NotImplementedError(f"a delisting whose ref_price is {row['ref_price']}")
     path, distributed = held_path(inputs, i, row, decimal_ratio)
-    if distributed and row.get("ret_observed_includes_distributions") is None:
+    if distributed and row.get("ret_observed_includes_distributions") is None and not last_price:
         raise NotImplementedError("a delisting with a distribution after its last trading date"
                                   " and no inclusion flag: T3.22")  # fmt: skip
     amount, known, basis = terminal_value(held, path, row, rule, path.ends)
