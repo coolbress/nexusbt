@@ -37,6 +37,15 @@ parity failure; when the two engines differ elsewhere, the hand calculation (T-2
   first session on or after it (5.6.11). On `small`'s US, about 241 of 582 cash events. The
   bundle gives the ex-date as the pay date, which is a session.
 
+- The fraction of a share a split leaves (#924 Decisions, 10): zipline 3.2.1 pays it at the
+  position's cost basis (`finance/position.py`, `Position.handle_split`: `return_cash =
+  round(float(fractional_share_count * new_cost_basis), 2)`); the engine pays it at the
+  previous close, `frac·prev_close_raw/ρ` (5.6.10). 4 shares of US:T00110 bought at 249.84, a
+  1-for-10 reverse split on 2015-06-30, previous close 272.75: 0 shares, and 0.4 x 272.75 x 10
+  = 1,091.00, where zipline pays 0.4 x 249.84 x 10 = 999.36. `parity.l2.handle_split`
+  replaces that one calculation with the previous close while L2 runs; the L2-c evidence
+  counts the fractions so settled (US 2, KR 0 on `small`).
+
 ## Differences in meaning
 
 - A dividend owed between its ex-date and its pay date (#924 Decisions, 7 (a)): zipline 3.2.1

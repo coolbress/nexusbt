@@ -23,6 +23,7 @@ import sys
 import time
 from collections.abc import Sequence
 from importlib.metadata import version
+from itertools import product
 from pathlib import Path
 
 import pandas as pd
@@ -56,8 +57,9 @@ def fixture(out: Path, decimals: int = 3, folder: str = "snapshot") -> Path:
 
 
 def run_l2(out: Path) -> dict[str, object]:
-    """L2-a on `small` with 2 decimals (#924 Decisions, 8) over the comparison universe: each
-    market's daily NAV and fills (`L2a-<market>-nav.parquet`, `-fills.parquet`), and the values
+    """L2-a and L2-c on `small` with 2 decimals (#924 Decisions, 8) over the comparison
+    universe: each market's daily NAV and cash, fills, holdings and fractions of a share settled
+    (`L2<a|c>-<market>-nav`, `-fills`, `-held`, `-fractions.parquet`), and the values
     the engine side checks its own package against: no path, as it makes the package itself
     (#924 Decisions, 9)."""
     snapshot = fixture(out, decimals=2, folder="snapshot-l2")
@@ -65,14 +67,14 @@ def run_l2(out: Path) -> dict[str, object]:
     found = {m: universe.left_out(snapshot, m) for m in CALENDARS}
     drop = {i for reasons in found.values() for ids in reasons.values() for i in ids}
     package = l2.subset(snapshot, out / "l2", drop, tool)
-    for market in CALENDARS:
-        nav, fills = l2.run_l2a(make_bundle(package, market), market)
-        nav.to_parquet(out / f"L2a-{market}-nav.parquet", index=False)
-        fills.to_parquet(out / f"L2a-{market}-fills.parquet", index=False)
+    for (case, top_n), market in product(l2.TOP.items(), CALENDARS):
+        found_case = l2.run_l2a(make_bundle(package, market), market, top_n)  # a fresh bundle
+        for kind, table in zip(("nav", "fills", "held", "fractions"), found_case, strict=True):
+            table.to_parquet(out / f"L2{case}-{market}-{kind}.parquet", index=False)
     hashes = json.loads((package / "tds.json").read_text(encoding="utf-8"))["hashes"]
     return {"fixture_semantic_hash": whole["semantic_sha256"],
             "compared_semantic_hash": hashes["semantic_sha256"],
-            "price_decimals": 2, "start": l2.START, "top_n": l2.TOP_N,
+            "price_decimals": 2, "start": l2.START, "top_n": l2.TOP,
             "window": l2.WINDOW, "capital": l2.CAPITAL, "left_out": found}  # fmt: skip
 
 

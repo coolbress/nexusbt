@@ -6,6 +6,7 @@ preset's `information_lag_sessions = 1` and fill (5.6.15)."""
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import sqlite3
 from collections.abc import Callable
@@ -21,6 +22,7 @@ from zipline.algorithm import TradingAlgorithm
 from zipline.data import bundles
 from zipline.data.data_portal import DataPortal
 from zipline.finance.commission import PerShare
+from zipline.finance.position import Position
 from zipline.finance.slippage import FixedSlippage
 from zipline.finance.trading import SimulationParameters
 from zipline.pipeline import Pipeline
@@ -32,6 +34,9 @@ from parity.bundle import BUNDLES, CALENDARS, reader
 from parity.l1 import DOMAINS
 
 TOP_N = 10
+#: Each L2 case's N: L2-c takes more than any universe holds, so it holds every instrument
+#: through its splits, cash dividends and delisting
+TOP = {"a": TOP_N, "c": 100_000}
 WINDOW = 21  # `Returns(21)` on both sides, as L1-a compares it
 #: The run's capital in each market's currency, given to both engines
 CAPITAL = {"KR": 100_000_000.0, "US": 100_000.0}
@@ -65,6 +70,26 @@ def subset(snapshot: Path, out: Path, drop: set[str], tool: Callable[..., str]) 
     return out
 
 
+#: Each fraction of a share a split left and the cash it was settled with, in the run
+FRACTIONS: list[dict[str, Any]] = []
+
+
+def handle_split(self: Position, asset: Any, ratio: float) -> float:
+    """zipline 3.2.1's `Position.handle_split` with one change: the fraction is paid at the
+    previous close in the new shares' terms, `frac·prev_close_raw/rho` (5.6.10), not at the
+    cost basis (#924 Decisions, 10). The rest is zipline's own."""
+    raw = self.amount / float(ratio)
+    full = float(math.trunc(raw))
+    fraction = raw - full
+    self.cost_basis = round(self.cost_basis * ratio, 2)
+    held, self.amount = self.amount, full
+    cash = round(float(fraction * self.last_sale_price * ratio), 2)
+    if fraction:
+        FRACTIONS.append({"instrument_id": asset.symbol, "held": int(held), "ratio": ratio,
+                          "prev_close": self.last_sale_price, "cash": cash})  # fmt: skip
+    return cash
+
+
 def _unscale_payouts(name: str) -> None:
     """The cash a scaled instrument's dividend pays, back at its own price: the bundle stores
     the amount divided by 10^n so that zipline's ratio `1 - D / close` is right at ingest, and
@@ -77,8 +102,12 @@ def _unscale_payouts(name: str) -> None:
                          (10**n, bundle.sids[iid]))  # fmt: skip
 
 
-def run_l2a(name: str, market: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """The daily portfolio value and the fills of L2-a on the bundle `name`."""
+def run_l2a(name: str, market: str, top_n: int = TOP_N
+            ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:  # fmt: skip
+    """The daily portfolio value and cash, the fills, the daily holdings and the fractions
+    settled of L2-a on the bundle `name`: the top `top_n` at 1/k each of the k taken, as the
+    engine's `nx.top` (3.7); L2-c is the same run with `top_n` above the universe, so it holds
+    every instrument."""
     _unscale_payouts(name)
     data, bars, bundle = bundles.load(name), reader(name), BUNDLES[name]
     calendar = get_calendar(CALENDARS[market])
@@ -103,23 +132,36 @@ def run_l2a(name: str, market: str) -> tuple[pd.DataFrame, pd.DataFrame]:
 
     def rebalance(context: Any, _: Any) -> None:
         found = api.pipeline_output("l2a")["r"].dropna()
-        top = sorted(found.index, key=lambda a: (-found[a], a.sid))[:TOP_N]  # ties: sid order
+        top = sorted(found.index, key=lambda a: (-found[a], a.sid))[:top_n]  # ties: sid order
         for asset in context.portfolio.positions:
             if asset not in top:
                 api.order_target_percent(asset, 0.0)
         for asset in top:
-            api.order_target_percent(asset, 1.0 / TOP_N)
+            api.order_target_percent(asset, 1.0 / len(top))
 
     algo = TradingAlgorithm(sim_params=params, data_portal=portal, trading_calendar=calendar,
                             initialize=initialize, get_pipeline_loader=lambda column: loader,
                             benchmark_returns=pd.Series(0.0, index=sessions))  # fmt: skip
-    perf = algo.run()
+    zipline_own, Position.handle_split = Position.handle_split, handle_split
+    FRACTIONS.clear()
+    try:
+        perf = algo.run()
+    finally:
+        Position.handle_split = zipline_own
     ids = {sid: iid for iid, sid in bundle.sids.items()}
     nav = pd.DataFrame({"session_date": perf.index.tz_localize(None).normalize(),
-                        "nav": perf["portfolio_value"].to_numpy()})  # fmt: skip
+                        "nav": perf["portfolio_value"].to_numpy(),
+                        "cash": perf["ending_cash"].to_numpy()})  # fmt: skip
     fills = pd.DataFrame([
         {"session_date": pd.Timestamp(t["dt"]).tz_localize(None).normalize(),
          "instrument_id": ids[t["sid"].sid], "qty": int(t["amount"]), "price": t["price"]}
         for day in perf["transactions"] for t in day
     ], columns=["session_date", "instrument_id", "qty", "price"])  # fmt: skip
-    return nav, fills
+    held = pd.DataFrame([
+        {"session_date": day.tz_localize(None).normalize(), "instrument_id": ids[p["sid"].sid],
+         "qty": int(p["amount"])}
+        for day, positions in perf["positions"].items() for p in positions
+    ], columns=["session_date", "instrument_id", "qty"])  # fmt: skip
+    fractions = pd.DataFrame(FRACTIONS, columns=["instrument_id", "held", "ratio", "prev_close",
+                                                 "cash"])  # fmt: skip
+    return nav, fills, held, fractions
