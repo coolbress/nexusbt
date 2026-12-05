@@ -1,0 +1,53 @@
+# Golden case G-21 (spec 8.2): a dividend with no pay date, paid on the date the user declared.
+# Expected values are literals; `check/G-21.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-21
+description: >-
+  One KR sleeve holds 100 shares of KR:T00021 and no cash. A cash dividend of 500 won a share,
+  its amount public before the ex-date, goes ex on Monday 2024-04-01; its row has no
+  `pay_date`, and the package declares when the cash arrives. (a) `{"rule": "ex_date"}`: the
+  date written is 2024-04-01, `pay_date_status = declared`, and the receivable of 50,000 won is
+  made and paid at the start of that session. (b) `{"calendar_days": 5}`: the date written is
+  Saturday 2024-04-06; the receivable stands from 04-01 and is paid at the start of Monday
+  2024-04-08, the first session on or after that date. The NAV does not move. Zero costs,
+  withholding 0.
+spec: "8.2 G-21; 5.6.11 entitlement, amount and payment (the declaration); TDS 5.11 `pay_date_when_missing`, `pay_date_status`; 5.6.3 (1)(b) and (c)"
+
+# 8.2 gives the two declarations and the first session on or after the date; the holding, the
+# amount, the dates, N and the prices are this case's choice. N = 5 puts the date on a Saturday
+# so that a payment on it, or one never made, shows. The declaration sits in the `params` of
+# the `corporate_actions` dataset (TDS 5.11).
+input:
+  holding_at_close_of: "2024-03-29"
+  holding: {instrument_id: "KR:T00021", qty: 100}
+  cash_minor: 0                     # KRW, minor unit 1 won
+  event: {kind: cash_dividend, ex_date: "2024-04-01", pay_date: null, cash_per_share: 500, ts_terms_available: "2024-03-15T18:00:00+09:00"}
+  declarations:
+    a: {pay_date_when_missing: {rule: ex_date}}
+    b: {pay_date_when_missing: {calendar_days: 5}}
+  closes:                           # raw, won; the same in both parts
+    - {session: "2024-03-29", close: 10000}
+    - {session: "2024-04-01", close: 9500}
+    - {session: "2024-04-05", close: 9500}
+    - {session: "2024-04-08", close: 9500}
+
+# One row per part and session, as that session ends; `pay_date` and `pay_date_status` are what
+# the tool writes in the dividend's row.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   100 x 500 = 50,000 for the 100 shares of the evening before the ex-date
+#   2024-03-29: 100 x 10,000 = NAV 1,000,000 in both parts
+#   (a) the date is the ex-date 04-01: receivable made and paid at its start: cash 50,000;
+#       100 x 9,500 + 50,000 = NAV 1,000,000
+#   (b) 04-01 + 5 calendar days = Saturday 04-06; 04-01 and 04-05: receivable 50,000, cash 0,
+#       NAV 950,000 + 50,000 = 1,000,000; 04-08, the first session on or after 04-06: cash
+#       50,000, receivable 0, NAV 1,000,000
+expected:
+  - {part: a, session: "2024-03-29", pay_date: "2024-04-01", pay_date_status: declared, receivable_minor: 0, cash_minor: 0, nav_minor: 1000000}
+  - {part: a, session: "2024-04-01", pay_date: "2024-04-01", pay_date_status: declared, receivable_minor: 0, cash_minor: 50000, nav_minor: 1000000}
+  - {part: b, session: "2024-03-29", pay_date: "2024-04-06", pay_date_status: declared, receivable_minor: 0, cash_minor: 0, nav_minor: 1000000}
+  - {part: b, session: "2024-04-01", pay_date: "2024-04-06", pay_date_status: declared, receivable_minor: 50000, cash_minor: 0, nav_minor: 1000000}
+  - {part: b, session: "2024-04-05", pay_date: "2024-04-06", pay_date_status: declared, receivable_minor: 50000, cash_minor: 0, nav_minor: 1000000}
+  - {part: b, session: "2024-04-08", pay_date: "2024-04-06", pay_date_status: declared, receivable_minor: 0, cash_minor: 50000, nav_minor: 1000000}
