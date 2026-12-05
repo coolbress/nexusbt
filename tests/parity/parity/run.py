@@ -3,7 +3,8 @@
 Writes the CI fixture, synthetic `small` with prices to 3 decimals (4.8 (5a)), through the
 engine's own environment; ingests a zipline bundle per market; and leaves for
 `tests/parity_compare` the bars zipline reads back (`readback-<market>.parquet`), each asset's
-`auto_close_date` as zipline reads it (`assets-<market>.parquet`) and
+`auto_close_date` as zipline reads it (`assets-<market>.parquet`), the cash events its bundle
+holds (`dividends-<market>.parquet`) and
 `manifest.json`, with the instruments each market's L2 comparison leaves out
 (`parity.universe`), under `.scratch/parity/<fixture>/`.
 """
@@ -77,8 +78,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         pd.DataFrame({"instrument_id": [sids[a.sid] for a in assets],
                       "auto_close_date": [a.auto_close_date for a in assets]}
                      ).to_parquet(out / f"assets-{market}.parquet", index=False)  # fmt: skip
+        paid = pd.read_sql("SELECT sid, ex_date FROM dividend_payouts",
+                           bundles.load(name).adjustment_reader.conn)  # fmt: skip
+        paid.insert(0, "instrument_id", paid.pop("sid").map(sids))
+        paid.assign(ex_date=pd.to_datetime(paid["ex_date"], unit="s")).to_parquet(
+            out / f"dividends-{market}.parquet", index=False)  # fmt: skip
         markets[market] = {"bundle": name, "scaled": BUNDLES[name].scales,
-                           "left_out": universe.left_out(snapshot, market)}  # fmt: skip
+                           "left_out": universe.left_out(snapshot, market),
+                           "cash_after_last_bar": list(BUNDLES[name].after_last_bar)}  # fmt: skip
         split = make_bundle(snapshot, market, dividends=False)
         total = l1.run(name, l1.total_cases(market), market)
         found = total.merge(l1.run(split, l1.split_cases(market), market),

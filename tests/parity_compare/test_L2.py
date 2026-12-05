@@ -125,6 +125,36 @@ def test_bundle_closes_a_delisted_holding_on_its_exit_date(manifest: dict[str, A
         assert (closes[mine.index] == mine).all(), market
 
 
+#: Counted on `small` when the rule was decided (#924 Decisions, 4): all `return_of_capital`
+AFTER_LAST_BAR = {"KR": 5, "US": 8}
+
+
+def test_bundle_leaves_out_a_distribution_after_the_last_bar(manifest: dict[str, Any]) -> None:
+    """A cash event that goes ex after its instrument's last priced bar is not in zipline's
+    bundle: its close at the last price already holds the amount, and paying it too would count
+    it twice (8.1's conversion point; #924 Decisions, 4; G-55). Found here from the package,
+    and checked against what the bundle's own dividend table holds."""
+    snapshot = Path(manifest["snapshot"])
+    bars = ds.dataset(snapshot / "bars", partitioning="hive").to_table(
+        columns=["instrument_id", "session_date", "close"]).to_pandas()  # fmt: skip
+    bars = bars[bars["close"].notna()].astype({"instrument_id": str})
+    last = bars.groupby("instrument_id")["session_date"].max().map(pd.Timestamp)
+    ca = ds.dataset(snapshot / "corporate_actions").to_table().to_pandas()
+    ca = ca.assign(root=ca["revision_of"].fillna(ca["event_id"]))
+    final = ca.sort_values("ts_announced").groupby("root").tail(1)
+    cash = final[(final["status"] == "effective") & final["price_factor"].notna()
+                 & (final["affects"] == "total_only")]  # fmt: skip
+    ex = pd.to_datetime(cash["ex_date"])
+    late = cash[ex > cash["instrument_id"].map(last)]
+    for market, found in manifest["markets"].items():
+        mine = late[late["instrument_id"].str.startswith(f"{market}:")]
+        assert found["cash_after_last_bar"] == sorted(mine["event_id"]), market
+        assert len(mine) == AFTER_LAST_BAR[market], market
+        paid = pd.read_parquet(OUT / f"dividends-{market}.parquet")
+        assert len(paid) > 0, market
+        assert (paid["ex_date"] <= paid["instrument_id"].map(last)).all(), market
+
+
 def test_resolver_left_out_reads_one_case_of_each_reason(tmp_path: Path) -> None:
     """A hand-made table: a dividend whose amount comes after its ex-date, one amended after it
     was paid, one amended before its ex-date, and one cancelled before its ex-date whose

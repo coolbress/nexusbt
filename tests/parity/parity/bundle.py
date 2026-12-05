@@ -34,6 +34,8 @@ class Bundle:
     market: str
     sids: dict[str, int]
     scales: dict[str, int]
+    #: The cash events left out because they go ex after the instrument's last priced bar
+    after_last_bar: tuple[str, ...] = ()
 
 
 #: The bundles `make_bundle` registered in this process, by name.
@@ -73,7 +75,9 @@ def make_bundle(snapshot_path: Path, market: str, *, dividends: bool = True) -> 
     """Ingest `market`'s daily bars of the TDS package at `snapshot_path` as a zipline bundle
     under `ZIPLINE_ROOT`, with its splits (ratio 1/rho) and, unless `dividends` is False, its
     cash events (zipline computes 1 - D / previous close) and each delisted instrument's
-    `auto_close_date` (`_exits`); return its name. Its sessions must
+    `auto_close_date` (`_exits`), but not a cash event that goes ex after the instrument's
+    last priced bar, whose amount the close at the last price already holds (8.1; #924
+    Decisions, 4); return its name. Its sessions must
     be the calendar's. Without dividends, zipline's close is the engine's `Price.close`."""
     bars = ds.dataset(Path(snapshot_path) / "bars", format="parquet",
                       partitioning="hive").to_table().to_pandas()  # fmt: skip
@@ -90,6 +94,11 @@ def make_bundle(snapshot_path: Path, market: str, *, dividends: bool = True) -> 
     events = events.assign(sid=events["instrument_id"].map(sids))
     exits = _exits(Path(snapshot_path))
     share = events["affects"] == "split_and_total"
+    # zipline would pay such a distribution and then close at the last price, which still
+    # holds it: the same money twice (#924 Decisions, 4; G-55)
+    last = {i: g.index[g["close"].notna()].max() for i, g in groups.items()}
+    late = ~share & (events["ex_date"] > events["instrument_id"].map(last))
+    after = tuple(sorted(events.loc[late & dividends, "event_id"]))
 
     def ingest(environ: Any, asset_db_writer: Any, minute_bar_writer: Any,
                daily_bar_writer: Any, adjustment_writer: Any, calendar: Any,
@@ -113,7 +122,7 @@ def make_bundle(snapshot_path: Path, market: str, *, dividends: bool = True) -> 
         daily_bar_writer.write(frames, assets=set(sids.values()), show_progress=False)
         splits = events[share].assign(ratio=events["ratio_den"] / events["ratio_num"],
                                       effective_date=events["ex_date"])  # fmt: skip
-        cash = events[~share & dividends]
+        cash = events[~share & dividends & ~events["event_id"].isin(after)]
         cash = cash.assign(amount=cash["cash_per_share"] / cash["instrument_id"].map(
             lambda i: 10 ** scales[i]))  # fmt: skip
         adjustment_writer.write(
@@ -125,7 +134,7 @@ def make_bundle(snapshot_path: Path, market: str, *, dividends: bool = True) -> 
     bundles.register(name, ingest, calendar_name=CALENDARS[market], start_session=days[0],
                      end_session=days[-1])  # fmt: skip
     bundles.ingest(name, os.environ, show_progress=False)
-    BUNDLES[name] = Bundle(market, sids, {i: n for i, n in scales.items() if n})
+    BUNDLES[name] = Bundle(market, sids, {i: n for i, n in scales.items() if n}, after)
     return name
 
 
