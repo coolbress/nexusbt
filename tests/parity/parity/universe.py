@@ -58,16 +58,16 @@ def _amount_after_ex_date(versions: pd.DataFrame) -> bool:
 
 def _changed_after_booked(versions: pd.DataFrame) -> bool:
     """An amount was booked from one version, at the later of its effect and its terms, and
-    a version known after that gives another amount or cancels it (spec 5.3.3a (7))."""
-    final = versions.iloc[-1]
+    a version known after that gives another amount or cancels it (spec 5.3.3a (7)): any
+    such version, also one a later version reverses, since each makes a correction."""
     for _, booked in versions[versions["status"] == "effective"].iterrows():
         at = max(booked["ts_effective"], booked["terms"])
         then = None if at == NEVER else _at(versions, at)
         if then is None or then["event_id"] != booked["event_id"]:
             continue
-        if final["known"] > at and (
-            final["status"] == "cancelled" or final["cash_per_share"] != booked["cash_per_share"]
-        ):
+        later = versions[versions["known"] > at]
+        cash = later["cash_per_share"] != booked["cash_per_share"]
+        if ((later["status"] == "cancelled") | cash).any():
             return True
     return False
 

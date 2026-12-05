@@ -61,7 +61,7 @@ def _events(root: Path, market: str) -> pd.DataFrame:
 
 
 def _exits(root: Path) -> dict[str, pd.Timestamp]:
-    """Each delisted instrument's `exit_date`, its `auto_close_date` (TDS 9.8's table: the
+    """Each delisted instrument's `exit_date`, its `auto_close_date` (TDS 9.1's table: the
     session zipline closes a holding on, not the last trading date). zipline's default is
     none: a holding of a delisted name would be kept at its last price."""
     found = ds.dataset(root / "delistings").to_table(columns=["instrument_id", "exit_date"])
