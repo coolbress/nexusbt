@@ -14,6 +14,7 @@ from typing import Any
 
 from nexusbt.api import Run, _rerun
 from nexusbt.api._strategy import Strategy
+from nexusbt.config import _presets
 from nexusbt.config._places import Place
 from nexusbt.contracts import ConfigError
 
@@ -102,6 +103,14 @@ def _sets(items: Sequence[str]) -> tuple[dict[str, dict[str, Any]], dict[str, An
                           "give it once")  # fmt: skip
         held[held_key] = value
     return settings, params
+
+
+def scenarios_beside_preset(preset: str | None, sets: Sequence[str]) -> None:
+    """E16 for `--scenarios` where the command line names the `zipline` preset, as `--preset`
+    or by `--set` (#923 Decision 8)."""
+    named = preset or _sets(sets)[0].get("defaults", {}).get("preset")
+    if named == "zipline":
+        _presets.refuse_scenarios("--scenarios")
 
 
 def backtest(

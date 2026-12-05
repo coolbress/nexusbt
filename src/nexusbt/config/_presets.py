@@ -8,7 +8,7 @@ off or there is none, the value is the key's own way of saying so, or the word `
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, NoReturn
 
 from nexusbt.config._places import Place
 from nexusbt.contracts import (
@@ -81,6 +81,19 @@ def refuse_beside(given: Mapping[str, tuple[Place, Any]]) -> None:
         fix=f"leave {', '.join(found)} out",
         more="spec 3.11 and 5.6.15",
         layer=f"config — argument {found[0]}",
+    )
+
+
+def refuse_scenarios(argument: str) -> NoReturn:
+    """E16 for a list of scenario names beside the preset (#923 Decision 8): `argument` is
+    `scenarios` of `backtest()` or the command line. True and False ask for no name."""
+    raise ConfigError(
+        what=f"preset='zipline' runs no scenario, and {argument} names some beside it",
+        where=f"argument {argument}",
+        why="5.6.15 fixes the comparison preset's cost sensitivity and scenarios off (3.11)",
+        fix=f"leave {argument} out",
+        more="spec 3.11 and 5.6.15",
+        layer=f"config — argument {argument}",
     )
 
 

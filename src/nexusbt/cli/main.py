@@ -20,6 +20,7 @@ from typing import Any
 from nexusbt import api
 from nexusbt.api import _doctor as api_doctor
 from nexusbt.api._command import backtest as backtest_file
+from nexusbt.api._command import scenarios_beside_preset
 from nexusbt.contracts import RUN_SCHEMA, EngineBugError, NexusBTError
 
 #: Spec 3.10, the command table, in its order.
@@ -153,6 +154,8 @@ def _run(args: argparse.Namespace) -> int:
         differ = "outputs differ" in str(run.comparison)
         return 4 if differ and not args.new_snapshot else 0
     if args.command == "backtest":  # 3.10; Decisions 42 and 43 of #919; #920 Decision 4
+        if args.scenarios:  # beside the zipline preset it is refused, not only unbuilt
+            scenarios_beside_preset(args.preset, args.set)
         if stops := [f for f in _NOT_BUILT if getattr(args, f[2:].replace("-", "_"))]:
             raise NotImplementedError(
                 f"nexusbt backtest {' '.join(stops)}: not built yet (its ticket is in spec 10.1)"

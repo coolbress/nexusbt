@@ -22,6 +22,7 @@ from nexusbt.accounting import AccountState
 from nexusbt.api import _knobs
 from nexusbt.api._prepare import prepare
 from nexusbt.api._run import run_backtest
+from nexusbt.cli.main import main
 from nexusbt.config import Config, _load_layers, _manifest_settings
 from nexusbt.config._places import Place
 from nexusbt.config._presets import ZIPLINE as ZIPLINE_KEYS
@@ -379,10 +380,17 @@ def test_knobs_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "rebalance_band": None, "band_mode": "edge", "tiebreak": "id", "shorting": True,
         "max_gross": "none", "max_net": "none", "borrow_bps": 0, "collateral_ratio": "none",
         "short_rebate_bps": 0, "cash_rate_bps": 0, "scenarios": "off", "short_bans": "off",
+        "tif": "gtc", "exits": "none",
     }  # fmt: skip
     assert {k: got.sim[k] for k in expected} == expected
     assert got.fields["config"]["execution.at"] == {"value": "close", "place": "preset"}
     assert got.fields["config"]["delisting.scenarios"] == {"value": False, "place": "preset"}
+    assert got.fields["scenarios"] == {"run": False, "value": "off", "place": "preset"}
+    # True, which cannot be told from none written, and False ask for no name (Decision 8).
+    for asked in (True, False):
+        with pytest.raises(NotImplementedError, match="first screen"):
+            nx.backtest(strategy, scenarios=asked, preset="zipline", snapshot=str(root),
+                        start="2020-01-06", end="2020-01-10")  # fmt: skip
 
 
 def test_forbidden_in_toml(tmp_path: Path) -> None:
@@ -441,7 +449,9 @@ BESIDE: dict[str, Any] = {
 }  # fmt: skip
 
 
-def test_value_zipline_fixes_given_beside_it_E16(tmp_path: Path) -> None:  # noqa: N802 - plan's name
+def test_value_zipline_fixes_given_beside_it_E16(  # noqa: N802 - plan's name
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     assert set(BESIDE) == {*ZIPLINE_KEYS, "rounding.KR"}  # each fixed key is tried
     for key, value in BESIDE.items():
         table, name = key.split(".")
@@ -450,6 +460,16 @@ def test_value_zipline_fixes_given_beside_it_E16(tmp_path: Path) -> None:  # noq
                 settings(tmp_path, "", NAMED, (place, {table: {name: value}}))
             assert f"preset='zipline' fixes {key} ({place})" in str(refused.value)
             assert f"leave {key} out" in str(refused.value)
+    # A list of scenario names, which has an argument and no key (Decision 8).
+    strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
+                           rebalance=nx.daily(), portfolio=nx.top(2))  # fmt: skip
+    with pytest.raises(ConfigError, match=r"leave scenarios out"):
+        nx.backtest(strategy, preset="zipline", scenarios=["cost2x"])
+    for named in (["--preset", "zipline"], ["--set", "defaults.preset=zipline"]):
+        assert main(["backtest", "s.py", *named, "--scenarios", "cost2x"]) == 1
+        assert "leave --scenarios out" in capsys.readouterr().err
+    with pytest.raises(NotImplementedError, match="--scenarios: not built"):  # without it
+        main(["backtest", "s.py", "--scenarios", "cost2x"])
     # A key the preset does not fix is taken beside it.
     other = settings(tmp_path, "", NAMED, (Place.CLI, {"execution": {"adv_window": 30}}))
     assert other.values["execution"]["adv_window"] == 30

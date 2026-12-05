@@ -22,12 +22,13 @@ APPLIED = frozenset({
 })  # fmt: skip
 #: The `zipline` preset's knobs that no `nexusbt.toml` key gives (5.6.15, appendix C); its
 #: keys' values are `config`'s (`_presets.ZIPLINE`). `cash_allocation`: no cash constraint.
+#: `tif`, `exits` and `scenarios` have an argument, not a key (#923 Decision 8 and its note).
 ZIPLINE_ONLY = {
     "fill_model": "zipline-close-v1", "information_lag_sessions": 1,
     "capacity_basis": "same_bar_volume", "tradability_rules": "zero_volume_only",
     "cash_negative_allowed": True, "cash_allocation": "none",
     "sizing_rounding": "trunc_toward_zero", "slippage_bps": 5.0, "price_grid": "off",
-    "scenarios": "off", "short_bans": "off",
+    "scenarios": "off", "short_bans": "off", "tif": "gtc", "exits": "none",
 }  # fmt: skip
 #: The loop charges no cost (M1b): `none` asks for what runs, as does the default (#918
 #: Decisions, 3). 5.6.8 reads these knobs only under `realistic`, or under `provisional`.
