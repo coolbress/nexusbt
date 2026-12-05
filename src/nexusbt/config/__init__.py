@@ -171,10 +171,14 @@ def one(*choices: Any) -> Check:
     )
 
 
-def choice(enum: type[StrEnum], without: StrEnum | None = None) -> Check:
-    """A 2.4 policy enum's values, but `without`, one no place a person writes takes; loads
-    the member."""
-    check = one(*(member.value for member in enum if member is not without))
+#: The policy values a preset alone has: no place a person writes takes them, and given there
+#: they are E16 (3.11; decision 2026-12-05, #924)
+PRESET_ONLY: frozenset[StrEnum] = frozenset({DelistingPolicy.LAST_PRICE})
+
+
+def choice(enum: type[StrEnum]) -> Check:
+    """A 2.4 policy enum's values but those of `PRESET_ONLY`; loads the member."""
+    check = one(*(member.value for member in enum if member not in PRESET_ONLY))
     return lambda v, m: enum(check(v, m))
 
 
@@ -367,8 +371,7 @@ SCHEMA: dict[str, dict[str, tuple[Any, Check]]] = {
     },
     "delisting": {
         "unknown_inclusion": policy(UnknownInclusionPolicy.CONSERVATIVE),
-        "scenarios": (True, BOOL), "policy": (DelistingPolicy.OBSERVED_THEN_POLICY,
-                                               choice(DelistingPolicy, DelistingPolicy.LAST_PRICE)),
+        "scenarios": (True, BOOL), "policy": policy(DelistingPolicy.OBSERVED_THEN_POLICY),
     },
     "settlement": {"model": fixed("immediate")},
     "taxes": {

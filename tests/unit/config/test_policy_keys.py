@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from nexusbt import contracts
-from nexusbt.config import load_config
+from nexusbt.config import PRESET_ONLY, load_config
 from nexusbt.contracts import ConfigError, PinsPolicy
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -49,8 +49,16 @@ def test_2_4_pairs_24_enums_with_keys() -> None:
 
 @pytest.mark.parametrize(("name", "key"), sorted(NAMED.items()))
 def test_key_accepts_exactly_the_enum_values(tmp_path: Path, name: str, key: str) -> None:
+    """Every value of the enum but a preset's alone (`PRESET_ONLY`), which is E16."""
     enum: type[StrEnum] = getattr(contracts, name)
-    for member in enum:
+    written = [m for m in enum if m not in PRESET_ONLY]
+    for member in set(enum) - set(written):
+        text, at, markets = toml_and_path(key, member.value)
+        with pytest.raises(ConfigError) as refused:
+            load(tmp_path, text, markets)
+        assert refused.value.code == "E16", key
+        assert refused.value.parts["what"].endswith(f"'{member.value}': not allowed"), key
+    for member in written:
         text, at, markets = toml_and_path(key, member.value)
         got: Any = load(tmp_path, text, markets)
         for part in at:
@@ -63,7 +71,7 @@ def test_key_accepts_exactly_the_enum_values(tmp_path: Path, name: str, key: str
     assert caught.value.code == "E16"
     fix, what = caught.value.parts["fix"], caught.value.parts["what"]
     assert fix.startswith("use one of "), fix  # the shape `one()` gives today
-    assert sorted(re.findall(r"'([^']+)'", fix)) == sorted(m.value for m in enum), key
+    assert sorted(re.findall(r"'([^']+)'", fix)) == sorted(m.value for m in written), key
     assert "'not_a_choice'" in what, what
     assert what.endswith(": not allowed"), what
 
