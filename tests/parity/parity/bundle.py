@@ -4,7 +4,8 @@ zipline stores a daily price as `round(price x 1000)` cast to a uint32, without 
 that product, so a price past about 4,294,967 is stored wrong. Such an instrument is kept:
 its prices go in divided by 10^n, the least n that fits, and `reader` multiplies them back
 (RV-Q08). The sid is the sort order of
-the market's `instrument_id`. Splits and dividends come with L1-b (#252).
+the market's `instrument_id`. Splits and dividends come with L1-b (#252), each delisting's
+exit date with L2-c (#924).
 """
 
 from __future__ import annotations
@@ -59,10 +60,20 @@ def _events(root: Path, market: str) -> pd.DataFrame:
     return found.assign(**{d: pd.to_datetime(found[d].fillna(found["ex_date"])) for d in dates})
 
 
+def _exits(root: Path) -> dict[str, pd.Timestamp]:
+    """Each delisted instrument's `exit_date`, its `auto_close_date` (TDS 9.8's table: the
+    session zipline closes a holding on, not the last trading date). zipline's default is
+    none: a holding of a delisted name would be kept at its last price."""
+    found = ds.dataset(root / "delistings").to_table(columns=["instrument_id", "exit_date"])
+    rows = found.to_pandas()
+    return dict(zip(rows["instrument_id"], pd.to_datetime(rows["exit_date"]), strict=True))
+
+
 def make_bundle(snapshot_path: Path, market: str, *, dividends: bool = True) -> str:
     """Ingest `market`'s daily bars of the TDS package at `snapshot_path` as a zipline bundle
     under `ZIPLINE_ROOT`, with its splits (ratio 1/rho) and, unless `dividends` is False, its
-    cash events (zipline computes 1 - D / previous close); return its name. Its sessions must
+    cash events (zipline computes 1 - D / previous close) and each delisted instrument's
+    `auto_close_date` (`_exits`); return its name. Its sessions must
     be the calendar's. Without dividends, zipline's close is the engine's `Price.close`."""
     bars = ds.dataset(Path(snapshot_path) / "bars", format="parquet",
                       partitioning="hive").to_table().to_pandas()  # fmt: skip
@@ -77,6 +88,7 @@ def make_bundle(snapshot_path: Path, market: str, *, dividends: bool = True) -> 
     name = f"nexusbt-{market}-{Path(snapshot_path).resolve().name}{'' if dividends else '-split'}"
     events = _events(Path(snapshot_path), market)
     events = events.assign(sid=events["instrument_id"].map(sids))
+    exits = _exits(Path(snapshot_path))
     share = events["affects"] == "split_and_total"
 
     def ingest(environ: Any, asset_db_writer: Any, minute_bar_writer: Any,
@@ -90,6 +102,7 @@ def make_bundle(snapshot_path: Path, market: str, *, dividends: bool = True) -> 
                 "symbol": ids, "asset_name": ids, "exchange": CALENDARS[market],
                 "start_date": [groups[i].index[0] for i in ids],
                 "end_date": [groups[i].index[-1] for i in ids],
+                "auto_close_date": [exits.get(i, pd.NaT) for i in ids],
             }, index=range(len(ids))),
             exchanges=pd.DataFrame({"exchange": [CALENDARS[market]],
                                     "canonical_name": [CALENDARS[market]],
