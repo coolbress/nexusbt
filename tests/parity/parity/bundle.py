@@ -77,7 +77,8 @@ def make_bundle(snapshot_path: Path, market: str, *, dividends: bool = True) -> 
     cash events (zipline computes 1 - D / previous close) and each delisted instrument's
     `auto_close_date` (`_exits`), but not a cash event that goes ex after the instrument's
     last priced bar, whose amount the close at the last price already holds (8.1; #924
-    Decisions, 4); return its name. Its sessions must
+    Decisions, 4), and with the ex-date as each cash event's pay date (#924 Decisions, 7);
+    return its name. Its sessions must
     be the calendar's. Without dividends, zipline's close is the engine's `Price.close`."""
     bars = ds.dataset(Path(snapshot_path) / "bars", format="parquet",
                       partitioning="hive").to_table().to_pandas()  # fmt: skip
@@ -123,8 +124,11 @@ def make_bundle(snapshot_path: Path, market: str, *, dividends: bool = True) -> 
         splits = events[share].assign(ratio=events["ratio_den"] / events["ratio_num"],
                                       effective_date=events["ex_date"])  # fmt: skip
         cash = events[~share & dividends & ~events["event_id"].isin(after)]
+        # the ex-date as the pay date: zipline earns and pays in one step, so its value holds the
+        # amount from the ex-date as the engine's does, and no pay date is on no session (#924
+        # Decisions, 7)
         cash = cash.assign(amount=cash["cash_per_share"] / cash["instrument_id"].map(
-            lambda i: 10 ** scales[i]))  # fmt: skip
+            lambda i: 10 ** scales[i]), pay_date=cash["ex_date"])  # fmt: skip
         adjustment_writer.write(
             splits=splits[["sid", "effective_date", "ratio"]],
             dividends=cash[["sid", "ex_date", "declared_date", "record_date", "pay_date",
@@ -146,6 +150,22 @@ class ScaledDailyBarReader(InMemoryDailyBarReader):  # type: ignore[misc]
     def frames(self) -> dict[str, pd.DataFrame]:
         frames: dict[str, pd.DataFrame] = self._frames
         return frames
+
+    @property
+    def last_available_dt(self) -> pd.Timestamp:
+        """The last session: zipline 3.2.1 indexes the calendar object, which has no index."""
+        last: pd.Timestamp = self._sessions[-1]
+        return last
+
+    def get_value(self, sid: Any, dt: pd.Timestamp, field: str) -> float:
+        """zipline 3.2.1's `DataPortal` passes an `Asset`; the frames' columns are `int` sids."""
+        return float(self._frames[field].loc[dt, int(sid)])
+
+    def get_last_traded_dt(self, asset: Any, dt: pd.Timestamp) -> pd.Timestamp:
+        """The last session on or before `dt` with a close: zipline 3.2.1 gives the asset's
+        last over all sessions, a later one than `dt` included."""
+        found = self._frames["close"].loc[:dt, asset.sid].last_valid_index()
+        return pd.NaT if found is None else found
 
 
 def reader(name: str) -> ScaledDailyBarReader:
