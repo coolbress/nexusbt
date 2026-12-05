@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from nexusbt.config._places import Place
 from nexusbt.contracts import CapabilityError
 from nexusbt.execution import SimConfig
 from nexusbt.execution._knobs import ZIPLINE_ONLY
@@ -68,12 +67,3 @@ def loop_knobs(config: Config, market: str) -> SimConfig:
             continue
         found[name] = tuple(value) if isinstance(value, list) else value
     return SimConfig(**found)
-
-
-def preset_set(config: Config) -> set[str]:
-    """The `SimConfig` fields a preset set: its own, and those of the keys it gave."""
-    if config.values["defaults"]["preset"] != "zipline":
-        return set()
-    keys = {key for key, places in config.given.items() if places[-1][0] is Place.PRESET}
-    rounding = {"money_rounding_rules"} if any(k.startswith("rounding.") for k in keys) else set()
-    return set(ZIPLINE_ONLY) | {KNOBS[k] for k in keys if k in KNOBS} | rounding

@@ -173,8 +173,7 @@ def prepare(
                         f" version runs one market, {market}"))  # fmt: skip
     outside += [(f"Strategy {s}=", f"Strategy({s}=) is set but this version does not apply it")
                 for s in ("costs", "execution") if getattr(strategy, s) is not None]  # fmt: skip
-    from_preset = _knobs.preset_set(config)
-    refuse_unapplied(knobs, thin=True, also=outside, preset=from_preset)  # Decision 46: all
+    refuse_unapplied(knobs, thin=True, also=outside)  # Decision 46: all of them, before the run
     _refuse_unread(config)
     _sleeve(config, market)
     info = opened.markets[market]

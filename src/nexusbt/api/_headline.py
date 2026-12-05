@@ -33,6 +33,19 @@ WAITS = {
 }  # fmt: skip
 UNDER_ONE_YEAR = "under one year"  # the CAGR row's status where #919's metrics switch (5.7)
 _PAD = " " * 10
+#: 5.6.15's report header line, and its two texts (decision 2026-12-05, #923).
+PARITY = "parity preset (not a realistic model)"
+CASH_BELOW_ZERO = "cash may go below 0 (parity preset)"
+
+
+def is_parity(sim: Mapping[str, Any]) -> bool:
+    """Whether the run is the `zipline` preset's: only the preset names its fill model."""
+    return bool(sim["fill_model"] == "zipline-close-v1")
+
+
+def slippage_only(sim: Mapping[str, Any]) -> str:
+    """What a preset run books until its commission is built (T3.8)."""
+    return f"slippage {sim['slippage_bps']:g} bp · no commission and no statutory charges included"
 
 
 def _later(place: str) -> str:
@@ -125,14 +138,16 @@ def under_a_year(span: tuple[Any, Any]) -> bool:
     return days < ONE_YEAR
 
 
-def _costs(turnover: Value, short: bool) -> list[str]:
+def _costs(turnover: Value, short: bool, booked: str = "") -> list[str]:
+    """`booked` is what the run booked, where it booked something."""
     if turnover.value is None:
         traded = f"turnover {figure(turnover)}"
     else:
         unit = "x over the period" if short else "x/yr"
         traded = f"turnover {decimals(turnover.value, 1)}{unit}"
+    none = f"{_later('costs')} · no costs and no statutory charges included"
     return [
-        f"costs     {_later('costs')} · no costs and no statutory charges included · {traded}",
+        f"costs     {booked or none} · {traded}",
         f"{_PAD}break-even: {_later('break_even')}",
     ]
 
@@ -141,7 +156,7 @@ def _assumed(sim: Mapping[str, Any]) -> str:
     """3.9 rule 5: the order and its fill time, settlement, dividends and the fill cap. The
     thin backtest takes nothing else (E18 before the run), so a run that says otherwise is a
     bug, not a line to print."""
-    if sim["settlement"] != "immediate" or sim["withholding"] is not None:
+    if sim["settlement"] != "immediate" or sim["withholding"]:  # the preset's is 0
         raise NotImplementedError("the headline of a run with settlement or withholding")
     order = f"market at next {sim['at']}"
     return f"assumed   {order} · immediate settlement · dividends pre-withholding · no fill cap"
@@ -182,9 +197,11 @@ def headline(run: Run, details_not_built: int = 0) -> str:
     names = ("period_return", "cagr", "sharpe", "sharpe_se", "max_drawdown", "turnover")
     got = {n: _row(metrics, n) for n in names}
     sessions = int(metrics.column("n_valid")[0].as_py())
+    sim = manifest["sim_config"]
+    booked = slippage_only(sim) if is_parity(sim) else ""
     body = [
         *_return_and_trust(got, span, sessions),
-        *_costs(got["turnover"], under_a_year(span)),
+        *_costs(got["turnover"], under_a_year(span), booked),
         _assumed(manifest["sim_config"]),
         _data(manifest),
     ]
@@ -192,4 +209,5 @@ def headline(run: Run, details_not_built: int = 0) -> str:
     body[-1] += f" · lines not built {built}"
     first = _first(manifest, span, _decisions(path))
     last = "details   run.details() · nexusbt backtest … --full"
-    return "\n".join([first, SIMULATED, "", *body, last])
+    parity = [PARITY] * is_parity(sim)
+    return "\n".join([first, SIMULATED, *parity, "", *body, last])

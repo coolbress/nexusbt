@@ -80,7 +80,8 @@ def decisions_table(grid: DecisionGrid, snapshot_id: str, semantic_hash: str,
 
 
 def orders_table(result: SimResult, view: MarketView, calendar: Calendar, grid: DecisionGrid,
-                 decision_ids: Sequence[str], initial: AccountState) -> pa.Table:  # fmt: skip
+                 decision_ids: Sequence[str], initial: AccountState,
+                 close_rule: str = "close") -> pa.Table:  # fmt: skip
     """The run's order events in the order they happened: by session, then phase, then as the
     loop made them; an order's `created` row is the last of its decision's phase, after the
     older orders it replaced were cancelled (5.6.3 (7))."""
@@ -123,7 +124,7 @@ def orders_table(result: SimResult, view: MarketView, calendar: Calendar, grid: 
                 row |= {"decision_id": decided[day]}
                 key = decided[day]
             else:
-                row |= _order(s, event, made[event.order_seq], view, t, phase)
+                row |= _order(s, event, made[event.order_seq], view, t, phase, close_rule)
                 key = str(row["order_id"])
             row["sleeve_id"] = str(row["decision_id"]).split(":")[0]
             row["event_id"] = _id(key, seen[key])
@@ -133,7 +134,7 @@ def orders_table(result: SimResult, view: MarketView, calendar: Calendar, grid: 
 
 
 def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketView,
-           t: int, phase: Phase) -> dict[str, Any]:  # fmt: skip
+           t: int, phase: Phase, close_rule: str) -> dict[str, Any]:  # fmt: skip
     """The cells of an event of order `event.order_seq`: the order's own, its quantities after
     the event, and a fill's record (5.6.4 "Fill record"), whose rule is its phase's; no cost
     is booked yet (#841)."""
@@ -165,7 +166,7 @@ def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketVie
         **dict.fromkeys(("commission_minor", "tax_minor", "spread_cost_minor",
                          "impact_cost_minor", "other_cost_minor", "provisional_cost_minor"), 0),
         "cost_unrounded": 0.0, "fill_resolution": "1d",
-        "fill_rule": {Phase.OPEN: "open", Phase.CLOSE_FILL: "close"}[phase],
+        "fill_rule": {Phase.OPEN: "open", Phase.CLOSE_FILL: close_rule}[phase],
         "arrival_price": arrival,
         "slip_vs_decision_bps": _slip(side, event.price, decision_price),
         "slip_vs_arrival_bps": _slip(side, event.price, arrival),

@@ -647,7 +647,6 @@ def strategy() -> nx.Strategy:
      ({"segment": "no"}, c.ConfigError, "config — argument segment='no'\n"),
      ({"scenarios": ["cost2x"]}, NotImplementedError, r"not take \['scenarios'\]"),
      ({"method": "cpcv", "save": False}, NotImplementedError, r"\['method', 'save'\]"),
-     ({"preset": "zipline"}, NotImplementedError, "zipline preset"),
      ({"stat": 1}, TypeError, "unexpected keyword argument 'stat'"),
      # what would be dropped or read as another thing in silence
      ({"snapshot": ""}, TypeError, "snapshot is the path of a package or a data root, not ''"),
