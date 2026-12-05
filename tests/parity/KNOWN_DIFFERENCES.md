@@ -7,6 +7,15 @@ parity failure; when the two engines differ elsewhere, the hand calculation (T-2
 
 - `InMemoryDailyBarReader.get_value` reads `self.frames`, which the class never sets (it keeps
   `_frames`). `parity.bundle.ScaledDailyBarReader` gives it `frames`.
+- Three more of the same reader, met when L2-a runs an algorithm over it through a
+  `DataPortal` (#924); `ScaledDailyBarReader` overrides each:
+  - `last_available_dt` indexes the calendar object (`self._calendar[-1]`), which has no
+    index: the reader's last session instead;
+  - `get_value` is given an `Asset` by the `DataPortal` and looks it up among `int` sid
+    columns: the sid instead;
+  - `get_last_traded_dt(asset, dt)` gives the asset's last close over all sessions, one after
+    `dt` included, so a price forward-filled at `dt` could come from the future: the last
+    close on or before `dt` instead.
 - zipline's daily bundle stores a price as `round(price x 1000)` cast to a uint32. Its
   `winsorise_uint32` checks the price before the x 1000, so a price past about 4,294,967 is
   cast out of range without an error and read back wrong (the value depends on the platform).
@@ -22,7 +31,21 @@ parity failure; when the two engines differ elsewhere, the hand calculation (T-2
   does not give such a distribution to zipline, so both give 151.30. On `small`, 13 of them
   (KR 5, US 8), all `return_of_capital`.
 
+- A cash dividend whose pay date is on no session (#924 Decisions, 7 (b)): zipline 3.2.1
+  pays only in the session whose date is the pay date (`PositionTracker.pay_dividends`), so
+  it never pays one whose pay date falls on a weekend or a holiday; the engine pays it in the
+  first session on or after it (5.6.11). On `small`'s US, about 241 of 582 cash events. The
+  bundle gives the ex-date as the pay date, which is a session.
+
 ## Differences in meaning
+
+- A dividend owed between its ex-date and its pay date (#924 Decisions, 7 (a)): zipline 3.2.1
+  leaves it out of `portfolio_value` until it pays it (`Ledger.process_dividends`), and
+  `order_target_percent` sizes from that value; the engine's NAV and `decision_value` hold
+  the receivable from the ex-date (5.6.9). Example: 20 shares at 4.77, 95.40 owed for the 15
+  days to the pay date: the NAVs differ by 95.40 and a decision in those days is sized from
+  two values. With the ex-date as the pay date (`parity.bundle`) zipline earns and pays in one
+  step: the NAVs and quantities agree, and the cash balance differs until the pay date.
 
 - `window_safe` (#252 Decisions, 2026-11-19): `nexusbt.compat.zipline` takes the attribute and
   gives it no meaning; the engine's E17 degree rule alone refuses a Factor read over a window

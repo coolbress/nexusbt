@@ -78,11 +78,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         pd.DataFrame({"instrument_id": [sids[a.sid] for a in assets],
                       "auto_close_date": [a.auto_close_date for a in assets]}
                      ).to_parquet(out / f"assets-{market}.parquet", index=False)  # fmt: skip
-        paid = pd.read_sql("SELECT sid, ex_date FROM dividend_payouts",
+        paid = pd.read_sql("SELECT sid, ex_date, pay_date FROM dividend_payouts",
                            bundles.load(name).adjustment_reader.conn)  # fmt: skip
         paid.insert(0, "instrument_id", paid.pop("sid").map(sids))
-        paid.assign(ex_date=pd.to_datetime(paid["ex_date"], unit="s")).to_parquet(
-            out / f"dividends-{market}.parquet", index=False)  # fmt: skip
+        paid.assign(**{d: pd.to_datetime(paid[d], unit="s") for d in ("ex_date", "pay_date")}
+                    ).to_parquet(out / f"dividends-{market}.parquet", index=False)  # fmt: skip
         markets[market] = {"bundle": name, "scaled": BUNDLES[name].scales,
                            "left_out": universe.left_out(snapshot, market),
                            "cash_after_last_bar": list(BUNDLES[name].after_last_bar)}  # fmt: skip

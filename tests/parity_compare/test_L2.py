@@ -155,6 +155,17 @@ def test_bundle_leaves_out_a_distribution_after_the_last_bar(manifest: dict[str,
         assert (paid["ex_date"] <= paid["instrument_id"].map(last)).all(), market
 
 
+def test_bundle_pays_each_cash_event_on_its_ex_date(manifest: dict[str, Any]) -> None:
+    """zipline is given each cash event's ex-date as its pay date (8.1's conversion point; #924
+    Decisions, 7): it then earns and pays in one step, so its `portfolio_value`, which leaves
+    out what it is owed, holds the amount from the ex-date as the engine's value does, and no
+    pay date falls on no session, where zipline would never pay. Read from its own table."""
+    for market in manifest["markets"]:
+        paid = pd.read_parquet(OUT / f"dividends-{market}.parquet")
+        assert len(paid) > 0, market
+        assert (paid["pay_date"] == paid["ex_date"]).all(), market
+
+
 def test_resolver_left_out_reads_one_case_of_each_reason(tmp_path: Path) -> None:
     """A hand-made table: a dividend whose amount comes after its ex-date, one amended after it
     was paid, one amended before its ex-date, and one cancelled before its ex-date whose
