@@ -24,40 +24,44 @@ adv_3 = Fraction(18 * VOLUME_BEFORE + VOLUME_1 + VOLUME_2, 20)  # sessions -17..
 assert adv_3.denominator == 1, "ADV in session 3 is a whole number of shares"
 
 
-def cap(adv: Fraction, volume: int) -> tuple[int, str]:
-    """q_max = floor_lot(min(eta x ADV, psi x volume)), lot 1, and the term that is smaller."""
+def capacity(adv: Fraction, volume: int) -> dict[str, Any]:
+    """q_max = floor_lot(min(eta x ADV, psi x volume)), lot 1, and which term is smaller."""
     by_adv, by_volume = ETA * adv, PSI * volume
-    return floor(min(by_adv, by_volume)), "adv" if by_adv < by_volume else "bar_volume"
+    assert by_adv != by_volume, "no tie in this case"
+    return {"adv": int(adv), "cap": floor(min(by_adv, by_volume)),
+            "smaller_term": "adv" if by_adv < by_volume else "bar_volume"}  # fmt: skip
 
 
-cap_1, bound_1 = cap(adv_1, VOLUME_1)
-cap_2, bound_2 = cap(adv_2, VOLUME_2)
-cap_3, bound_3 = cap(adv_3, VOLUME_3)
+cap_1 = capacity(adv_1, VOLUME_1)
+cap_2 = capacity(adv_2, VOLUME_2)
+cap_3 = capacity(adv_3, VOLUME_3)
 # The cap bounds what remains, not the whole order (5.6.6): fill = min(remaining, cap).
-fill_1 = min(REQUESTED, cap_1)
-fill_2 = min(REQUESTED - fill_1, cap_2)
-fill_3 = min(REQUESTED - fill_1 - fill_2, cap_3)
-assert cap_3 > REQUESTED - fill_1 - fill_2, "the last cap is above the remainder (#1080)"
+fill_1 = min(REQUESTED, cap_1["cap"])
+fill_2 = min(REQUESTED - fill_1, cap_2["cap"])
+fill_3 = min(REQUESTED - fill_1 - fill_2, cap_3["cap"])
+assert cap_3["cap"] > REQUESTED - fill_1 - fill_2, "the last cap is above the remainder (#1080)"
 assert fill_1 + fill_2 + fill_3 == REQUESTED, "the order fills in full in session 3"
 cash_1 = CAPITAL - fill_1 * PRICE
 cash_2 = cash_1 - fill_2 * PRICE
 cash_3 = cash_2 - fill_3 * PRICE
 
 
-def row(session: int, adv: Fraction, cap_bound: tuple[int, str], fill: int, filled: int,
-        cash: int) -> dict[str, Any]:  # fmt: skip
+def row(session: int, capped: dict[str, Any], fill: int, filled: int, cash: int) -> dict[str, Any]:
     remaining = REQUESTED - filled  # nothing is cancelled: requested = filled + 0 + remaining
-    return {"session": session, "adv": int(adv), "cap": cap_bound[0], "bound_by": cap_bound[1],
-            "fill_qty": fill, "fill_price": PRICE, "filled_qty": filled, "cancelled_qty": 0,
-            "remaining_qty": remaining,
-            "status": "PARTIALLY_FILLED" if remaining else "FILLED",
-            "event": "blocked(capacity)" if remaining else None, "cash_minor": cash}  # fmt: skip
+    # The cap is the only thing that holds the order back here: when it binds, the part above it
+    # is the session's blocked event, `capacity` (5.6.2 "Why an order did not fill").
+    held_by_cap = remaining > 0 and fill == capped["cap"]
+    assert held_by_cap or remaining == 0
+    return {"session": session} | capped | {
+        "fill_qty": fill, "fill_price": PRICE, "filled_qty": filled, "cancelled_qty": 0,
+        "remaining_qty": remaining, "status": "PARTIALLY_FILLED" if remaining else "FILLED",
+        "event": "blocked(capacity)" if held_by_cap else None, "cash_minor": cash}  # fmt: skip
 
 
 ROWS = (
-    row(1, adv_1, (cap_1, bound_1), fill_1, fill_1, cash_1),
-    row(2, adv_2, (cap_2, bound_2), fill_2, fill_1 + fill_2, cash_2),
-    row(3, adv_3, (cap_3, bound_3), fill_3, fill_1 + fill_2 + fill_3, cash_3),
+    row(1, cap_1, fill_1, fill_1, cash_1),
+    row(2, cap_2, fill_2, fill_1 + fill_2, cash_2),
+    row(3, cap_3, fill_3, fill_1 + fill_2 + fill_3, cash_3),
 )
 COLUMNS = tuple(ROWS[0])
 

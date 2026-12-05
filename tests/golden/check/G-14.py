@@ -9,7 +9,7 @@ from operator import itemgetter
 from typing import Any
 
 REQUESTED = 100  # shares, a rebalance market buy at=open, tif=gtc, made at session 0's decision
-MAX_AGE = 20  # [execution] max_order_age_sessions, the default (5.6.2)
+MAX_AGE = 20  # [execution] max_order_age_sessions, the default (3.11 table, 5.6.2)
 LAST_HALTED = 20  # obs_status = halted in sessions 1 to 20; session 21 trades again
 
 COLUMNS = ("session", "event", "end", "age_sessions", "filled_qty", "cancelled_qty",
@@ -36,7 +36,7 @@ expired = {"session": MAX_AGE, "event": "blocked(halted)", "end": "EXPIRED(max_a
            "remaining_qty": 0, "status": "EXPIRED"}  # fmt: skip
 
 ROWS = (
-    {"session": 0, "event": "created", "end": None, "age_sessions": 0, "filled_qty": 0,
+    {"session": 0, "event": None, "end": None, "age_sessions": 0, "filled_qty": 0,
      "cancelled_qty": 0, "remaining_qty": REQUESTED, "status": "NEW"},
     halted(1), halted(2), halted(3), halted(4), halted(5), halted(6), halted(7), halted(8),
     halted(9), halted(10), halted(11), halted(12), halted(13), halted(14), halted(15),

@@ -19,17 +19,18 @@ input:
   costs: {profile: none}
   order: {decision_session: 0, side: buy, type: market, at: open, tif: gtc, purpose: rebalance, requested_qty: 1200}
   settings: {max_participation: 0.05, max_bar_participation: 0.10, adv_min_obs: 10}   # the defaults
-  # Every bar is traded at 10,000 won (open = high = low = close); only the volume changes. No
-  # corporate action, so the adjusted volume is the raw volume.
+  # Only the volume changes. No corporate action, so the adjusted volume is the raw volume.
   bars:
-    - {sessions: "-19 to 0", volume: 10000}
-    - {sessions: "1", volume: 10000}
-    - {sessions: "2", volume: 3000}
-    - {sessions: "3", volume: 10000}
+    - {sessions: "-19 to 0", obs_status: traded, open: 10000, high: 10000, low: 10000, close: 10000, volume: 10000}
+    - {sessions: "1", obs_status: traded, open: 10000, high: 10000, low: 10000, close: 10000, volume: 10000}
+    - {sessions: "2", obs_status: traded, open: 10000, high: 10000, low: 10000, close: 10000, volume: 3000}
+    - {sessions: "3", obs_status: traded, open: 10000, high: 10000, low: 10000, close: 10000, volume: 10000}
 
-# One row per fill session. `adv` is ADV_t, `cap` the cap q_max,t, `bound_by` the smaller of its
-# two terms (adv: 0.05 x ADV_t, bar_volume: 0.10 x volume_t), `event` the order's blocked event
-# of that session (null when it filled in full).
+# One row per fill session. `adv` is ADV_t, `cap` the cap q_max,t, `smaller_term` which of its
+# two terms is smaller (adv: 0.05 x ADV_t, bar_volume: 0.10 x volume_t): this case's arithmetic,
+# not the fill event's `capacity_bound_reason`, which 5.6.6 gives for a cap that binds (sessions
+# 1 and 2; in session 3 the cap does not bind). `event` is the order's blocked event of that
+# session (null when it filled in full).
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
 #   Session 1: ADV over sessions -19..0 = 10,000 (20 sessions; session 1's own volume is not in
@@ -42,6 +43,6 @@ input:
 #   Cash: 100,000,000 - 5,000,000 = 95,000,000; - 3,000,000 = 92,000,000; - 4,000,000 =
 #         88,000,000
 expected:
-  - {session: 1, adv: 10000, cap: 500, bound_by: adv, fill_qty: 500, fill_price: 10000, filled_qty: 500, cancelled_qty: 0, remaining_qty: 700, status: PARTIALLY_FILLED, event: blocked(capacity), cash_minor: 95000000}
-  - {session: 2, adv: 10000, cap: 300, bound_by: bar_volume, fill_qty: 300, fill_price: 10000, filled_qty: 800, cancelled_qty: 0, remaining_qty: 400, status: PARTIALLY_FILLED, event: blocked(capacity), cash_minor: 92000000}
-  - {session: 3, adv: 9650, cap: 482, bound_by: adv, fill_qty: 400, fill_price: 10000, filled_qty: 1200, cancelled_qty: 0, remaining_qty: 0, status: FILLED, event: null, cash_minor: 88000000}
+  - {session: 1, adv: 10000, cap: 500, smaller_term: adv, fill_qty: 500, fill_price: 10000, filled_qty: 500, cancelled_qty: 0, remaining_qty: 700, status: PARTIALLY_FILLED, event: blocked(capacity), cash_minor: 95000000}
+  - {session: 2, adv: 10000, cap: 300, smaller_term: bar_volume, fill_qty: 300, fill_price: 10000, filled_qty: 800, cancelled_qty: 0, remaining_qty: 400, status: PARTIALLY_FILLED, event: blocked(capacity), cash_minor: 92000000}
+  - {session: 3, adv: 9650, cap: 482, smaller_term: adv, fill_qty: 400, fill_price: 10000, filled_qty: 1200, cancelled_qty: 0, remaining_qty: 0, status: FILLED, event: null, cash_minor: 88000000}

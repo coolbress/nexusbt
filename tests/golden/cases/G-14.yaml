@@ -15,9 +15,11 @@ spec: "8.2 G-14; 5.6.2 `EXPIRED`, the age through a halt, the four quantities (I
 
 input:
   instrument_id: "KR:T00001"
+  capital_minor: 10000000            # KRW, minor unit 1 won; nothing fills, so cash stays
+  costs: {profile: none}
   order: {decision_session: 0, side: buy, type: market, at: open, tif: gtc, purpose: rebalance, requested_qty: 100}
   settings:
-    max_order_age_sessions: 20       # the default (3.11)
+    max_order_age_sessions: 20       # the default (3.11 table, 5.6.2)
     # Not the 5.6.6 defaults: this is not a volume-cap case. Session 0 is a traded bar with
     # volume 100,000, so in sessions 1 to 20 the ADV window holds one traded session.
     max_participation: 1.0
@@ -37,9 +39,12 @@ input:
 #   Sessions 1 to 19: halted -> blocked(halted), 0 filled; 100 = 0 + 0 + 100; age 1 to 19.
 #   Session 20: halted -> blocked(halted) first; close_mark: age 19 + 1 = 20 = max_age_sessions
 #   -> EXPIRED(max_age); the remaining 100 move to cancelled: 100 = 0 + 100 + 0.
-#   Session 21: the order has ended, so the open at 10,100 fills nothing.
+#   Session 21: the order has ended, so the open at 10,100 fills nothing. Its ADV window
+#   (sessions 1..20) holds no traded session, so an order wrongly still alive would not fill
+#   either (blocked(capacity_unknown)): here the status and the four quantities tell it apart,
+#   ACCEPTED with 100 remaining against EXPIRED with 0.
 expected:
-  - {session: 0, event: created, end: null, age_sessions: 0, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: NEW}
+  - {session: 0, event: null, end: null, age_sessions: 0, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: NEW}
   - {session: 1, event: blocked(halted), end: null, age_sessions: 1, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
   - {session: 2, event: blocked(halted), end: null, age_sessions: 2, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
   - {session: 3, event: blocked(halted), end: null, age_sessions: 3, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED}
