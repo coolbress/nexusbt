@@ -180,6 +180,11 @@ def policy(default: StrEnum) -> tuple[Any, Check]:  # the 3.11 default: not alwa
     return default, choice(type(default))
 
 
+#: `[delisting] policy`'s choices a person may write: `last_price` is the preset's (5.6.15)
+_PEOPLE = one(*(p.value for p in DelistingPolicy if p is not DelistingPolicy.LAST_PRICE))
+_DELISTING: Check = lambda v, m: DelistingPolicy(_PEOPLE(v, m))  # noqa: E731
+
+
 def fixed(value: str) -> tuple[Any, Check]:  # a reserved key: anything but `value` is E18
     return value, rule(
         lambda v: v == value, "reserved", f"leave it out or {value!r}", CapabilityError
@@ -365,7 +370,7 @@ SCHEMA: dict[str, dict[str, tuple[Any, Check]]] = {
     },
     "delisting": {
         "unknown_inclusion": policy(UnknownInclusionPolicy.CONSERVATIVE),
-        "scenarios": (True, BOOL), "policy": policy(DelistingPolicy.OBSERVED_THEN_POLICY),
+        "scenarios": (True, BOOL), "policy": (DelistingPolicy.OBSERVED_THEN_POLICY, _DELISTING),
     },
     "settlement": {"model": fixed("immediate")},
     "taxes": {

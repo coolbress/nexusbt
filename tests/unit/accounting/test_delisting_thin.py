@@ -97,10 +97,49 @@ def test_unobserved_delisting_held_E18() -> None:  # noqa: N802 - plan's name
 
 def test_estimated_delisting_held_E18() -> None:  # noqa: N802 - beside the plan's
     # #916 Decisions, 1: under every policy, `observed_only` and a given range included.
+    # The zipline preset's `last_price` is the one that settles it (#924 Decisions, 3).
     row = exit_row("estimated", ret_policy=-0.3, ret_lo=-0.8, ret_hi=-0.1)
-    for policy in DelistingPolicy:
+    for policy in set(DelistingPolicy) - {DelistingPolicy.LAST_PRICE}:
         with pytest.raises(CapabilityError, match="exit value is estimated is not built"):
             step(100, delistings=(row,), config=SimConfig(delisting_policy=policy))
+
+
+LAST_PRICE = SimConfig(delisting_policy=DelistingPolicy.LAST_PRICE)
+
+
+@pytest.mark.parametrize("row", [
+    exit_row(), exit_row("estimated", ret_policy=-0.3, ret_lo=-0.8, ret_hi=-0.1),
+    exit_row("observed", ret_observed=0.236, pay_date=DAYS[4]),
+    exit_row("observed", ret_observed=None),  # no return to read: none is read
+])  # fmt: skip
+def test_last_price_settles_every_held_exit_at_its_last_close(row: dict[str, Any]) -> None:
+    # #924 Decisions, 2 and 3: 100 x 10,000 = 1,000,000 won, whatever the status, where
+    # `observed_only` gives 1,236,000 for the observed one. A pay date after x leaves it a
+    # receivable until then (Decisions, 5); none, cash at x.
+    state = step(100, delistings=(row,), config=LAST_PRICE).state
+    owed = state.receivable_amount_minor.tolist()
+    assert (state.qty.tolist(), state.cash_minor + sum(owed)) == ([0], 1_000_000)
+    assert owed == ([1_000_000] if row.get("pay_date") else [])
+
+
+def test_last_price_after_a_distribution_past_the_last_trading_date() -> None:
+    # G-55 (a): 10 shares, last close 15.13 on Thursday, a liquidating 15.10 ex on Friday
+    # booked as a receivable; the terminal value is what is left, 10 x 0.03 = 0.30, also with
+    # no inclusion flag, which the other policies stop on (#924 Decisions, 2 and 4).
+    row = observed(None, ref_date=DAYS[0], ref_price=15.13, last_trading_date=DAYS[0])
+    pay = merger(event_id="D", kind="return_of_capital", ts_effective=OPEN[1],
+                 cash_per_share=15.10, pay_date=DAYS[4],
+                 price_factor=1 - 15.10 / 15.13)  # fmt: skip
+    state, bar, starts = holding(10), np.array([15.13]), [(0, OPEN[0], np.array([10]))]
+    for day in (1, MONDAY):
+        starts.append((day, OPEN[day], state.qty))
+        inputs = SessionInputs(day, bar, bar, bar, np.ones(1, np.int64), 2,
+                               actions=at(day, [pay]), before=at(day - 1, [pay]),
+                               instruments=("X",), prev_mark=bar, calendar=DAYS,
+                               held_at_starts=tuple(starts), delistings=(row,))  # fmt: skip
+        state = step_session(state, inputs, LAST_PRICE).state
+    assert (state.qty.tolist(), state.cash_minor) == ([0], 30)
+    assert state.receivable_amount_minor.tolist() == [15_100]
 
 
 def test_delisting_off_its_terminal_session_or_not_held_does_not_stop() -> None:

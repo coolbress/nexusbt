@@ -378,7 +378,7 @@ def test_knobs_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "cost_reserve_bps": 0.0, "settlement": "immediate", "cost_profile": "per_share(0.001)",
         "slippage_bps": 5.0, "cost_sensitivity": [], "withholding": 0.0, "rights": "lapse",
         "unsupported": "fail", "bonus_shares_tradable": "at_ex",
-        "delisting_policy": "observed_only", "price_grid": "off",
+        "delisting_policy": "last_price", "price_grid": "off",
         "money_rounding_rules": "half_up", "min_trade_value": 0, "min_trade_weight": 0.0,
         "rebalance_band": None, "band_mode": "edge", "tiebreak": "id", "shorting": True,
         "max_gross": "none", "max_net": "none", "borrow_bps": 0, "collateral_ratio": "none",
@@ -395,6 +395,21 @@ def test_knobs_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
                           start="2020-01-06", end="2020-01-10")  # fmt: skip
         assert ran.manifest is not None
         assert ran.manifest["scenarios"] == {"run": False, "value": "off", "place": "preset"}
+
+
+def test_last_price_is_the_presets_alone(tmp_path: Path) -> None:
+    # #924 Decisions, 2: no place a person writes takes it, and the preset records it.
+    for run in ([], [(Place.CLI, {"delisting": {"policy": "last_price"}})]):
+        text = "" if run else '[delisting]\npolicy = "last_price"\n'
+        with pytest.raises(ConfigError) as refused:
+            settings(tmp_path, text, *run)
+        parts = refused.value.parts
+        what = "[delisting] policy = 'last_price': not allowed"
+        assert (refused.value.code, parts["what"]) == ("E16", what)
+        assert parts["fix"] == "use one of 'observed_then_policy', 'observed_only', 'lo', 'hi'"
+    config = settings(tmp_path, "", NAMED)
+    assert config.values["delisting"]["policy"] == "last_price"
+    assert config.given["delisting.policy"][-1][0] is Place.PRESET
 
 
 def test_forbidden_in_toml(tmp_path: Path) -> None:

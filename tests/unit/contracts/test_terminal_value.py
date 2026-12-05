@@ -83,9 +83,12 @@ def test_policy_table() -> None:
     """5.6.13's table: an observed row takes `ret_observed` under every policy; an estimated
     or unobserved one `ret_policy` (E13 when null), 0, `ret_lo` or `ret_hi`. An unobserved
     row's null range is `ret_lo = -1`, `ret_hi = 0`; an estimated row's is E13 under the policy
-    that reads it. The policies are the 3.11 key's, no other."""
+    that reads it. The policies are the 3.11 key's, no other; the preset's `last_price` reads
+    no observed return, 0 for every status (#924 Decisions, 2)."""
     table = {"observed_then_policy": -0.3, "observed_only": 0.0, "lo": -0.6, "hi": -0.1}
-    assert set(table) == {p.value for p in contracts.DelistingPolicy}
+    assert set(table) | {"last_price"} == {p.value for p in contracts.DelistingPolicy}
+    for status in ("observed", "estimated", "unobserved"):
+        assert value(10, PLAIN, row(status, ret_observed=0.2), "last_price") == (151.30, X, C)
     for policy, r in table.items():
         assert value(10, PLAIN, row(ret_observed=0.2), policy) == (181.56, X, B)
         for status in ("estimated", "unobserved"):
