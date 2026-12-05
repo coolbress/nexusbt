@@ -108,8 +108,9 @@ def _sets(items: Sequence[str]) -> tuple[dict[str, dict[str, Any]], dict[str, An
 def scenarios_beside_preset(preset: str | None, sets: Sequence[str]) -> None:
     """E16 for `--scenarios` where the command line names the `zipline` preset, as `--preset`
     or by `--set` (#923 Decision 8)."""
-    named = preset or _sets(sets)[0].get("defaults", {}).get("preset")
-    if named == "zipline":
+    # `--set` is only looked through: what is wrong in it is said as before, after this
+    set_to = (_value(v) for k, _, v in (s.partition("=") for s in sets) if k == "defaults.preset")
+    if preset == "zipline" or "zipline" in set_to:
         _presets.refuse_scenarios("--scenarios")
 
 

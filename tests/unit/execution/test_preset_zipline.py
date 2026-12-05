@@ -465,11 +465,12 @@ def test_value_zipline_fixes_given_beside_it_E16(  # noqa: N802 - plan's name
                            rebalance=nx.daily(), portfolio=nx.top(2))  # fmt: skip
     with pytest.raises(ConfigError, match=r"leave scenarios out"):
         nx.backtest(strategy, preset="zipline", scenarios=["cost2x"])
-    for named in (["--preset", "zipline"], ["--set", "defaults.preset=zipline"]):
+    by_set = ["--set", "defaults.preset=zipline"]  # `--preset realistic` chooses none beside it
+    for named in (["--preset", "zipline"], by_set, ["--preset", "realistic", *by_set]):
         assert main(["backtest", "s.py", *named, "--scenarios", "cost2x"]) == 1
         assert "leave --scenarios out" in capsys.readouterr().err
     with pytest.raises(NotImplementedError, match="--scenarios: not built"):  # without it
-        main(["backtest", "s.py", "--scenarios", "cost2x"])
+        main(["backtest", "s.py", "--scenarios", "cost2x", "--set", "oops"])
     # A key the preset does not fix is taken beside it.
     other = settings(tmp_path, "", NAMED, (Place.CLI, {"execution": {"adv_window": 30}}))
     assert other.values["execution"]["adv_window"] == 30
