@@ -49,9 +49,9 @@ _PARITY_LATER = {
 def _runs_as_set(name: str, config: SimConfig) -> bool:
     """A knob away from its default that asks for what the loop does: a profile at no cost,
     or a cost knob of a profile the run does not use (5.6.8). Or a value of `_PARITY_LATER` in
-    a run that has the whole preset: its own knobs, which no key gives, and the close fill."""
-    whole = config.at == "close" and all(getattr(config, k) == v for k, v in ZIPLINE_ONLY.items())
-    if whole and name in _PARITY_LATER and getattr(config, name) == _PARITY_LATER[name]:
+    a run that has all of them, the preset's own knobs and the close fill."""
+    preset = ZIPLINE_ONLY | _PARITY_LATER | {"at": "close"}
+    if name in _PARITY_LATER and all(getattr(config, k) == v for k, v in preset.items()):
         return True
     profile = config.cost_profile
     if name == "cost_profile":

@@ -225,9 +225,11 @@ def account_events_table(orders: pa.Table, result: SimResult, view: MarketView,
     for seq, row in enumerate(found):
         moved = row["amount_minor"] if row["kind"] in _CASH else 0
         cash += moved
+        # 5.9.1: an obligation's. A fill is none, though the preset's may leave cash below 0.
+        short = moved < 0 and cash < 0 and row["kind"] != "fill_cash"
         row |= {"event_id": _id(sleeve, seq), "seq": seq, "sleeve_id": sleeve,
                 "currency": view.currency, "snapshot_id": view.snapshot_id,
-                "cash_after_minor": cash, "shortfall": moved < 0 and cash < 0,
+                "cash_after_minor": cash, "shortfall": short,
                 "qty_delta": row.get("qty_delta", 0)}  # fmt: skip
         if row["kind"] in _CASH and row.get("ts_known") is None:  # its amount: known as booked
             row["ts_known"] = row["ts_event"]

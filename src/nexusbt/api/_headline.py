@@ -40,7 +40,7 @@ CASH_BELOW_ZERO = "cash may go below 0 (parity preset)"
 
 def is_parity(sim: Mapping[str, Any]) -> bool:
     """Whether the run is the `zipline` preset's: only the preset names its fill model."""
-    return bool(sim["fill_model"] == "zipline-close-v1")
+    return bool(sim.get("fill_model") == "zipline-close-v1")
 
 
 def slippage_only(sim: Mapping[str, Any]) -> str:
