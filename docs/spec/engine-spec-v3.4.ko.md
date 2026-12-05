@@ -1138,7 +1138,7 @@ write: orders.to_csv("orders/{date}.csv")   apply to paper book: nx.fill(book, o
 | `[corporate_actions] bonus_shares_tradable` | str | `"at_pay_date"` | at_ex / at_pay_date | 11.4.3 |
 | `[corporate_actions] decimal_ratio` | str | `"exclude_instrument"` | exclude_instrument / require_exact / literal. 각각이 하는 일은 5.6.1이 정한다(기본 `exclude_instrument`, 사용자 결정 2026-10-29); require_exact = 그런 사건이 하나라도 실행 범위에 있으면 E13; literal은 매니페스트 `policies.corporate_actions`에 남는다 | |
 | `[delisting] unknown_inclusion` | str | `"conservative"` | conservative / error. 폐지 분배 포함 여부 모름(5.6.13): conservative = 슬리브 가치를 덜 만드는 해석 + E30, error = E13 | |
-| `[delisting] policy` | str | `"observed_then_policy"` | observed_then_policy / observed_only / lo / hi | Q18 |
+| `[delisting] policy` | str | `"observed_then_policy"` | observed_then_policy / observed_only / lo / hi / last_price (프리셋 `zipline`만의 값: 프리셋이 고정하고, 사람이 쓰는 어느 자리도 받지 않는다; 5.6.13, 5.6.15; 결정 2026-12-05, #924) | Q18 |
 | `[delisting] scenarios` | bool | true | | |
 | `[settlement] model` | str | `"immediate"` | 예약: v1은 immediate만 | SC-18, OQ-13 |
 | `[taxes] profile` | str | `"none"` | none / custom. custom이면 아래 `[taxes.groups.<이름>]`을 사용자가 적는다(수수료처럼 설정 파일에서; 엔진은 세율을 내장하지 않음). 5.6.11a | SC-17, OI-18 |
@@ -2056,11 +2056,11 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 - x 시작에: 그 종목 주문 `CANCELLED(delisted)`, 보유 제거, **종료 권리** 생성(숏이면 q < 0이라 **종료 의무** — 종료가치가 낮을수록 숏의 이익). 금액은 r(아래 표)이 무엇이냐에 따라 **세 기준** 중 하나다. 기준가 둘: `ref_units` = `ref_price` × Π(`ref_date` 뒤부터 x 전까지 효력이 생긴 **주식 수 단위 사건**(분할·역분할·주식배당·무상·병합)의 가격 계수 — 수량 단위만 맞춤), `ref*` = `ref_units` × Π(같은 구간 **현금 분배**의 가격 계수; 5.6.3 묵은 평가가와 같은 규칙). q는 그 단위의 보유(분할은 5.6.10이 이미 반영).
   - (a) **관측·포함**(r = `ret_observed`, `ret_observed_includes_distributions = true`): 종료 = `q·ref_units·(1 + r)` − (`last_trading_date` 뒤 그 종목에 이미 기입한 그 현금 분배 합, 같은 부호 규칙). 관측 수익률은 `ref_price` 대비이므로(TDS 5.13) 분배 계수를 곱하지 않고, 분배를 이미 기입했으면 그만큼 뺀다. 결과가 음수여도 자르지 않는다(포함 총액과 맞추는 데 필요).
   - (b) **관측·제외**(r = `ret_observed`, 플래그 false): 분배는 5.6.11대로 따로 기입하고 종료 = `q·ref_units·(1 + r)`(관측 금액은 분배를 뺀 값이므로 분배 계수를 **곱하지 않는다** — 곱하면 분배만큼 두 번 줄어듦).
-  - (c) **정책값**(r = `ret_policy`·`ret_lo`·`ret_hi`·`observed_only`의 0): 분배는 따로 기입하고 종료 = `q·ref*·(1 + r)`(분배 뒤 남은 자본이 정책의 기준).
+  - (c) **정책값**(r = `ret_policy`·`ret_lo`·`ret_hi`·`observed_only`와 `last_price`의 0): 분배는 따로 기입하고 종료 = `q·ref*·(1 + r)`(분배 뒤 남은 자본이 정책의 기준).
   - (d) **관측·포함 여부 모름**(플래그 null이고 `last_trading_date` 뒤 배당락 분배가 있음): 추측하지 않는다. `[delisting] unknown_inclusion = "conservative"`(기본)면 (a)·(b) 두 해석 가운데 **슬리브 가치를 덜 만드는 쪽**(롱 = 총 회수액이 작은 (a), 숏 = 갚을 총액이 큰 (b))을 쓰고 E30 건수 + 사건 `inclusion_assumed(conservative)`; 분배를 두 번 세는 일(v3.3의 "false로 봄": `r = 0`이면 151.00 + 151.30 = 302.30)은 롱에서 생기지 않는다. `"error"`면 그 보유·정답의 경제 계산을 E13으로 멈춘다(Sol 안을 옵션으로). 세 검토의 다수(Opus·Fable)가 "보수 쪽으로 진행 + 경고", Sol이 "멈춤"이라 기본은 다수안, 더 엄격한 쪽은 설정으로 둔다.
   - 그래서 관측 0(b)과 정책 `observed_only`의 0(c)은 분배가 있으면 다른 금액을 낸다. 의도다: 공급사 관측값은 마지막 거래 가격 기준이고, 정책은 남은 자본 기준이다.
 - **폐지 직전 분배는 한 번만**: `last_trading_date` 뒤 x 전에 배당락인 현금 분배(`cash_dividend`·`special_dividend`·`return_of_capital`)는 **배당락 때 알던 대로** 5.6.11의 권리·미수·지급 경로로 기입하고(사건 `distribution_in_terminal`은 (a)의 빼는 항 표시), 나중에 알게 된 포함 플래그(앎 시각 = `ts_value_available`)가 이미 기입한 분배를 소급해 지우지 않는다 — (a)의 빼는 항이 종료 금액을 맞춘다(덧붙이기만, INV-16; v3.1의 "포함이면 분배를 따로 기입하지 않음"은 배당락 때 아직 모르는 플래그로 과거를 다시 쓰게 했다). 칼럼이 null인데 그런 분배가 있으면 (d)(보수 쪽 + E30, TDS-A011 경고와 짝). LEAN#9819(청산 분배 15.10 + 묵은 가격 15.13으로 폐지 청산 → 두 번 셈)를 G-55로 막는다.
-- **금액을 아는 시각**: r이 `ret_observed`이면 그 금액은 `ts_value_available`(null이면 `ts_exit_known`, 그것도 null이면 x의 `ts_open`, TDS 5.13)에 알게 된다. 그 전까지 종료 권리는 **금액 모르는 권리**(배당 대기와 같은 경로: `decision_value` 제외, `nav_economic`에만 사후 금액)이고, 공개 시각이 지난 첫 세션 시작에 미수금이 된다. r이 정책값(`ret_policy`·`ret_lo`·`ret_hi`·`observed_only`의 0)이면 그 값은 엔진 정책이 x에 정하므로 x 시작부터 금액 아는 미수금이다. 지급 = `max(pay_date, 금액 공개 뒤 첫 세션)`(pay_date가 없거나 x보다 이르면 x 이후 첫 가능한 세션). 그 세션이 x이면 그 금액은 x의 (d)에서 지급하므로(5.6.3 (1)), 그 세션 시작부터 현금이다 (주인, 2026-11-30, #916).
+- **금액을 아는 시각**: r이 `ret_observed`이면 그 금액은 `ts_value_available`(null이면 `ts_exit_known`, 그것도 null이면 x의 `ts_open`, TDS 5.13)에 알게 된다. 그 전까지 종료 권리는 **금액 모르는 권리**(배당 대기와 같은 경로: `decision_value` 제외, `nav_economic`에만 사후 금액)이고, 공개 시각이 지난 첫 세션 시작에 미수금이 된다. r이 정책값(`ret_policy`·`ret_lo`·`ret_hi`·`observed_only`와 `last_price`의 0)이면 그 값은 엔진 정책이 x에 정하므로 x 시작부터 금액 아는 미수금이다. 지급 = `max(pay_date, 금액 공개 뒤 첫 세션)`(pay_date가 없거나 x보다 이르면 x 이후 첫 가능한 세션). 그 세션이 x이면 그 금액은 x의 (d)에서 지급하므로(5.6.3 (1)), 그 세션 시작부터 현금이다 (주인, 2026-11-30, #916).
 - 금액을 알게 되는 순간 또는 그 뒤의 첫 평가 세션(정책값이면 x의 시작)은 `survivorship.parquet`에서 그 금액을 기준 통화로 바꾸는 환율의 세션이기도 하다. 단, 관측 없는 종료는 그 연도 마지막 평가에서 바꾼다(5.9.1, #407); 장부는 여전히 슬리브 통화의 최소 단위로 기록하고 평가에서만 환산한다(INV-06, 5.6.9).
 - 시험 G-42: 10월 폐지 + 12월 회수 공개 행을 스냅숏에 덧붙여도 10·11월 판단의 `targets`·`orders`가 바이트 같다(P-FUT의 고정 사례).
 
@@ -2070,8 +2070,10 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 | `observed_only` | `ret_observed` | 0 (마지막 가격) |
 | `lo` | `ret_observed` | `ret_lo` |
 | `hi` | `ret_observed` | `ret_hi` |
+| `last_price` (프리셋 `zipline`만의 값, 5.6.15) | 0 (마지막 가격) | 0 (마지막 가격) |
 
-- `observed`인 줄의 `ret_observed`가 null이면 어느 `policy`에서든 그 보유의 경제 계산을 E13으로 멈춘다: 관측된 줄을 그 수익률 없이 읽는 정책은 없다 [#907 결정].
+- `last_price`는 다른 엔진의 규칙을 따른다: 보유한 상장폐지는 `exit_value_status`와 관계없이 모두 마지막 가격으로 정리하고, (c)는 포함 플래그를 읽지 않으므로 그 플래그도 필요 없다. 예: 100주, 마지막 종가 800,800, 관측 퇴장 +26.1%이면 `last_price`는 80,080,000, `observed_only`는 100,980,880. 현실 모형이 아니다; 사람이 쓰는 어느 자리도 받지 않는다(3.11) (결정 2026-12-05, #924).
+- `observed`인 줄의 `ret_observed`가 null이면 그 수익률을 읽는 어느 `policy`에서든(`last_price`는 읽지 않는다) 그 보유의 경제 계산을 E13으로 멈춘다: 관측된 줄을 그 수익률 없이 읽는 정책은 없다 [#907 결정].
 - `estimated`인 줄의 `ret_lo`나 `ret_hi`가 null이면 그 칼럼을 읽는 정책에서(`lo`는 `ret_lo`, `hi`는 `ret_hi`) 그 보유의 경제 계산을 E13으로 멈춘다: 아래의 `unobserved` 줄에 가정하는 범위를, 생산자가 값을 줬어야 할 자리에 넣지 않는다 [#907 결정].
 - **null인 범위** [#705 결정 8; #737]: `unobserved`인 줄은 `ret_lo`, `ret_hi`, `policy_id`를 null로 둘 수 있고(TDS 5.13), F-13이 메모리에서 짓는 사건(4.5)도 똑같이 null로 둔다; 엔진은 둘을 똑같이 읽는다. 그때 엔진은 `ret_lo = −1`(전부 잃음)과 `ret_hi = 0`을 가정하고, (c)에서 그것은 `ref_price`가 아니라 분배 뒤 남은 자본인 종료가치 `q·ref*`이다. 정책 `lo`와 `hi`, 시나리오 `delist_lo`와 `delist_hi`, `short_exit_estimate`가 이 값을 쓰고, 결과의 꼬리표는 그 퇴장들의 범위가 생산자의 것이 아니라 엔진의 가정이라고 말한다. 두 값은 한계가 아니라 시나리오다: `ref*`보다 높은 대가는 그 밖에 있다. 전형적인 결과의 추정도 아니다: 빠진 폐지 수익을 0으로 읽을 수 없어서 둔, 가정한 범위의 두 끝이다 [Shumway (1997), "The Delisting Bias in CRSP Data", Journal of Finance 52(1); Shumway and Warther (1999), "The Delisting Bias in CRSP's Nasdaq Data and Its Implications for the Size Effect", Journal of Finance 54(6); 그들의 대체값은 쓰지 않는다]. `observed_then_policy`에서는 그런 보유가 위와 같이 E13이다.
 
@@ -2080,7 +2082,7 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 - 숏 보유의 금액 모르는 종료 의무는 `decision_value`에서 규칙 추정 `short_exit_estimate = q·ref*·(1 + max(ret_hi, 0))`으로 잡고, `nav_economic`에서는 사후 금액으로 바꾼다(5.6.9).
 - 시나리오 `delist_lo`·`delist_hi`(기본 시나리오에 포함)는 `lo`, `hi` 정책으로 같은 목표를 다시 돌려 CAGR 범위를 보고한다. 정책 id(`policy_id`)와 사용 건수를 매니페스트에 남긴다.
 - **끝을 모르는 보유** [#705 G; #737]: 보유한 종목의 봉이 패키지 끝까지 `missing` 줄로 끝나고 `last_session`도 `delisted_on`도 없으면(TDS 5.5), 기본 실행은 그 종목을 다른 낡은 평가처럼 실행 끝까지 마지막 유효 종가로 평가한다(20세션 뒤 E25). 엔진은 그 종목의 상장폐지를 가정하지 않고, 결과의 꼬리표는 그런 보유를 세어 그 퇴장을 모른다고 말하며, 실행의 첫 화면은 NAV 옆에 `delist_lo`부터 `delist_hi`까지의 범위를 보인다(3.8, "end unknown" 줄), 기본 평가는 그대로 [#725 결정 245]; `survivorship.parquet`의 칼럼은 그대로다(그런 보유는 상장폐지가 아님). 시나리오 `delist_lo`·`delist_hi`는 그런 보유를 범위에 넣는다: `delist_hi`는 기본 실행처럼 마지막 유효 종가를 두고, `delist_lo`는 마지막 유효 종가 다음 세션부터 0으로 평가한다(위 표의 정책 값 −1, `ref*`는 그 종가). 그 세션은 하한 시나리오 안의 가정, 곧 "그때 떠났다면"이고 상장폐지가 아니다: 엔진은 그것을 어느 패키지에도 쓰지 않고 어느 기본 실행에서도 가정하지 않는다. "도구는 상장폐지를 지어내지 않는다"가 막는 것은 자료에 상장폐지를 써 넣는 것과 기본 실행에서 그것을 가정하는 것이고, 시나리오의 "만약"은 그 어느 것도 아니다.
-- **정책값과 합병을 만들기 전까지** (주인, 2026-11-30, #916): `exit_value_status`가 `estimated`인 보유 종목의 상장폐지는 `unobserved`처럼 어떤 `policy`에서도, 그 줄들의 null 열에 대한 위의 E13 대신에 E18로 멈춘다: 표가 정책값을 줄 자리에서, 정책값이 만들어지기 전까지 엔진은 하나를 고르지 않는다. 보유 종목에서 효력이 생기는 `cash_merger`(5.6.12)는 E18로 멈춘다; 보유하지 않은 종목에서 효력이 생기는 것은 멈출 이유가 아니고, 그때 그 종목의 걸린 주문은 `CANCELLED(merged)`가 된다 (주인, 2026-11-30, #916).
+- **정책값과 합병을 만들기 전까지** (주인, 2026-11-30, #916): `exit_value_status`가 `estimated`인 보유 종목의 상장폐지는 `unobserved`처럼 어떤 `policy`에서도, 그 줄들의 null 열에 대한 위의 E13 대신에 E18로 멈춘다: 표가 정책값을 줄 자리에서, 정책값이 만들어지기 전까지 엔진은 하나를 고르지 않는다. 프리셋의 `last_price`는 예외다: 정책값이 필요 없고, 그 아래서 그런 보유는 마지막 가격으로 정리된다(결정 2026-12-05, #924). 보유 종목에서 효력이 생기는 `cash_merger`(5.6.12)는 E18로 멈춘다; 보유하지 않은 종목에서 효력이 생기는 것은 멈출 이유가 아니고, 그때 그 종목의 걸린 주문은 `CANCELLED(merged)`가 된다 (주인, 2026-11-30, #916).
 
 #### 5.6.14 실행 끝 [11.4.1]
 마지막 세션 종가 평가 뒤 멈춘다. 강제 청산 없음. 남은 주문(`final_open_orders`)과 미지급 미수금을 `metrics.json`에 적는다. 남은 것은 최상위에 `metrics`와 나란히 목록으로 적는다: `final_open_orders`; `unpaid_receivables`(아직 갚지 않은 지급 의무는 금액이 음수인 줄, 금액 0인 미수금도 한 줄); `pending_entitlements`(각 줄은 종목, 이벤트 종류, 수량, 빈 금액; `decision_value`는 이를 뺀다, 5.6.9): 금액을 모르는 권리(5.6.1)와, 조건을 아직 기다리는 이벤트(5.3.3a (4)) 가운데 효력 세션이 실행 안에 있고 그 세션이 시작할 때 그 종목을 보유했던 것. 적는 종류: `split`, `reverse_split`, `capital_reduction`, `stock_dividend`, `bonus_issue`, `spinoff`, `stock_merger`, `mixed_merger`, 그리고 무엇을 가져오는지 엔진이 모르는 `other`와 `exchange_offer`. 여기에 적지 않는 것: 현금 분배(위의 줄이 따로 있다), `affects = none`인 이벤트, 기본값 `rights = "lapse"`에서 보유를 바꾸지 않고 아무것도 가져오지 않는 `rights_issue`(5.6.12). `cash_merger`, `name_change`, `par_change`를 비롯해 다른 종류는 적지 않는다. 그런 줄의 수량은 이벤트의 효력 세션이 시작할 때 계좌가 가진 수량이며, 같은 종목의 앞선 주식 이벤트가 늦게 반영된 경우에도 그렇다: 목록은 다시 환산하지 않는다. 지급일은 지급하는 세션의 날짜로 적고(세션이 아닌 지급일은 다음 세션에 지급한다, 5.6.11), 달력에 그런 세션이 없으면 비운다(주인, 2026-12-01, #919).
@@ -2097,7 +2099,7 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 | 거래 가능 | 거래량 0만 막음. 정지·상하한 규칙 끔 |
 | 현금 | 음수 허용(zipline은 현금 제약 없음) |
 | 수량 | `order_target_percent`와 같이 판단 시점 종가로 `int(목표 가치/가격)`(0 쪽으로 자름; 부호 있는 숏 목표도 0 쪽으로) |
-| 상장폐지 | 마지막 가격으로 정리(`observed_only`와 같음) |
+| 상장폐지 | `exit_value_status`와 관계없이 마지막 가격으로 정리: `[delisting] policy = last_price`(5.6.13; 결정 2026-12-05, #924) |
 | 지정가·손절 발동·체결 | zipline 3.2.1 방식: 그 봉의 **종가 하나**로 발동을 판단하고(`check_triggers(close)`), 체결 가격은 종가에 슬리피지(`fill_rule = zipline_close`) [고정판 태그 3.2.1 `finance/slippage.py` 169·184행에서 발동 판단 가격 = `data.current(asset, "close")` 확인(2026-10-29); 체결 가격 쪽은 아직 추 — T3.15b가 `finance/execution.py`·`finance/order.py`(발동 상태)·`finance/slippage.py`를 고정판 3.2.1에서 읽고 이 줄을 확정하거나 고친다; 3자 검토는 upstream main에서 같은 방향을 확인했으나 고정판 증거를 대신하지 않는다; OQ-9] |
 | 체결 기록 | `fill_resolution = "1d"`, `fill_rule = zipline_close` |
 | 배당 | 배당락 권리, 지급일 현금, 원천징수 0 |
@@ -3862,7 +3864,7 @@ v1 명세의 O1~O11, 청사진 OQ-1~OQ-15, TDS Q1~Q16을 하나로 모았고, v3
 | `unsupported` | `fail` | `fail` | `[corporate_actions] unsupported` | 5.6.12 |
 | `bonus_shares_tradable` | `at_pay_date` | `at_ex` | `[corporate_actions] bonus_shares_tradable` | 5.6.10 |
 | `decimal_ratio` | `exclude_instrument` | – | `[corporate_actions] decimal_ratio` | 5.6.1, 5.6.10 |
-| `delisting_policy` | `observed_then_policy` | `observed_only` | `[delisting] policy` | 5.6.13 |
+| `delisting_policy` | `observed_then_policy` | `last_price` | `[delisting] policy` | 5.6.13 |
 | `unknown_inclusion` | `conservative` | – | `[delisting] unknown_inclusion` | 5.6.13 |
 | `scenarios` | gross(= cost0x, 한 번), cost2x, delist_lo, delist_hi; 실행에 `ca_unverified_exit`가 있으면 ca_exit_lo(ca_exit_hi = 기본 실행) [#150] | 끔 | `backtest(scenarios=)` | 3.8 |
 | `market_rules` | 시장마다 팩 판(`KR@1`, `US@1`) 또는 `untested` | 같음 | `[markets] allow_untested` | 4.7 |

@@ -43,7 +43,7 @@ ZIPLINE: Mapping[str, Any] = {
     "costs.profile": "per_share(0.001)",  # charged from T3.8
     "costs.sensitivity": [],
     "delisting.scenarios": False,
-    "delisting.policy": DelistingPolicy.OBSERVED_ONLY,
+    "delisting.policy": DelistingPolicy.LAST_PRICE,  # its own value (#924 Decisions, 2)
     "dividends.withholding": 0.0,
     "corporate_actions.rights": RightsPolicy.LAPSE,
     "corporate_actions.unsupported": UnsupportedPolicy.FAIL,

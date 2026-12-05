@@ -112,7 +112,7 @@ KNOBS: tuple[tuple[str, str, str, str, str], ...] = (
      "[corporate_actions] bonus_shares_tradable", "5.6.10"),
     ("decimal_ratio", "exclude_instrument", DASH, "[corporate_actions] decimal_ratio",
      "5.6.1, 5.6.10"),
-    ("delisting_policy", "observed_then_policy", "observed_only", "[delisting] policy", "5.6.13"),
+    ("delisting_policy", "observed_then_policy", "last_price", "[delisting] policy", "5.6.13"),
     ("unknown_inclusion", "conservative", DASH, "[delisting] unknown_inclusion", "5.6.13"),
     ("scenarios", "gross (= cost0x, once), cost2x, delist_lo, delist_hi; ca_exit_lo (ca_exit_hi"
      " = the base run) when the run has a ca_unverified_exit [#150]", "off",

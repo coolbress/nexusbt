@@ -92,18 +92,23 @@ def test_show_strategy_prints_its_decision_dates_monthly_and_daily() -> None:
 def test_show_terminal_value_prints_each_policy_of_the_table() -> None:
     """T2.7a's "Done means" (#907): for a held delisting of synthetic small, the amount,
     `ts_known` and basis under each policy of 5.6.13's table: an observed one the same under
-    all four, an estimated one `ret_policy`, 0, `ret_lo` and `ret_hi` of its reference price."""
+    the first four, an estimated one `ret_policy`, 0, `ret_lo` and `ret_hi` of its reference
+    price, and the preset's `last_price` 0 for both."""
     command = [sys.executable, str(ROOT / "examples" / "dev" / "show_terminal_value.py")]
     done = subprocess.run(command, capture_output=True, text=True, check=True)  # noqa: S603
     blocks = [block.splitlines() for block in done.stdout.strip().split("\n\n")]
     assert [block[0].split()[1] for block in blocks] == ["observed", "estimated", "unobserved"]
-    policies = ["observed_then_policy", "observed_only", "lo", "hi"]
+    policies = ["observed_then_policy", "observed_only", "lo", "hi", "last_price"]
     for block in blocks:
         assert [line.split()[0] for line in block[1:]] == policies
         assert all("ts_known 2019-" in line for line in block[1:])
     observed, estimated = ([line.split() for line in block[1:]] for block in blocks[:2])
-    assert {(cells[2], cells[-1]) for cells in observed} == {("100980880.00", "observed_exclusive")}
-    amounts = ["10222605.00", "19350000.00", "0.00", "19350000.00"]  # of 100 x 193500
+    assert {(cells[2], cells[-1]) for cells in observed[:4]} == {
+        ("100980880.00", "observed_exclusive")
+    }
+    # the preset's `last_price` reads no observed return: 100 x 800800 (#924 Decisions, 2)
+    assert (observed[4][2], observed[4][-1]) == ("80080000.00", "policy")
+    amounts = ["10222605.00", "19350000.00", "0.00", "19350000.00", "19350000.00"]  # 100 x 193500
     assert [cells[2] for cells in estimated] == amounts
     assert {cells[-1] for cells in estimated} == {"policy"}
 
