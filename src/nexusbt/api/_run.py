@@ -21,6 +21,7 @@ from nexusbt import api
 from nexusbt.accounting import AccountState
 from nexusbt.api import _backtest, _inputs, _orders, _record, _rerun
 from nexusbt.api._daily import daily_table
+from nexusbt.api._headline import is_parity
 from nexusbt.api._prepare import prepare
 from nexusbt.api._tables import account_events_table, decisions_table, orders_table
 from nexusbt.artifacts._tables import ACCOUNT_EVENTS_KEY, DAILY_KEY, DECISIONS_KEY, ORDERS_KEY
@@ -91,8 +92,6 @@ def run_backtest(
     how: dict[str, Any] = {"place": place, "also": also} if command else {}  # else as before
     got = prepare(strategy, given, params, **how)
     config, opened, market, grid = got.config, got.snapshot, got.market, got.grid
-    if config.values["defaults"]["preset"] == "zipline":  # its values resolve; no run yet
-        raise NotImplementedError("the zipline preset's first screen: T3.15a")
     check_lots(opened, market, grid.start, grid.end)  # E13 before the run (Decisions, 37)
     check_pay_dates(opened, market)  # E18 before the run (Decision 48)
     if entry is None:
@@ -139,7 +138,8 @@ def run_backtest(
         table = found.table
         txn.write_table("targets", table, value_sha256=table_value_hash(table, _TARGET_KEY))
         ids = found.coverage["decision_id"].to_pylist()
-        orders = orders_table(result, view, calendar, grid, ids, start)
+        rule = "zipline_close" if is_parity(got.sim) else "close"  # 5.6.15's fill record
+        orders = orders_table(result, view, calendar, grid, ids, start, rule)
         txn.write_table("orders", orders, value_sha256=table_value_hash(orders, ORDERS_KEY))
         sleeve = ids[0].split(":")[0] if ids else market  # `{sleeve}:{YYYYMMDD}:{clock}`
         events = account_events_table(orders, result, view, calendar, sleeve, start)

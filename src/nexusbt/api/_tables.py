@@ -80,7 +80,8 @@ def decisions_table(grid: DecisionGrid, snapshot_id: str, semantic_hash: str,
 
 
 def orders_table(result: SimResult, view: MarketView, calendar: Calendar, grid: DecisionGrid,
-                 decision_ids: Sequence[str], initial: AccountState) -> pa.Table:  # fmt: skip
+                 decision_ids: Sequence[str], initial: AccountState,
+                 close_rule: str = "close") -> pa.Table:  # fmt: skip
     """The run's order events in the order they happened: by session, then phase, then as the
     loop made them; an order's `created` row is the last of its decision's phase, after the
     older orders it replaced were cancelled (5.6.3 (7))."""
@@ -123,7 +124,7 @@ def orders_table(result: SimResult, view: MarketView, calendar: Calendar, grid: 
                 row |= {"decision_id": decided[day]}
                 key = decided[day]
             else:
-                row |= _order(s, event, made[event.order_seq], view, t, phase)
+                row |= _order(s, event, made[event.order_seq], view, t, phase, close_rule)
                 key = str(row["order_id"])
             row["sleeve_id"] = str(row["decision_id"]).split(":")[0]
             row["event_id"] = _id(key, seen[key])
@@ -133,7 +134,7 @@ def orders_table(result: SimResult, view: MarketView, calendar: Calendar, grid: 
 
 
 def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketView,
-           t: int, phase: Phase) -> dict[str, Any]:  # fmt: skip
+           t: int, phase: Phase, close_rule: str) -> dict[str, Any]:  # fmt: skip
     """The cells of an event of order `event.order_seq`: the order's own, its quantities after
     the event, and a fill's record (5.6.4 "Fill record"), whose rule is its phase's; no cost
     is booked yet (#841)."""
@@ -165,7 +166,7 @@ def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketVie
         **dict.fromkeys(("commission_minor", "tax_minor", "spread_cost_minor",
                          "impact_cost_minor", "other_cost_minor", "provisional_cost_minor"), 0),
         "cost_unrounded": 0.0, "fill_resolution": "1d",
-        "fill_rule": {Phase.OPEN: "open", Phase.CLOSE_FILL: "close"}[phase],
+        "fill_rule": {Phase.OPEN: "open", Phase.CLOSE_FILL: close_rule}[phase],
         "arrival_price": arrival,
         "slip_vs_decision_bps": _slip(side, event.price, decision_price),
         "slip_vs_arrival_bps": _slip(side, event.price, arrival),
@@ -224,9 +225,11 @@ def account_events_table(orders: pa.Table, result: SimResult, view: MarketView,
     for seq, row in enumerate(found):
         moved = row["amount_minor"] if row["kind"] in _CASH else 0
         cash += moved
+        # 5.9.1: an obligation's. A fill is none, though the preset's may leave cash below 0.
+        short = moved < 0 and cash < 0 and row["kind"] != "fill_cash"
         row |= {"event_id": _id(sleeve, seq), "seq": seq, "sleeve_id": sleeve,
                 "currency": view.currency, "snapshot_id": view.snapshot_id,
-                "cash_after_minor": cash, "shortfall": moved < 0 and cash < 0,
+                "cash_after_minor": cash, "shortfall": short,
                 "qty_delta": row.get("qty_delta", 0)}  # fmt: skip
         if row["kind"] in _CASH and row.get("ts_known") is None:  # its amount: known as booked
             row["ts_known"] = row["ts_event"]

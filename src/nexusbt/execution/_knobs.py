@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from nexusbt.contracts import CapabilityError, CostProfilePolicy
@@ -35,11 +35,24 @@ ZIPLINE_ONLY = {
 _REALISTIC_ONLY = frozenset({"impact_y", "impact_a2", "impact_a3", "spread_estimator",
                              "min_half_spread_bps", "max_half_spread_bps"})  # fmt: skip
 _PROVISIONAL_ONLY = frozenset({"provisional_bps", "provisional_table"})
+#: The preset's values of knobs the loop does not read: its commission and same-bar volume cap
+#: act once T3.8 and T3.5b are in (5.6.15), and the rest switch off or name what does not run.
+_PARITY_LATER = {
+    "fill_model": ZIPLINE_ONLY["fill_model"], "max_participation": 0.10,
+    "capacity_basis": "same_bar_volume", "cash_allocation": "none",
+    "cost_profile": "per_share(0.001)", "cost_sensitivity": (), "scenarios": "off",
+    "exits": "none", "price_grid": "off", "money_rounding_rules": "half_up", "shorting": True,
+    "max_gross": "none", "max_net": "none", "collateral_ratio": "none", "short_bans": "off",
+}  # fmt: skip
 
 
 def _runs_as_set(name: str, config: SimConfig) -> bool:
     """A knob away from its default that asks for what the loop does: a profile at no cost,
-    or a cost knob of a profile the run does not use (5.6.8)."""
+    or a cost knob of a profile the run does not use (5.6.8). Or a value of `_PARITY_LATER` in
+    a run that has all of them, the preset's own knobs and the close fill."""
+    preset = ZIPLINE_ONLY | _PARITY_LATER | {"at": "close"}
+    if name in _PARITY_LATER and all(getattr(config, k) == v for k, v in preset.items()):
+        return True
     profile = config.cost_profile
     if name == "cost_profile":
         return profile in (CostProfilePolicy.PROVISIONAL, CostProfilePolicy.NONE)
@@ -156,17 +169,14 @@ _MARKET_ONLY = frozenset({"order_type"})
 
 
 def refuse_unapplied(
-    config: SimConfig, *, thin: bool = False, also: Sequence[tuple[str, str]] = (),
-    preset: Collection[str] = (),
-) -> None:  # fmt: skip
+    config: SimConfig, *, thin: bool = False, also: Sequence[tuple[str, str]] = ()
+) -> None:
     """E18 before the run where a knob the loop does not read is set away from its default to
     a value that asks for other than what the loop does, naming every such knob at once with
     its value and its default (#918 Decisions, 2 and 3). `thin` is a thin backtest's, which
     names a limit order too, and `also` the other requests it does not
-    do, as (name, line): they are in the same E18 (#919 Decision 46). `preset` names the knobs
-    a preset set, which no other place can have: its commission and same-bar volume cap act
-    once T3.8 and T3.5b are in (5.6.15)."""
-    held = (APPLIED - _MARKET_ONLY if thin else APPLIED) | set(preset)
+    do, as (name, line): they are in the same E18 (#919 Decision 46)."""
+    held = APPLIED - _MARKET_ONLY if thin else APPLIED
     off = [(f.name, getattr(config, f.name), f.default) for f in dataclasses.fields(config)
            if f.name not in held and getattr(config, f.name) != f.default
            and not _runs_as_set(f.name, config)]  # fmt: skip

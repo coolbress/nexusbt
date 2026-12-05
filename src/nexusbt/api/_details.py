@@ -16,7 +16,9 @@ from nexusbt.api._headline import (
     UNDER_ONE_YEAR,
     _name,
     _row,
+    is_parity,
     not_built_places,
+    slippage_only,
     under_a_year,
 )
 from nexusbt.api._text import count, decimals, figure, money, pct
@@ -104,7 +106,10 @@ def _assumptions(manifest: Mapping[str, Any]) -> str:
     own = [cash, "dividends pre-withholding", tax, "immediate settlement", "no fill cap"]
     gross = f"gross {_later('gross')}"
     said = manifest["assumptions"]
-    extra = [s for s in said if s not in _OWN and not s.startswith(_CASH_RATE)]
+    sim = manifest["sim_config"]
+    # a preset run's cash sentence is not among `_OWN`, so it prints here (#923 Decision 2)
+    own_too = {slippage_only(sim)} if is_parity(sim) else set()
+    extra = [s for s in said if s not in _OWN | own_too and not s.startswith(_CASH_RATE)]
     return "assumptions  " + " · ".join([*own, gross, *extra])
 
 

@@ -7,6 +7,8 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+import subprocess
+import sys
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -36,6 +38,7 @@ from nexusbt.contracts import (
 from nexusbt.data import CapabilityRequest, DataConfig, Snapshot, market_view, open_snapshot
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution._feed import Feed
+from nexusbt.execution._knobs import ZIPLINE_ONLY, refuse_unapplied
 from nexusbt.execution._sizing import target_shares, truncated_shares
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.hash import write_hashes
@@ -388,9 +391,10 @@ def test_knobs_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert got.fields["scenarios"] == {"run": False, "value": "off", "place": "preset"}
     # True, which cannot be told from none written, and False ask for no name (Decision 8).
     for asked in (True, False):
-        with pytest.raises(NotImplementedError, match="first screen"):
-            nx.backtest(strategy, scenarios=asked, preset="zipline", snapshot=str(root),
-                        start="2020-01-06", end="2020-01-10")  # fmt: skip
+        ran = nx.backtest(strategy, scenarios=asked, preset="zipline", snapshot=str(root),
+                          start="2020-01-06", end="2020-01-10")  # fmt: skip
+        assert ran.manifest is not None
+        assert ran.manifest["scenarios"] == {"run": False, "value": "off", "place": "preset"}
 
 
 def test_forbidden_in_toml(tmp_path: Path) -> None:
@@ -474,6 +478,63 @@ def test_value_zipline_fixes_given_beside_it_E16(  # noqa: N802 - plan's name
     # A key the preset does not fix is taken beside it.
     other = settings(tmp_path, "", NAMED, (Place.CLI, {"execution": {"adv_window": 30}}))
     assert other.values["execution"]["adv_window"] == 30
+
+
+def test_a_preset_run_from_the_command_line_says_what_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    root = make_snapshot(tmp_path / "data", preset="tiny", markets=("KR",))
+    (tmp_path / "strat.py").write_text(
+        "import nexusbt as nx\nstrategy = nx.Strategy(universe=nx.universe('KR'),"
+        " signal=nx.Price.close.latest,\n    rebalance=nx.daily(), portfolio=nx.top(2))\n",
+        encoding="utf-8")  # fmt: skip
+    asked = ["backtest", "strat.py", "--preset", "zipline", "--full", "--set",
+             f"data.path={root}", "--start", "2020-01-06", "--end", "2020-03-31"]  # fmt: skip
+    # in a process of its own, as the command is: `rerun` below then finds its modules
+    script = f"import sys\nfrom nexusbt.cli.main import main\nsys.exit(main({asked!r}))\n"
+    (tmp_path / "go.py").write_text(script, encoding="utf-8")
+    made = subprocess.run([sys.executable, "go.py"], capture_output=True, text=True, check=True)
+    assert "Traceback" not in made.stderr
+    shown = made.stdout
+    lines, run_id = shown.splitlines(), shown.split()[-1]
+    assert lines[2] == "parity preset (not a realistic model)"  # 5.6.15's report header
+    costs = next(line for line in lines if line.startswith("costs "))
+    assert costs.startswith(
+        "costs     slippage 5 bp · no commission and no statutory charges included · turnover "
+    )
+    for untrue in ("no costs", "longs fully cash-funded"):
+        assert untrue not in shown
+    assert "assumed   market at next close · " in shown
+    assumed = next(line for line in lines if line.startswith("assumptions "))
+    assert assumed.endswith(" · cash may go below 0 (parity preset)")
+    folder = tmp_path / "runs" / run_id
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["policies"]["fill_model"] == "zipline-close-v1"
+    assert "cash may go below 0 (parity preset)" in manifest["assumptions"]
+    assert "no costs and no statutory charges included" not in manifest["assumptions"]
+    rows = pq.read_table(folder / "orders.parquet").to_pylist()
+    fills = [r for r in rows if r["event_kind"] == "fill"]
+    assert {r["fill_rule"] for r in fills} == {"zipline_close"}
+    for r in fills:  # the close of a session after the decision's
+        assert r["session_date"].strftime("%Y%m%d") > r["decision_id"].split(":")[1]
+    events = pq.read_table(folder / "account_events.parquet").to_pylist()
+    below = [e for e in events if e["kind"] == "fill_cash" and e["cash_after_minor"] < 0]
+    assert below  # all the capital is targeted and 5 bp comes on top
+    assert not any(e["shortfall"] for e in events)  # a fill is no obligation (5.9.1)
+    assert main(["rerun", run_id]) == 0
+    assert "outputs identical" in capsys.readouterr().out
+
+
+def test_the_presets_later_knobs_pass_only_with_the_whole_preset() -> None:
+    for alone in ({"fill_model": "zipline-close-v1"}, {"shorting": True},
+                  {"cost_profile": "per_share(0.001)"}):  # fmt: skip
+        with pytest.raises(CapabilityError, match=next(iter(alone))):
+            refuse_unapplied(replace(SimConfig(), **alone))
+    # the preset's own knobs and the close fill are not the whole of it
+    own: dict[str, Any] = dict(ZIPLINE_ONLY)
+    with pytest.raises(CapabilityError, match="fill_model"):
+        refuse_unapplied(replace(SimConfig(at=ExecutionAtPolicy.CLOSE), **own))
 
 
 def test_an_unknown_rounding_is_refused() -> None:
