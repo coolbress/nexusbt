@@ -2,8 +2,10 @@
 
 Writes the CI fixture, synthetic `small` with prices to 3 decimals (4.8 (5a)), through the
 engine's own environment; ingests a zipline bundle per market; and leaves for
-`tests/parity_compare` the bars zipline reads back (`readback-<market>.parquet`) and
-`manifest.json`, under `.scratch/parity/<fixture>/`.
+`tests/parity_compare` the bars zipline reads back (`readback-<market>.parquet`), each asset's
+`auto_close_date` as zipline reads it (`assets-<market>.parquet`) and
+`manifest.json`, with the instruments each market's L2 comparison leaves out
+(`parity.universe`), under `.scratch/parity/<fixture>/`.
 """
 
 from __future__ import annotations
@@ -22,8 +24,9 @@ from importlib.metadata import version
 from pathlib import Path
 
 import pandas as pd
+from zipline.data import bundles
 
-from parity import l1
+from parity import l1, universe
 from parity.bundle import BUNDLES, CALENDARS, make_bundle, reader
 
 ROOT = Path(__file__).resolve().parents[3]  # the repository
@@ -70,7 +73,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         long = long.reset_index().dropna(subset=["close"])
         long.insert(0, "instrument_id", long.pop("sid").map(sids))
         long.to_parquet(out / f"readback-{market}.parquet", index=False)
-        markets[market] = {"bundle": name, "scaled": BUNDLES[name].scales}
+        assets = bundles.load(name).asset_finder.retrieve_all(sorted(sids))
+        pd.DataFrame({"instrument_id": [sids[a.sid] for a in assets],
+                      "auto_close_date": [a.auto_close_date for a in assets]}
+                     ).to_parquet(out / f"assets-{market}.parquet", index=False)  # fmt: skip
+        markets[market] = {"bundle": name, "scaled": BUNDLES[name].scales,
+                           "left_out": universe.left_out(snapshot, market)}  # fmt: skip
         split = make_bundle(snapshot, market, dividends=False)
         total = l1.run(name, l1.total_cases(market), market)
         found = total.merge(l1.run(split, l1.split_cases(market), market),
