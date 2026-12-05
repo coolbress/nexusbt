@@ -237,6 +237,20 @@ def _axis(
     return ids, listed[meets], delisted[meets], known, ended[meets]
 
 
+def listed_at(
+    manifest: Manifest, market: str, sessions: NDArray[np.datetime64]
+) -> tuple[tuple[str, ...], NDArray[np.bool_]]:
+    """The instruments `market` lists in `sessions` (ascending), and per session and instrument
+    whether it is listed then (3.6: `listed_on <= session <= last_session`; `delisted_on` ends
+    the listing as it ends a block's columns). No bar is read."""
+    given = np.asarray(sessions, dtype="datetime64[D]")
+    ids, listed, delisted, _, ended = _axis(
+        manifest, needed(manifest.data, "instruments"), market, given
+    )
+    day = given[:, None]
+    return ids, (listed[None, :] <= day) & ~(delisted[None, :] < day) & ~(ended[None, :] < day)
+
+
 def _unreadable(
     manifest: Manifest, bars: Mapping[str, Any], path: str, failed: OSError
 ) -> SnapshotError:

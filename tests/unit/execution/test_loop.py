@@ -144,10 +144,9 @@ def test_phase_order_skeleton() -> None:
         with pytest.raises(NotImplementedError, match="limit, stop and exit orders"):
             step_session(other, decided, config)
     short = session(1, [100, 50], [100, 50], weight=[-0.5, 0])
-    asked = (decided, replace(config, order_type=OrderTypePolicy.LIMIT)), (short, config), (
-        decided, replace(config, information_lag_sessions=1))  # fmt: skip
+    asked = (decided, replace(config, order_type=OrderTypePolicy.LIMIT)), (short, config)
     for inputs, knobs in asked:
-        with pytest.raises(NotImplementedError, match="limit orders, an information lag and short"):
+        with pytest.raises(NotImplementedError, match="limit orders and short targets"):
             step_session(start, inputs, knobs)
     with pytest.raises(AssertionError, match="session 1: a holding has no valuation price"):
         step_session(held, session(1, off, off), config)  # 10 X held, no price for X

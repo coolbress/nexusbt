@@ -24,7 +24,7 @@ from nexusbt.contracts import (
 )
 from nexusbt.data._actions import resolved_actions
 from nexusbt.data._block import MarketBlock as MarketBlock
-from nexusbt.data._block import block_columns, build_block
+from nexusbt.data._block import block_columns, build_block, listed_at
 from nexusbt.data._calendar import Calendar as Calendar
 from nexusbt.data._calendar import read_calendar
 from nexusbt.data._capabilities import CapabilityRequest as CapabilityRequest
@@ -60,7 +60,9 @@ from nexusbt_tds.manifest import Manifest, ManifestError
 from nexusbt_tds.schemas.verify import dictionary_schemas, load_schemas
 
 if TYPE_CHECKING:
+    import numpy as np
     import pyarrow as pa
+    from numpy.typing import NDArray
 
     from nexusbt.config import Config
     from nexusbt.contracts import ResolvedActions
@@ -257,6 +259,12 @@ class Snapshot:
         """The instruments `market_block` would hold over `sessions`, no bar read: what a run
         counts to size its chunks (5.3.8)."""
         return block_columns(self._manifest, market, sessions)
+
+    def _listed_at(
+        self, market: str, sessions: NDArray[np.datetime64]
+    ) -> tuple[tuple[str, ...], NDArray[np.bool_]]:
+        """`_block.listed_at`: who is listed in each of `sessions`; not public."""
+        return listed_at(self._manifest, market, sessions)
 
     def intervals(
         self,

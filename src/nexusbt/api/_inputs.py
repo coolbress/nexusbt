@@ -10,6 +10,7 @@ from numbers import Integral
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pyarrow as pa
 
 from nexusbt import pipeline
 from nexusbt.api import _pipeline
@@ -150,23 +151,36 @@ def _size(strategy: Strategy, params: Mapping[str, Any]) -> int:
 def targets(strategy: Strategy, snapshot: Snapshot, config: Config, grid: DecisionGrid,
             params: Mapping[str, Any],
             registry: Callable[[Snapshot, Config], SchemaRegistry],
-            members: set[str] | None = None,
+            members: set[str] | None = None, lag: int = 0,
 ) -> tuple[TargetFrame, frozenset[tuple[str, str, str, int]]]:  # fmt: skip
     """The canonical targets of the grid's decisions, and the bars the read left out. Ties
     break by the settings' `[portfolio] tiebreak`, which holds the strategy's where it gives
     one (#908). `members`, where given, is filled with the instruments the universe held at
-    any decision (5.7's `u`)."""
+    any decision (5.7's `u`). `lag` is `information_lag_sessions` (5.6.15)."""
     n = _size(strategy, params)
     columns: dict[str, pipeline.Term] = {"score": strategy.signal, "universe": strategy.universe}
     result = _pipeline.run(
         pipeline.Pipeline(columns), start=grid.start, end=grid.end, freq=strategy.rebalance,
-        markets=[grid.market], snapshot=snapshot, cfg=config, registry=registry,
+        markets=[grid.market], snapshot=snapshot, cfg=config, registry=registry, lag=lag,
     )  # fmt: skip
     rule = dataclasses.replace(
         strategy.portfolio, n=n, tiebreak=config.values["portfolio"]["tiebreak"]
     )
     found, _ = build_targets(FactorFrame(result.table), rule, grid)
+    if lag:  # a decision with no candidate is a decision still, which selects nothing (5.6.15)
+        found = _every_decision(found, grid)
     if members is not None:
         held = result.table.filter(result.table["universe"])
         members.update(held[ID_COLUMN].to_pylist())
     return found, result._dropped
+
+
+def _every_decision(found: TargetFrame, grid: DecisionGrid) -> TargetFrame:
+    """`found` with a `coverage` row for every decision of the grid."""
+    tied = dict(zip(found.coverage["decision_id"].to_pylist(),
+                    found.coverage["n_tied_at_cutoff"].to_pylist(), strict=True))  # fmt: skip
+    every = (f"{grid.market}:{day:%Y%m%d}:{grid.clock}" for day in grid.session_dates)
+    ids = sorted({*tied, *every})
+    counts = pa.array([tied.get(i, 0) for i in ids], pa.int32())
+    coverage = pa.table({"decision_id": pa.array(ids, pa.string()), "n_tied_at_cutoff": counts})
+    return dataclasses.replace(found, coverage=coverage)

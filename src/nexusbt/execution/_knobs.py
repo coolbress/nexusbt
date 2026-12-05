@@ -140,9 +140,9 @@ def _shown(value: object) -> str:
     return repr(value.value if isinstance(value, enum.Enum) else value)
 
 
-#: What the loop reads but only for a market order with no information lag: a limit order or
-#: a lag stops its first decision, so a thin backtest names them before the run (`thin`).
-_MARKET_ONLY = frozenset({"order_type", "information_lag_sessions"})
+#: What the loop reads but only for a market order: a limit order stops its first decision,
+#: so a thin backtest names it before the run (`thin`).
+_MARKET_ONLY = frozenset({"order_type"})
 
 
 def refuse_unapplied(
@@ -151,7 +151,7 @@ def refuse_unapplied(
     """E18 before the run where a knob the loop does not read is set away from its default to
     a value that asks for other than what the loop does, naming every such knob at once with
     its value and its default (#918 Decisions, 2 and 3). `thin` is a thin backtest's, which
-    names a limit order and an information lag too, and `also` the other requests it does not
+    names a limit order too, and `also` the other requests it does not
     do, as (name, line): they are in the same E18 (#919 Decision 46)."""
     held = APPLIED - _MARKET_ONLY if thin else APPLIED
     off = [(f.name, getattr(config, f.name), f.default) for f in dataclasses.fields(config)

@@ -93,6 +93,11 @@ class SimConfig:
     def __post_init__(self) -> None:
         if not 0 <= self.cost_reserve_bps <= 500:  # 3.11's range of the key
             raise ValueError(f"cost_reserve_bps is {self.cost_reserve_bps}: use 0 to 500")
+        # 5.6.15's one value beside the default. It moves the row the signal is read at, which
+        # the targets' builder applies: `step_session` is given targets already made.
+        if self.information_lag_sessions not in (0, 1):
+            raise ValueError(f"information_lag_sessions is {self.information_lag_sessions}:"
+                             " use 0 or 1")  # fmt: skip
         if self.sizing_rounding not in ("floor_lot", "trunc_toward_zero"):  # appendix C's two
             raise ValueError(f"sizing_rounding is {self.sizing_rounding!r}: use 'floor_lot' or"
                              " 'trunc_toward_zero'")  # fmt: skip

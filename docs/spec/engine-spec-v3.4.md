@@ -2090,7 +2090,7 @@ It stops after the close valuation of the last session. No forced liquidation. R
 | Knob | zipline preset value |
 |---|---|
 | Fill time and price | the **close** of the session after the decision, price = C·(1 ± 5bp) (buy +, sell −) — FixedBasisPointsSlippage(5, 0.1) |
-| Information time | `information_lag_sessions = 1`: the decision's signal row = `row_m(d) − 1` (zipline `before_trading_start` has data up to the previous day), sizing price = the close on the decision day |
+| Information time | `information_lag_sessions = 1`: the decision's signal row = `row_m(d) − 1` (zipline `before_trading_start` has data up to the previous day), sizing price = the close on the decision day. Listing existence (3.6) is still judged on the decision's own session: an instrument not listed on it is no candidate, and the next in rank takes its place. A decision on the first session of the data, which has no earlier session to read, selects nothing and the run goes on (decision 2026-12-05, #923) |
 | Volume cap | 10% of that bar's volume (sum of all orders on the same instrument), remainder carried over (NeverCancel) |
 | Commission | PerShare(0.001, min 0), no currency distinction |
 | Tradability | blocks zero volume only. Halt and limit rules off |

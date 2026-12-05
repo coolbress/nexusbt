@@ -113,8 +113,9 @@ def run_backtest(
     try:
         held: set[str] = set()  # the universe's instruments at any decision (5.7)
         found, left = _inputs.targets(
-            strategy, opened, config, grid, params, api.schema_registry, members=held
-        )
+            strategy, opened, config, grid, params, api.schema_registry, members=held,
+            lag=got.knobs.information_lag_sessions,
+        )  # fmt: skip
         said_e30: list[str] = []  # the E30 lines this run says, its warnings (6.6 (c))
         dropped = dropped_rows(opened, set(left), said_e30)  # one E30 (4.4 step 5, #866)
         read_volume = got.knobs.tradability_rules == "zero_volume_only"
