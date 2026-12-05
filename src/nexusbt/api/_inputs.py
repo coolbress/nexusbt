@@ -10,6 +10,7 @@ from numbers import Integral
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pyarrow as pa
 
 from nexusbt import pipeline
 from nexusbt.api import _pipeline
@@ -166,7 +167,20 @@ def targets(strategy: Strategy, snapshot: Snapshot, config: Config, grid: Decisi
         strategy.portfolio, n=n, tiebreak=config.values["portfolio"]["tiebreak"]
     )
     found, _ = build_targets(FactorFrame(result.table), rule, grid)
+    if lag:  # a decision with no candidate is a decision still, which selects nothing (5.6.15)
+        found = _every_decision(found, grid)
     if members is not None:
         held = result.table.filter(result.table["universe"])
         members.update(held[ID_COLUMN].to_pylist())
     return found, result._dropped
+
+
+def _every_decision(found: TargetFrame, grid: DecisionGrid) -> TargetFrame:
+    """`found` with a `coverage` row for every decision of the grid."""
+    tied = dict(zip(found.coverage["decision_id"].to_pylist(),
+                    found.coverage["n_tied_at_cutoff"].to_pylist(), strict=True))  # fmt: skip
+    every = (f"{grid.market}:{day:%Y%m%d}:{grid.clock}" for day in grid.session_dates)
+    ids = sorted({*tied, *every})
+    counts = pa.array([tied.get(i, 0) for i in ids], pa.int32())
+    coverage = pa.table({"decision_id": pa.array(ids, pa.string()), "n_tied_at_cutoff": counts})
+    return dataclasses.replace(found, coverage=coverage)

@@ -24,7 +24,7 @@ from nexusbt.contracts import (
 )
 from nexusbt.data._actions import resolved_actions
 from nexusbt.data._block import MarketBlock as MarketBlock
-from nexusbt.data._block import block_columns, build_block
+from nexusbt.data._block import block_columns, build_block, listed_at
 from nexusbt.data._calendar import Calendar as Calendar
 from nexusbt.data._calendar import read_calendar
 from nexusbt.data._capabilities import CapabilityRequest as CapabilityRequest
@@ -257,6 +257,10 @@ class Snapshot:
         """The instruments `market_block` would hold over `sessions`, no bar read: what a run
         counts to size its chunks (5.3.8)."""
         return block_columns(self._manifest, market, sessions)
+
+    def _listed_at(self, market: str, sessions: object) -> tuple[tuple[str, ...], Any]:
+        """`_block.listed_at`: who is listed in each of `sessions`; not public."""
+        return listed_at(self._manifest, market, sessions)  # type: ignore[arg-type]
 
     def intervals(
         self,

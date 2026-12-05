@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+import numpy as np
 import pyarrow as pa
 
 from nexusbt.contracts import ID_COLUMN, ConfigError, SchemaRegistry
@@ -198,9 +199,9 @@ def _market(
     if not rows.size:
         return None
     rows = rows - lag  # the rows the values are read at; the decisions stay `lag` later
-    if rows[0] < 0:
-        raise NotImplementedError("a decision under an information lag with no signal row: it is"
-                                  " on the calendar's first session")  # fmt: skip
+    rows = rows[rows >= 0]  # the data's first session has no signal row: no cell (5.6.15)
+    if not rows.size:
+        return None
     first = min(first, int(rows[0]))
     dates = calendar.dates
     width = len(snapshot.block_columns(market, dates[: last + 1]))  # the most, for every chunk
@@ -230,7 +231,20 @@ def _market(
         "decision_ts": pa.array(calendar.ready[at].astype("datetime64[us]"), _UTC),
         ID_COLUMN: cells[ID_COLUMN],
     }
-    return pa.table(head | {name: t["value"] for name, t in kept.items()})
+    table = pa.table(head | {name: t["value"] for name, t in kept.items()})
+    return _listed(table, snapshot, market, dates[at]) if lag else table
+
+
+def _listed(table: pa.Table, snapshot: Snapshot, market: str, days: Any) -> pa.Table:
+    """The cells of a name listed on the cell's decision session, `days`: the values were read
+    a session before, and listing is the decision's own (3.6, 5.6.15)."""
+    decided = np.unique(days)
+    ids, listed = snapshot._listed_at(market, decided)
+    column = {name: j for j, name in enumerate(ids)}
+    rows = np.searchsorted(decided, days)
+    keep = [name in column and bool(listed[row, column[name]])
+            for row, name in zip(rows, table[ID_COLUMN].to_pylist(), strict=True)]  # fmt: skip
+    return table.filter(pa.array(keep, pa.bool_()))
 
 
 def _empty(pipeline: Pipeline) -> pa.Table:

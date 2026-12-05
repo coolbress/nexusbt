@@ -5,11 +5,13 @@ every expected number is written by hand from 5.6.15's table."""
 from __future__ import annotations
 
 import datetime as dt
+import json
 import math
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -23,6 +25,7 @@ from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution._feed import Feed
 from nexusbt.execution._sizing import target_shares, truncated_shares
 from nexusbt.testing.synth import make_snapshot
+from nexusbt_tds.hash import write_hashes
 
 pytestmark = pytest.mark.unit
 #: The preset's knobs this file reads: the close fill, 5 bp, `int()` and cash below 0.
@@ -209,20 +212,25 @@ def test_zero_volume_only_refuses_what_it_cannot_read() -> None:
         step_session(AccountState.start(2, 1_000_000), bare, ZERO_VOLUME)
 
 
-def chosen(root: Path, start: str, lag: int) -> dict[dt.date, list[tuple[str, float]]]:
-    """A daily top-2-by-close backtest to 2020-01-10, by the knob's value, which no setting
-    gives yet: each decision's session and its targets' names and scores."""
+def lagged(root: Path, start: str, lag: int, end: str = "2020-01-10") -> Path:
+    """A daily top-2-by-close backtest, by the knob's value, which no setting gives yet: the
+    run's folder."""
     strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
                            rebalance=nx.daily(), portfolio=nx.top(2))  # fmt: skip
-    given = {"defaults": {"start": start, "end": "2020-01-10"}, "data": {"path": str(root)}}
+    given = {"defaults": {"start": start, "end": end}, "data": {"path": str(root)}}
     knobs = _knobs.loop_knobs
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(_knobs, "loop_knobs",
                       lambda c, m: replace(knobs(c, m), information_lag_sessions=lag))  # fmt: skip
         run = run_backtest(strategy, given, {})
     assert run.path is not None
+    return run.path
+
+
+def chosen(path: Path) -> dict[dt.date, list[tuple[str, float]]]:
+    """Each decision's session with targets, and their names and scores."""
     found: dict[dt.date, list[tuple[str, float]]] = {}
-    for row in pq.read_table(run.path / "targets.parquet").to_pylist():
+    for row in pq.read_table(path / "targets.parquet").to_pylist():
         found.setdefault(row["session_date"], []).append((row["instrument_id"], row["score"]))
     return found
 
@@ -233,15 +241,71 @@ def test_the_signal_is_read_one_session_before_the_decision(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     root = make_snapshot(tmp_path / "s", preset="tiny", markets=("KR",))
-    plain, late = chosen(root, "2020-01-06", 0), chosen(root, "2020-01-07", 1)
+    plain = chosen(lagged(root, "2020-01-06", 0))
+    late = chosen(lagged(root, "2020-01-07", 1))
     days = sorted(plain)
     assert sorted(late) == days[1:]  # the decisions keep their own sessions
     assert [late[day] for day in days[1:]] == [plain[day] for day in days[:-1]]
     assert [late[day] for day in days[1:]] != [plain[day] for day in days[1:]]
-    # The calendar's first session has no session before it: not built yet.
-    first = open_snapshot(DataConfig(path=root)).calendar("KR").dates[0]
-    with pytest.raises(NotImplementedError, match="no signal row"):
-        chosen(root, str(first.astype("datetime64[D]")), 1)
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_the_datas_first_session_selects_nothing_and_the_run_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Decision 7 (2026-12-05, #923).
+    monkeypatch.chdir(tmp_path)
+    root = make_snapshot(tmp_path / "s", preset="tiny", markets=("KR",))
+    dates = open_snapshot(DataConfig(path=root)).calendar("KR").dates.astype("datetime64[D]")
+    first, second = (str(d) for d in dates[:2])
+    run = lagged(root, first, 1, end=second)
+    assert sorted(chosen(run)) == [dt.date.fromisoformat(second)]
+    decided = pq.read_table(run / "daily.parquet")["valuation_date"].to_pylist()
+    assert str(decided[0]) == first  # an empty decision: the run starts there
+    only = lagged(root, first, 1, end=first)  # no decision with a signal row at all
+    assert chosen(only) == {}
+
+
+def delisted_on(root: Path, name: str, day: dt.date) -> None:
+    """`name`'s `delisted_on` and `exit_date` set to `day`, the package's hashes rewritten."""
+    data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
+    for dataset in data["datasets"]:
+        column = {"instruments": "delisted_on", "delistings": "exit_date"}.get(dataset["name"])
+        for f in dataset["files"] if column else ():
+            table = pq.read_table(part := root / f["path"])
+            ids, olds = table["instrument_id"].to_pylist(), table[column].to_pylist()
+            days = [day if i == name else old for i, old in zip(ids, olds, strict=True)]
+            at = table.schema.get_field_index(column)
+            kind = table.schema.field(at).type
+            pq.write_table(table.set_column(at, column, pa.array(days, kind)), part)
+            f.update(bytes=part.stat().st_size)
+    (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(root)
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("exit_date", ["2020-01-13", "2020-01-11"])  # a Monday, a Saturday
+def test_a_name_not_listed_on_the_decisions_session_is_no_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_date: str
+) -> None:
+    # Decision 6 (2026-12-05, #923): its last session is Friday the 10th, whose close Monday's
+    # decision reads. Without the rule the order was rejected on Tuesday, and, left on the
+    # Saturday with Monday the run's first decision, the run stopped with an AssertionError.
+    monkeypatch.chdir(tmp_path)
+    gone = {"dataset": "delistings", "instrument_id": "KR:T00005", "exit_date": "2020-01-13",
+            "exit_value_status": "observed", "ret_observed": 0.0,
+            "ts_value_available": "2020-01-08T00:00:00+00:00"}  # fmt: skip
+    root = make_snapshot(tmp_path / "s", preset="tiny", markets=("KR",), events=[gone])
+    if exit_date != "2020-01-13":  # the generator takes a session only
+        delisted_on(root, "KR:T00005", dt.date.fromisoformat(exit_date))
+    run = lagged(root, "2020-01-13", 1, end="2020-01-15")
+    before = chosen(lagged(root, "2020-01-10", 0, end="2020-01-10"))
+    assert "KR:T00005" in [name for name, _ in before[dt.date(2020, 1, 10)]]
+    monday = [name for name, _ in chosen(run)[dt.date(2020, 1, 13)]]
+    assert len(monday) == 2  # the next in rank takes its place
+    assert "KR:T00005" not in monday
+    orders = pq.read_table(run / "orders.parquet").to_pylist()
+    assert "KR:T00005" not in [o["instrument_id"] for o in orders]
 
 
 def test_the_loop_sizes_a_lagged_decision_at_its_own_close() -> None:
