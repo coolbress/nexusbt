@@ -415,8 +415,8 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     unknown; (b) the entitlements whose amount is public become receivables; (c) the
     receivables whose pay session this is are paid; (d) the names whose terminal session
     this is leave (`_leave`). A `cash_merger` that takes effect is read at (a)
-    (`_cash_mergers`). Into `entries` go the money (a) and (b) book, all of the bridge's
-    `distributions`, and a `terminal` where (d) removes a holding."""
+    (`_cash_mergers`). Into `entries` go the money (a) and (b) book, one event a bridge line
+    it feeds, and a `terminal` where (d) removes a holding."""
     money, rows = _money(state), len(state.journal_kind)
     state = _actions.unlock(state, session.session)
     held = state.qty  # at the previous close: a conversion below makes new arrays
@@ -487,8 +487,8 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     state = _book_dividends(state, session, held, ex_today, paying, config)
     waits = functools.partial(_waited, state, session, held)
     state = _dividends.publish(state, session, config.withholding, waits)  # (b)
-    booked = _money(state) - money
-    if _journal.distributed(state, rows) != booked:  # each entry of (a) and (b) is a row
+    booked, lines = _money(state) - money, _journal.lines(state, rows)
+    if sum(lines.values()) != booked:  # each entry of (a) and (b) is a row
         raise AssertionError(f"session {session.session}: {booked} booked, not in its rows")
     state = _actions.pay(state, session.session)  # (c)
     staying = state.qty
@@ -496,7 +496,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     state, cancelled = _leave(state, session, config)  # (d)
     events += rejected + cancelled
     if entries is not None:
-        entries += [Event("distributions", booked)] if booked else []
+        entries += [Event(line, amount) for line, amount in lines.items() if amount]
         entries += [Event("terminal")] if (state.qty != staying).any() else []
     for row in _rows(state, Status.NEW):
         if state.order_eligible_from_session[row] <= session.session:
