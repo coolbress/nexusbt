@@ -1,0 +1,118 @@
+"""The dividend data warnings of #1083 (T3.10): spec 4.5 F-05, 6.6 E30."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import shutil
+import warnings
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+import nexusbt as nx
+from nexusbt.api._run import run_backtest
+from nexusbt.contracts import FallbacksPolicy, SnapshotError
+from nexusbt.data import DataConfig, open_snapshot
+from nexusbt.data._capabilities import CapabilityRequest
+from nexusbt.testing.synth import make_snapshot
+from nexusbt_tds.hash import write_hashes
+
+#: F-05's E30 for the one KR dividend of the package below (spec 4.5).
+SAID = "dividend ex_date may equal record date for 1 KR events; entitlement may be one session late"
+
+
+@pytest.fixture(scope="module")
+def as_record(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Four KR names over 2019's first quarter, written by `kr_ex_is_record`: one cash
+    dividend (KR:T00001, ex 2019-02-19) in two versions, its `record_date` its `ex_date`."""
+    return make_snapshot(
+        tmp_path_factory.mktemp("f05") / "data", preset="small", markets=("KR",), n_kr=4,
+        start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29), degrade=["kr_ex_is_record"],
+    )  # fmt: skip
+
+
+def changed(root: Path, at: Path, *, column: str | None = None, hint: str | None = None) -> Path:
+    """A copy of `root` whose corporate actions gain the empty `column`, or whose producer
+    gains the `fallback:F-05` hint."""
+    copy = shutil.copytree(root, at)
+    data = json.loads((copy / "tds.json").read_text(encoding="utf-8"))
+    if column is not None:
+        entry = next(d for d in data["datasets"] if d["kind"] == "corporate_actions")
+        for f in entry["files"]:
+            table = pq.read_table(part := copy / f["path"])
+            table = table.append_column(column, pa.nulls(table.num_rows, pa.string()))
+            pq.write_table(table, part)
+            f.update(bytes=part.stat().st_size)
+        entry.setdefault("columns", []).append({"name": column, "type": "string"})
+    if hint is not None:
+        data["producer"]["hints"]["fallback:F-05"] = hint
+    (copy / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(copy)
+    return copy
+
+
+def opened(root: Path, policy: FallbacksPolicy = FallbacksPolicy.WARN) -> Any:
+    config = DataConfig(root, fallbacks=policy)
+    return open_snapshot(config, required=CapabilityRequest(frozenset({"backtest"})))
+
+
+def test_F05_counted(  # noqa: N802 - the fallback's id
+    as_record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """4.5 F-05: the KR cash dividends whose `ex_date` is their `record_date` are counted, a
+    dividend once whatever its versions, and the count is an E30 of the run and of the
+    manifest, which keeps the key and the count."""
+    family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
+    (tmp_path / "nexusbt.toml").write_text(family, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
+    strategy = nx.Strategy(
+        universe=nx.universe("KR"), signal=nx.Price.close.latest,
+        rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
+    )  # fmt: skip
+    given = {"defaults": {"start": "2019-01-07", "end": "2019-01-11"},
+             "data": {"path": str(as_record)}}  # fmt: skip
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        done = run_backtest(strategy, given, {"n": 3})
+    told = [str(w.message) for w in seen if "[E30]" in str(w.message)]
+    assert sum(SAID in t for t in told) == 1  # at the open
+    assert f"E30 {SAID}" in done.warnings  # a line of the run's warnings
+    manifest = done.manifest
+    assert manifest is not None
+    lines = [w for w in done.warnings if w.startswith("E30 ")]
+    assert manifest["data"]["warnings"]["E30"] == len(lines)
+    assert {"id": "F-05", "dataset": "corporate_actions", "market": "KR", "count": 1,
+            "column": None} in manifest["data"]["fallbacks"]  # fmt: skip
+    assert "fallback F-05 used: ex_date used as it is, no repair for KR" in manifest["assumptions"]
+
+
+def test_F05_not_counted_where_the_producer_says_its_method(  # noqa: N802 - the fallback's id
+    as_record: Path, tmp_path: Path
+) -> None:
+    """4.5 F-05: a package with an `x_*_ex_date_method` column has said how it set the
+    ex-date, so nothing is counted."""
+    root = changed(as_record, tmp_path / "said", column="x_krx_ex_date_method")
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        assert [f.id for f in opened(root).fallbacks] == []
+    assert not [w for w in seen if "[E30]" in str(w.message)]
+
+
+def test_F05_carries_the_producers_hint_and_stops_under_fail(  # noqa: N802 - the fallback's id
+    as_record: Path, tmp_path: Path
+) -> None:
+    """The `fallback:F-05` sentence of `producer.hints` is said with the E30, never kept in
+    the manifest; under `[data] fallbacks = "fail"` F-05 is E14, as every fallback (4.4-3)."""
+    root = changed(as_record, tmp_path / "hint", hint="ex dates are record dates before 2020")
+    with pytest.warns(UserWarning, match=r"\[E30\]") as seen:
+        snapshot = opened(root)
+    (told,) = [str(w.message) for w in seen if SAID in str(w.message)]
+    assert "producer hint (fallback:F-05): ex dates are record dates before 2020" in told
+    assert "before 2020" not in json.dumps(snapshot._recorded())
+    with pytest.raises(SnapshotError, match="F-05"):
+        opened(root, FallbacksPolicy.FAIL)

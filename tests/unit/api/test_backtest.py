@@ -31,6 +31,7 @@ from nexusbt.accounting._actions import add_row
 from nexusbt.api import _inputs
 from nexusbt.api import _orders as orders
 from nexusbt.api._backtest import Series, series
+from nexusbt.api._headline import _assumed
 from nexusbt.api._prepare import prepare
 from nexusbt.api._record import masked_text
 from nexusbt.api._run import run_backtest
@@ -1227,6 +1228,15 @@ def test_not_built_line_names_its_ticket(week: tuple[str, str]) -> None:
     assert forms
     for form in forms:
         assert re.fullmatch(r"not built yet; available after ticket (T\d+\.\d+[a-z]?|#\d+)\)", form)
+
+
+def test_a_headline_of_another_settlement_is_refused() -> None:
+    """#1083 Decision 7: a settlement other than immediate keeps its own refusal. The thin
+    backtest refuses one before the run (E18), so only a record that says it reaches here."""
+    sim = {"settlement": "T+2", "at": "open", "withholding": 0.0}
+    with pytest.raises(NotImplementedError, match=r"the headline of a run with settlement$"):
+        _assumed(sim, {"KR": {}})
+    assert _assumed(sim | {"settlement": "immediate"}, {"KR": {}}).startswith("assumed   ")
 
 
 def test_a_run_with_a_withholding_says_it(flat: Path, project: Path) -> None:
