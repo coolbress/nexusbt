@@ -190,6 +190,24 @@ def test_cases_first_backtest_expected_present(case_id: str) -> None:
     assert nan_as_text(rows) == nan_as_text(case["expected"])
 
 
+#: The accounting cases of M3a (T3.Gc, spec 8.2), a tuple that grows with each pull request of
+#: the ticket until it holds the thirteen the plan's 10.1 entry names. One case a line, so a
+#: later pull request only adds lines.
+ACCOUNTING = (
+    "G-42",  # a recovery published in December: out of decision_value in October and November
+    "G-23",  # a delisting after a long halt: the stale close until x, removed at x's start
+    "G-21",  # no pay date: paid on the declared date, or the first session on or after it
+)
+
+
+@pytest.mark.parametrize("case_id", ACCOUNTING)
+def test_cases_accounting_expected_present(case_id: str) -> None:
+    case, rows = _case(case_id)
+    assert case["id"] == case_id
+    assert case["expected"], f"{case_id} has no expected rows"
+    assert nan_as_text(rows) == nan_as_text(case["expected"])
+
+
 def test_nan_as_text_tells_nan_apart() -> None:
     assert nan_as_text([{"v": (1.0, math.nan)}]) == [{"v": [1.0, "NaN"]}]
     assert nan_as_text([math.nan]) != nan_as_text([0.0])

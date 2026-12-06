@@ -1,0 +1,57 @@
+# Golden case G-42 (spec 8.2): a delisting in October whose recovery is published in December.
+# Expected values are literals; `check/G-42.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-42
+description: >-
+  One KR sleeve holds 100 shares of KR:T00042 and 20,000 won of cash. The name last trades on
+  Monday 2024-10-14 at 1,000 won and its `exit_date` is Monday 2024-10-21, the terminal session
+  x. Its recovery, `ret_observed` -0.95, is published on Saturday 2024-12-07. From the start of
+  x the holding is gone and a terminal entitlement of unknown amount takes its place: October's
+  and November's `decision_value` leave it out and only `nav_economic` holds the 5,000 won after
+  the fact. From the start of Monday 2024-12-09, the first session after the publication, it is
+  a receivable of known amount in both. It is paid on 2025-01-10, after the last row. Zero
+  costs.
+spec: "8.2 G-42; 5.6.13 terminal session, basis (b), when the amount is known; 5.6.9 decision_value, nav_decision, nav_economic; INV-01"
+
+# 8.2 gives the two months; the holding, the prices, the return and the dates are this case's
+# choice. No distribution, so `ref_units` = `ref*` = `ref_price` and bases (a) and (b) agree.
+# The publication is on a Saturday so that no session's cutoff falls on its day.
+input:
+  holding_at_close_of: "2024-10-14"
+  holding: {instrument_id: "KR:T00042", qty: 100}
+  cash_minor: 20000                 # KRW, minor unit 1 won
+  closes:                           # raw, won
+    - {session: "2024-10-14", close: 1000}  # the last trading day; no bar after it
+  delisting:
+    last_trading_date: "2024-10-14"
+    exit_date: "2024-10-21"         # a Monday session, so x is 2024-10-21
+    ref_price: 1000
+    exit_value_status: observed
+    ret_observed: -0.95
+    ret_observed_includes_distributions: false
+    ts_value_available: "2024-12-07T10:00:00+09:00"   # Saturday
+    pay_date: "2025-01-10"
+
+# One row per session, as that session ends. `entitlement_after_fact_minor` is the amount not
+# yet public that day, which only `nav_economic` holds (5.6.9).
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   terminal = 100 x 1,000 x (1 - 0.95) = 5,000 won
+#   2024-10-14: 100 x 1,000 = 100,000; + 20,000 = 120,000 in both
+#   2024-10-18: no bar since 10-14: the stale close 1,000 -> 120,000 in both
+#   2024-10-21 (x): holding removed at the start; the 5,000 not public:
+#               decision 20,000, economic 20,000 + 5,000 = 25,000
+#   2024-10-31, 2024-11-29 (the last sessions of months 10 and 11), 2024-12-06: the same
+#   2024-12-09: published 12-07: a receivable of 5,000: 20,000 + 5,000 = 25,000 in both
+#   2024-12-30 (the last session of month 12): the same; the cash comes on 2025-01-10
+expected:
+  - {session: "2024-10-14", qty: 100, receivable_minor: 0, entitlement_after_fact_minor: 0, cash_minor: 20000, decision_value_minor: 120000, nav_economic_minor: 120000}
+  - {session: "2024-10-18", qty: 100, receivable_minor: 0, entitlement_after_fact_minor: 0, cash_minor: 20000, decision_value_minor: 120000, nav_economic_minor: 120000}
+  - {session: "2024-10-21", qty: 0, receivable_minor: 0, entitlement_after_fact_minor: 5000, cash_minor: 20000, decision_value_minor: 20000, nav_economic_minor: 25000}
+  - {session: "2024-10-31", qty: 0, receivable_minor: 0, entitlement_after_fact_minor: 5000, cash_minor: 20000, decision_value_minor: 20000, nav_economic_minor: 25000}
+  - {session: "2024-11-29", qty: 0, receivable_minor: 0, entitlement_after_fact_minor: 5000, cash_minor: 20000, decision_value_minor: 20000, nav_economic_minor: 25000}
+  - {session: "2024-12-06", qty: 0, receivable_minor: 0, entitlement_after_fact_minor: 5000, cash_minor: 20000, decision_value_minor: 20000, nav_economic_minor: 25000}
+  - {session: "2024-12-09", qty: 0, receivable_minor: 5000, entitlement_after_fact_minor: 0, cash_minor: 20000, decision_value_minor: 25000, nav_economic_minor: 25000}
+  - {session: "2024-12-30", qty: 0, receivable_minor: 5000, entitlement_after_fact_minor: 0, cash_minor: 20000, decision_value_minor: 25000, nav_economic_minor: 25000}
