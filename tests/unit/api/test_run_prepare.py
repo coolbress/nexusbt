@@ -202,7 +202,7 @@ def test_the_run_says_its_user_functions_were_not_probed(
     assert got.user_functions == count
     probe = {"run": False, "user_functions": count, "waits_for": waits}
     assert got.fields["checks"] == {"truncation_probe": probe}
-    said = _record.assumptions(got.sim, [], user_functions=got.user_functions)
+    said = _record.assumptions(got.sim, [], market="KR", user_functions=got.user_functions)
     line = "user functions were not probed for look-ahead: the truncation probe is not built"
     assert [s for s in said if s.startswith(line)] == ([f"{line} yet (T6.9)"] if count else [])
 

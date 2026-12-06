@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from nexusbt.api import _record
+from nexusbt.api._headline import withholding_said
 from nexusbt.api._knobs import loop_knobs
 from nexusbt.artifacts import RunStore
 from nexusbt.config import Config, _load_layers
@@ -201,7 +202,7 @@ def test_the_datas_policy_names_and_lines_are_masked_where_they_are_paths(
             "see `prices.csv`!", "dir {~me}", "file <a.parquet>", "file “a.csv”",
             "owner=~me", "home is .parquet", "copied to ~", "root (~) here", ".~me", "_~me_",
             "see __prices.csv__", "a.csv;next", "prices.csv's rows", "file:~me"]  # fmt: skip
-    said = _record.assumptions(sim, [*kept, *held])
+    said = _record.assumptions(sim, [*kept, *held], market="KR")
     assert said[-len(kept) - len(held) :] == [*kept, *["<local path>"] * len(held)]
 
 
@@ -240,15 +241,30 @@ def test_assumptions_are_the_lines_true_of_the_run() -> None:
         "longs fully cash-funded; no margin loan",
     ]
     untaxed = {"withholding": None, "cash_rate_bps": 0}
-    assert _record.assumptions(untaxed, ["lot line"]) == [
+    assert _record.assumptions(untaxed, ["lot line"], market="KR") == [
         *always, "dividends pre-withholding", "no fill cap",
         "no costs and no statutory charges included", "lot line",
     ]  # fmt: skip
-    rated = _record.assumptions({"withholding": 0.1, "cash_rate_bps": 365.0}, [])
+    rated = _record.assumptions({"withholding": 0.1, "cash_rate_bps": 365.0}, [], market="US")
     assert rated == [
-        *always, "no fill cap", "no costs and no statutory charges included",
+        *always, "dividends after withholding (US 10%)", "no fill cap",
+        "no costs and no statutory charges included",
         "cash interest not booked; cash_rate_bps 365 is the Sharpe's rf only",
     ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("rates", "said"),
+    [({"KR": 0.0, "US": None}, "dividends pre-withholding"),
+     ({"KR": 0.154}, "dividends after withholding (KR 15.4%)"),
+     ({"US": 0.15, "KR": 0.154}, "dividends after withholding (KR 15.4%, US 15%)"),
+     ({"US": 0.15, "KR": 0.0}, "dividends after withholding (US 15%)"),
+     ({"KR": 0.12345678}, "dividends after withholding (KR 12.345678%)")],
+)  # fmt: skip
+def test_the_withholding_sentence(rates: dict[str, Any], said: str) -> None:
+    """#1083 Decision 7: 0 in every market is 5.6.11's sentence; otherwise each market whose
+    rate is not 0, in the order of the codes, its rate a percentage as written."""
+    assert withholding_said(rates) == said
 
 
 def test_the_manifests_fields(tmp_path: Path) -> None:

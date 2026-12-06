@@ -130,7 +130,7 @@ def run_backtest(
                            valued.turnovers, ruined=result.state.ruined)  # fmt: skip
         calendar = opened.calendar(market)
         said = _record.assumptions(got.sim, _lines(opened, market, calendar, view.assumptions),
-                                   user_functions=got.user_functions)  # fmt: skip
+                                   market=market, user_functions=got.user_functions)  # fmt: skip
         policy = _record.availability_policy(opened._manifest.data.get("policies"))
         decided = decisions_table(grid, opened.id, opened.semantic_hash, policy)
         decided_hash = table_value_hash(decided, DECISIONS_KEY)

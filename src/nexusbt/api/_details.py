@@ -20,6 +20,7 @@ from nexusbt.api._headline import (
     not_built_places,
     slippage_only,
     under_a_year,
+    withholding_said,
 )
 from nexusbt.api._text import count, decimals, figure, money, pct
 from nexusbt.api._text import not_built as not_built_form
@@ -97,18 +98,20 @@ def _markets(manifest: Mapping[str, Any]) -> str:
 
 def _assumptions(manifest: Mapping[str, Any]) -> str:
     """3.9's `assumptions` line, the items a thin backtest has (5.6.11, 5.6.11a, #313): the
-    cash item (a rate other than 0 is booked by nothing yet), dividends before withholding,
-    and before tax, settlement, the fill cap, and what the data added (the calendar rows
-    inferred from bar dates, the lots, the fallbacks, the probe the run did not make)."""
-    rate = manifest["sim_config"]["cash_rate_bps"]
+    cash item (a rate other than 0 is booked by nothing yet), dividends before or after
+    withholding (#1083 Decision 7), and before tax, settlement, the fill cap, and what the
+    data added (the calendar rows inferred from bar dates, the lots, the fallbacks, the probe
+    the run did not make)."""
+    sim = manifest["sim_config"]
+    rate = sim["cash_rate_bps"]
     cash = "cash earns 0%" if not rate else f"cash {_later('cash')}"
     tax = "pre-tax" if manifest["config"]["taxes.profile"]["value"] == "none" else "taxes booked"
-    own = [cash, "dividends pre-withholding", tax, "immediate settlement", "no fill cap"]
+    withheld = withholding_said(dict.fromkeys(manifest["markets"], sim["withholding"]))
+    own = [cash, withheld, tax, "immediate settlement", "no fill cap"]
     gross = f"gross {_later('gross')}"
     said = manifest["assumptions"]
-    sim = manifest["sim_config"]
     # a preset run's cash sentence is not among `_OWN`, so it prints here (#923 Decision 2)
-    own_too = {slippage_only(sim)} if is_parity(sim) else set()
+    own_too = {slippage_only(sim), withheld} if is_parity(sim) else {withheld}
     extra = [s for s in said if s not in _OWN | own_too and not s.startswith(_CASH_RATE)]
     return "assumptions  " + " · ".join([*own, gross, *extra])
 
