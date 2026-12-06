@@ -1,0 +1,44 @@
+# Golden case G-114 (spec 8.2): liquidation trading without a price limit. Expected values are
+# literals; `check/G-114.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does not
+# change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket
+# ("spec deviation").
+id: G-114
+description: >-
+  KR, zero costs, 100 shares held, `reference_price` 10,000 won, pct 0.30, so D would be 7,000.
+  In a session whose `tradability_daily.admin_status = liquidation_trading` there is no U or D:
+  with O 4,000 and C 3,500, the `at=open` sell fills at 4,000 and the `at=close` sell at 3,500,
+  `liquidation_trading_fills` 2. The same bars with `admin_status = normal` block both:
+  `blocked(limit_down)` at the open (4,000 <= 7,035) and at the close (3,500 <= 7,000).
+spec: "8.2 G-114; 5.6.5 liquidation trading (no U or D, `liquidation_trading_fills`), the open near the lower limit, `locked_down` absent and C <= D; 5.6.6 the cap shared by one direction"
+
+# The numbers are 8.2's; the split of the 100 shares into two sells of 50, the bar's high and
+# low and the volumes are this case's.
+input:
+  instrument: {id: "KR:T00001", market: KOSPI}
+  holding: {qty: 100}
+  session: "2024-06-03"              # pct 0.30 (from 2015-06-15)
+  costs: {profile: none}
+  kr_limit_tolerance: 0.005          # the default
+  # Given directly to test execution, not made by a decision (as G-129).
+  orders:
+    - {side: sell, type: market, at: open, tif: gtc, requested_qty: 50}
+    - {side: sell, type: market, at: close, tif: gtc, requested_qty: 50}
+  # The 5.6.6 defaults; the 20 sessions before trade 100,000 shares each, so ADV is 100,000.
+  bar: {obs_status: traded, open: 4000, high: 4000, low: 3500, close: 3500, volume: 100000}
+  tradability_daily: {reference_price: 10000, up_limit_price: null, down_limit_price: null, price_limit_ratio: null, locked_down: absent}
+  variants: {admin_status: [liquidation_trading, normal]}
+
+# One row per variant and order. `liquidation_trading_fills` is the run's count after that order.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   cap = floor(min(0.05 x 100,000, 0.10 x 100,000)) = 5,000, shared by the two sells: 100 fit
+#   liquidation_trading: no U, D -> 50 x 4,000 = 200,000 at the open; 50 x 3,500 = 175,000 at the
+#                        close; 2 fills counted
+#   normal: D = 10,000 x 0.7 = 7,000; 7,000 x 1.005 = 7,035; open 4,000 <= 7,035 ->
+#           blocked(limit_down); close 3,500 <= 7,000 -> blocked(limit_down)
+expected:
+  - {admin_status: liquidation_trading, order: sell at=open, event: null, fill_qty: 50, fill_price: 4000, proceeds_minor: 200000, liquidation_trading_fills: 1}
+  - {admin_status: liquidation_trading, order: sell at=close, event: null, fill_qty: 50, fill_price: 3500, proceeds_minor: 175000, liquidation_trading_fills: 2}
+  - {admin_status: normal, order: sell at=open, event: blocked(limit_down), fill_qty: 0, fill_price: null, proceeds_minor: 0, liquidation_trading_fills: 0}
+  - {admin_status: normal, order: sell at=close, event: blocked(limit_down), fill_qty: 0, fill_price: null, proceeds_minor: 0, liquidation_trading_fills: 0}

@@ -1,0 +1,50 @@
+# Golden case G-113 (spec 8.2): a new listing's first session. Expected values are literals;
+# `check/G-113.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec deviation").
+id: G-113
+description: >-
+  KR, zero costs. Name N is first listed on 2024-05-02 with an offer price of 10,000 won in
+  `instruments`, no `reference_price` and no previous close. (a) Its first session opens at
+  20,000 and closes at 26,000; an `at=open` buy is `blocked(capacity_unknown)` by 5.6.6, not by
+  a price limit (no U or D is computed, although the open is twice the offer price), and the
+  block event carries `new_listing = true`: `new_listing_blocks` 1. (b) The next session takes
+  `ref` = 26,000: U 33,800 and D 18,200 on the grid. With `adv_min_obs = 1` the carried-over
+  buy fills at that session's open of 30,000; under the default 10 it is
+  `blocked(capacity_unknown)` again, as in G-11.
+spec: "8.2 G-113; 5.6.5 a new listing's first session (no U or D, `new_listing`, `new_listing_blocks`), U and D from the previous close; 5.6.4a the limits snapped to the grid; 5.6.6 `adv_min_obs`"
+
+# The numbers are 8.2's; the quantity, the volumes and session 2's other prices are this case's.
+input:
+  instrument: {id: "KR:N0001", market: KOSPI, first_listed: "2024-05-02", offer_price: 10000}
+  capital_minor: 10000000            # KRW, minor unit 1 won
+  costs: {profile: none}
+  kr_limit_tolerance: 0.005          # the default
+  # Given directly to test execution, due from the first session (no decision can size it: the
+  # name has no close before then).
+  order: {side: buy, type: market, at: open, tif: gtc, purpose: rebalance, requested_qty: 100, first_due: "2024-05-02"}
+  # tradability_daily has no reference_price, limit prices or ratio on these rows, so the pack's
+  # KOSPI ratio 0.30 (2024) with the previous close; max_participation and
+  # max_bar_participation are the 5.6.6 defaults.
+  bars:
+    - {session: "1 (2024-05-02)", obs_status: traded, open: 20000, high: 26000, low: 20000, close: 26000, volume: 100000}
+    - {session: "2", obs_status: traded, open: 30000, high: 30500, low: 29500, close: 30000, volume: 100000}
+  variants: {adv_min_obs: [1, 10]}
+
+# One row per variant and session. `new_listing_blocks` is the run's count after that session;
+# `new_listing` is null where 8.2 says nothing of it (see #1080 "Not sure yet").
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (a) session 1: no reference_price and no previous close -> no U, D; no session before it ->
+#       ADV unknown under adv_min_obs 1 or 10 -> blocked(capacity_unknown), new_listing = true
+#   (b) session 2: ref = 26,000; U = 26,000 x 1.3 = 33,800 (50-won grid from 20,000: on it),
+#       D = 26,000 x 0.7 = 18,200 (10-won grid from 5,000 to 20,000: on it);
+#       open 30,000 < 33,800 x 0.995 = 33,631 -> not near U
+#       adv_min_obs 1: one session (1) counts, ADV 100,000; cap = floor(min(0.05 x 100,000,
+#       0.10 x 100,000)) = 5,000 >= 100 -> 100 fill at 30,000
+#       adv_min_obs 10: 1 < 10 -> blocked(capacity_unknown) again
+expected:
+  - {adv_min_obs: 1, session: 1, up_limit: null, down_limit: null, event: blocked(capacity_unknown), new_listing: true, fill_qty: 0, fill_price: null, new_listing_blocks: 1}
+  - {adv_min_obs: 1, session: 2, up_limit: 33800, down_limit: 18200, event: null, new_listing: null, fill_qty: 100, fill_price: 30000, new_listing_blocks: 1}
+  - {adv_min_obs: 10, session: 1, up_limit: null, down_limit: null, event: blocked(capacity_unknown), new_listing: true, fill_qty: 0, fill_price: null, new_listing_blocks: 1}
+  - {adv_min_obs: 10, session: 2, up_limit: 33800, down_limit: 18200, event: blocked(capacity_unknown), new_listing: null, fill_qty: 0, fill_price: null, new_listing_blocks: 1}
