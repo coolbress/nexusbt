@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import math
 import warnings
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -181,7 +182,32 @@ def _fallbacks(
                     for f in found if f.code == "TDS-V011" and f.dataset == read)  # fmt: skip
     taken["backtest"] += [FallbackRecord("F-16", str(d), m, n) for (d, m), n in years.items()]
     taken["backtest"] += _ex_is_record(folder, kinds.get("corporate_actions"), market_of)
+    taken["backtest"] += _unverified_amounts(folder, kinds.get("corporate_actions"), found,
+                                             market_of)  # fmt: skip
     taken["grid"] += _no_grid(folder, kinds, rules, extent, market_of)
+
+
+def _unverified_amounts(
+    folder: Path, actions: Mapping[str, Any] | None, found: Sequence[Finding],
+    market_of: Mapping[str, str],
+) -> list[FallbackRecord]:  # fmt: skip
+    """4.5 F-09: per market, the rows of the full check's TDS-A004 warnings (a cash factor
+    other than `1 - D/ref_price`). The check counts them for the dataset alone, so its test is
+    read again on the rows for their markets; nothing where the check gave no A004."""
+    if actions is None or not any(f.code == "TDS-A004" and f.dataset == actions["name"]
+                                  for f in found):  # fmt: skip
+        return []
+    rows = _values(folder, actions, ID_COLUMN, "price_factor", "factor_method", "cash_per_share",
+                   "factor_ref_price")  # fmt: skip
+    counts = Counter(
+        market_of.get(str(i), "-")
+        for i, factor, method, cash, ref in rows
+        if method == "cash_prev_close"
+        and None not in (factor, cash, ref)
+        and ref != 0
+        and not math.isclose(factor, 1 - cash / ref, rel_tol=1e-9)
+    )
+    return [FallbackRecord("F-09", str(actions["name"]), m, n) for m, n in sorted(counts.items())]
 
 
 def _ex_is_record(
@@ -308,11 +334,21 @@ def _no_grid(
 
 
 def said(records: Sequence[FallbackRecord]) -> list[str]:
-    """One sentence per fallback id, as its E30 says it: the manifest's `assumptions` (1.2)."""
-    ids = dict.fromkeys(r.id for r in records)
-    return [f"fallback {i} used: {SAYS[i]} for "
-            f"{', '.join(dict.fromkeys(r.market for r in records if r.id == i))}"
-            for i in ids]  # fmt: skip
+    """One sentence per fallback id, as its E30 says it: the manifest's `assumptions` (1.2);
+    F-09's one per market, in 4.5's words."""
+    out = []
+    for i in dict.fromkeys(r.id for r in records):
+        if i == "F-09":
+            out += [unverified_said(r.market, r.count) for r in records if r.id == i]
+            continue
+        markets = dict.fromkeys(r.market for r in records if r.id == i)
+        out.append(f"fallback {i} used: {SAYS[i]} for {', '.join(markets)}")
+    return out
+
+
+def unverified_said(market: str, count: int) -> str:
+    """4.5 F-09's sentence, its assumption line and its warning, of `count` A004 rows."""
+    return f"{market} dividend amounts unverified (A004 {count})"
 
 
 def ex_is_record_said(count: int) -> str:
@@ -323,7 +359,7 @@ def ex_is_record_said(count: int) -> str:
 
 def _warning(data: Mapping[str, Any], records: Sequence[FallbackRecord]) -> DataProfileWarning:
     first = records[0]
-    what = said(records)[0]
+    what = "; ".join(said(records))
     if first.id == "F-05":
         what = ex_is_record_said(sum(r.count for r in records))
     hints = (data.get("producer") or {}).get("hints") or {}
