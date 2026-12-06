@@ -50,7 +50,7 @@ from nexusbt.contracts import (
     terminal_value,
 )
 from nexusbt.data import DataConfig, open_snapshot
-from nexusbt.data._actions import declared_pay_dates
+from nexusbt.data._actions import declared_pay_dates, with_declared_pay_dates
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._feed import Feed
@@ -60,6 +60,7 @@ from nexusbt.execution._sizing import target_shares
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.actions import resolve
 from nexusbt_tds.hash import write_hashes
+from nexusbt_tds.manifest import Manifest
 
 pytestmark = pytest.mark.golden
 
@@ -494,9 +495,18 @@ def test_a_declaration_of_neither_form_is_E14() -> None:  # noqa: N802 - the err
         "ex_date": dt.date(2024, 4, 1),
     }
     for wrong in ({"rule": "pay_date"}, {"calendar_days": -1}, {"calendar_days": 2.5},
-                  {"calendar_days": True}, {"rule": "ex_date", "calendar_days": 5}):  # fmt: skip
+                  {"calendar_days": True}, {"rule": "ex_date", "calendar_days": 5},
+                  {"calendar_days": 3_000_000}):  # fmt: skip  # the last: past the year 9999
         with pytest.raises(c.SnapshotError, match="not a declaration the engine reads"):
             declared_pay_dates(pa.Table.from_pylist([row]), wrong, "s")
+    # Analysis is not blocked on the pay date (5.6.11): its reads leave the rows as they are.
+    manifest = Manifest(Path("."), {"snapshot_id": "s", "datasets": [
+        {"name": "corporate_actions", "kind": "corporate_actions",
+         "params": {"pay_date_when_missing": {"rule": "pay_date"}}}]})  # fmt: skip
+    table = pa.Table.from_pylist([row])
+    assert with_declared_pay_dates(manifest, table, analysis=True) is table
+    with pytest.raises(c.SnapshotError, match="not a declaration the engine reads"):
+        with_declared_pay_dates(manifest, table)
     # A row that has its date keeps it, as its status.
     dated = paying("E", 500.0, "2024-04-01", "2024-04-05") | {
         "pay_date_status": "observed",

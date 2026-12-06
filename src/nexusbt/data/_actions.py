@@ -30,13 +30,24 @@ def resolved_actions(manifest: Manifest, market: str, cutoff: object) -> Resolve
     if events is None or instruments is None:
         return ResolvedActions({})
     ids = instruments.filter(pc.equal(instruments["market"], market))[ID]
-    mine = with_declared_pay_dates(manifest, events.filter(pc.is_in(events[ID], ids)))
+    mine = with_declared_pay_dates(manifest, events.filter(pc.is_in(events[ID], ids)),
+                                   analysis=True)  # fmt: skip
     return ResolvedActions(resolve(mine, _at(cutoff)).chains)
 
 
-def with_declared_pay_dates(manifest: Manifest, events: pa.Table) -> pa.Table:
-    """`events`, rows of the package's `corporate_actions`, with its declaration applied."""
-    return declared_pay_dates(events, declaration(manifest), str(manifest.data["snapshot_id"]))
+def with_declared_pay_dates(manifest: Manifest, events: pa.Table, *,
+                            analysis: bool = False) -> pa.Table:  # fmt: skip
+    """`events`, rows of the package's `corporate_actions`, with its declaration applied. For
+    `analysis`, a declaration the engine cannot read leaves the rows as they are: 5.6.11 does
+    not block analysis on the pay date, and a backtest has stopped on it before it began
+    (`check_pay_dates`)."""
+    try:
+        return declared_pay_dates(events, declaration(manifest),
+                                  str(manifest.data["snapshot_id"]))  # fmt: skip
+    except SnapshotError:
+        if analysis:
+            return events
+        raise
 
 
 def declaration(manifest: Manifest) -> object:
@@ -58,7 +69,10 @@ def declared_pay_dates(events: pa.Table, declaration: object, snapshot_id: str) 
     rows = events.to_pylist()
     for row in rows:
         if row["kind"] in CASH_DISTRIBUTIONS and row.get("pay_date") is None:
-            row["pay_date"] = row["ex_date"] + dt.timedelta(days=days)
+            try:
+                row["pay_date"] = row["ex_date"] + dt.timedelta(days=days)
+            except OverflowError:  # past the year 9999: no date to pay on
+                raise _unread(declaration, snapshot_id) from None
             row["pay_date_status"] = "declared"
     schema = events.schema
     for name, kind in (("pay_date", pa.date32()), ("pay_date_status", pa.string())):
@@ -77,7 +91,12 @@ def declared_days(declaration: object, snapshot_id: str) -> int:
         days = declaration["calendar_days"]
         if isinstance(days, int) and not isinstance(days, bool) and days >= 0:
             return days
-    raise SnapshotError(
+    raise _unread(declaration, snapshot_id)
+
+
+def _unread(declaration: object, snapshot_id: str) -> SnapshotError:
+    """E14 of a declaration the engine cannot read (#1083 Decision 4)."""
+    return SnapshotError(
         what=f"pay_date_when_missing {json.dumps(declaration)} is not a declaration the engine"
         " reads",
         where="params of dataset corporate_actions",
