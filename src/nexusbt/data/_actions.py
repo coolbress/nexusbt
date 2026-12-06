@@ -36,9 +36,14 @@ def resolved_actions(manifest: Manifest, market: str, cutoff: object) -> Resolve
 
 def with_declared_pay_dates(manifest: Manifest, events: pa.Table) -> pa.Table:
     """`events`, rows of the package's `corporate_actions`, with its declaration applied."""
+    return declared_pay_dates(events, declaration(manifest), str(manifest.data["snapshot_id"]))
+
+
+def declaration(manifest: Manifest) -> object:
+    """The package's `pay_date_when_missing`, in the params of `corporate_actions`; None
+    where it declares none."""
     params = (dataset(manifest.data, "corporate_actions") or {}).get("params") or {}
-    return declared_pay_dates(events, params.get("pay_date_when_missing"),
-                              str(manifest.data.get("snapshot_id")))  # fmt: skip
+    return params.get("pay_date_when_missing")
 
 
 def declared_pay_dates(events: pa.Table, declaration: object, snapshot_id: str) -> pa.Table:

@@ -18,7 +18,7 @@ import pyarrow.parquet as pq
 from nexusbt.config.packs import load_pack
 from nexusbt.contracts import ID_COLUMN as ID
 from nexusbt.contracts import AccountingDataError, CapabilityError, MarketView, ResolvedActions
-from nexusbt.data._actions import declared_days, with_declared_pay_dates
+from nexusbt.data._actions import declaration, declared_days, with_declared_pay_dates
 from nexusbt.data._datasets import dataset
 from nexusbt_tds.actions import CASH_DISTRIBUTIONS, resolve
 
@@ -169,10 +169,9 @@ def check_pay_dates(snapshot: Snapshot, market: str) -> None:
     kinds = pa.array(sorted(CASH_DISTRIBUTIONS))
     rows = events.filter(pc.and_(pc.is_in(events["kind"], kinds),
                                  pc.is_in(events[ID], ids)))  # fmt: skip
-    params = (dataset(manifest.data, "corporate_actions") or {}).get("params") or {}
     lacking = int(pc.sum(pc.is_null(rows["pay_date"]).cast(pa.int64())).as_py() or 0)
-    if "pay_date_when_missing" in params:
-        declared_days(params["pay_date_when_missing"], snapshot.id)
+    if (declared := declaration(manifest)) is not None:
+        declared_days(declared, snapshot.id)  # E14 for a form the resolver cannot read
     elif lacking:
         raise CapabilityError(
             what=f"backtest needs a pay date for each cash distribution: {lacking} of {market}'s"
