@@ -84,11 +84,34 @@ def not_built(r: Resolution, inputs: SessionInputs, what: str, why: str,
     )
 
 
-def _refused(r: Resolution, held: int, withholding: object) -> None:
-    """What stops a dividend on `held` shares, whether its amount is known or not."""
+def _rate(withholding: object) -> Fraction:
+    """The run's market's withholding, as the decimal it is written as: a table by market
+    reaches the loop as that market's cell (`api._knobs.loop_knobs`), and one whose cells
+    differ stops."""
+    cells = withholding.values() if isinstance(withholding, Mapping) else (withholding,)
+    rates = sorted({float(rate or 0) for rate in cells if isinstance(rate, int | float | None)})
+    if len(rates) != 1:
+        raise AssertionError(f"a withholding by market in the loop: {rates}")
+    return Fraction(str(rates[0]))
+
+
+def tax(r: Resolution, held: int, cash: float, withholding: object, minor_unit: int) -> Fraction:
+    """5.6.11's withholding on `held x cash`, exactly, in minor units: 0 where none is taken
+    from `r`. The decimals are those written, so 100 x 500 x 0.154 is 7,700, not a float near
+    it (#1083 Decision 2)."""
+    if not _taxed(r, withholding):
+        return Fraction(0)
+    return held * Fraction(str(cash)) * Fraction(10) ** minor_unit * _rate(withholding)
+
+
+def _refused(r: Resolution, held: int, withholding: object,
+             withheld: Fraction | None = None) -> None:  # fmt: skip
+    """What stops a dividend on `held` shares: a short, and a withholding whose tax, `withheld`,
+    is not a whole number of minor units, or not known yet (#1083 Decision 2: rounding it is
+    the pack's `[rounding]`, T3.23)."""
     if held < 0:
         raise NotImplementedError("a cash dividend on a short holding: 5.6.11's obligation")
-    if _taxed(r, withholding):
+    if _taxed(r, withholding) and (withheld is None or withheld.denominator != 1):
         raise CapabilityError(
             what="a cash dividend with a withholding other than 0 is not built yet",
             where=f"[dividends] withholding, on dividend {r.chain_id} of {r.instrument_id}",
@@ -117,19 +140,21 @@ def book(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionI
          withholding: object = None, known: dt.datetime | None = None, entitled: bool = False,
 ) -> AccountState:  # fmt: skip
     """The dividend `r`, its amount published, on `held` shares of instrument `i`: a
-    receivable of `held x D`, 0 included, to be paid at the first session on or after the pay
-    date. A pay date that has passed is paid in this session (5.6.11); the `pay_before_ex`
-    count and E30 are not written yet. `known`: when the amount became public, if not at the
-    version's terms time. `entitled`: its `dividend_entitlement` row was written at the
-    ex-date, before its amount was known."""
-    _refused(r, held, withholding)
+    receivable of `held x D`, 0 included, less its withholding, a `dividend_tax` row, to be
+    paid at the first session on or after the pay date. A pay date that has passed is paid in
+    this session (5.6.11); the `pay_before_ex` count and E30 are not written yet. `known`:
+    when the amount became public, if not at the version's terms time. `entitled`: its
+    `dividend_entitlement` row was written at the ex-date, before its amount was known."""
     effects = r.effects
     cash = effects.cash_per_share
     if cash is None or not (math.isfinite(cash) and cash >= 0):
         raise NotImplementedError(f"a cash dividend whose cash_per_share is {cash}")
-    if effects.pay_date is None or effects.pay_date_status not in (None, "observed", "estimated"):
+    withheld = tax(r, held, cash, withholding, inputs.minor_unit)
+    _refused(r, held, withholding, withheld)
+    dated = (None, "observed", "estimated", "declared")  # TDS 5.11's, `missing` aside
+    if effects.pay_date is None or effects.pay_date_status not in dated:
         raise NotImplementedError(f"a cash dividend's pay date {effects.pay_date}"
-                                  f" ({effects.pay_date_status}): T3.10")  # fmt: skip
+                                  f" ({effects.pay_date_status})")  # fmt: skip
     if effects.currency is not None and effects.currency != inputs.currency:  # #914, 20
         raise NotImplementedError(f"a cash dividend's cash in {effects.currency},"
                                   f" not {inputs.currency}")  # fmt: skip
@@ -141,8 +166,8 @@ def book(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionI
     return _actions.receivable(
         state, r.chain_id, i, _amount(held, cash, inputs.minor_unit),
         held * cash * 10.0**inputs.minor_unit, session=inputs.session, ts_known=micros,
-        entitled=not entitled, kind=CASH_KINDS[r.kind or ""], pay_session=paid,
-        estimated=effects.pay_date_status == "estimated")  # fmt: skip
+        entitled=not entitled, tax=int(withheld), kind=CASH_KINDS[r.kind or ""],
+        pay_session=paid, estimated=effects.pay_date_status == "estimated")  # fmt: skip
 
 
 def _after_the_fact(inputs: SessionInputs, chain_id: str, shares: int) -> int:

@@ -25,9 +25,10 @@ import nexusbt.accounting._marks as mk
 import nexusbt.contracts as c
 import nexusbt.execution as execution
 import nexusbt.execution._loop as loop
-from nexusbt.accounting import AccountState, FxView, Marks, bridge, value
+from nexusbt.accounting import AccountState, BridgeRows, FxView, Marks, bridge, bridge_of, value
 from nexusbt.accounting._actions import convert_holding, due_events, unlock
 from nexusbt.accounting._delistings import TERMINAL_CASH, held_path
+from nexusbt.accounting._journal import KINDS
 from nexusbt.accounting._marks import micros
 from nexusbt.accounting._ratios import cash_in_lieu, convert, event_ratio
 from nexusbt.accounting._shares import floor_lot
@@ -50,6 +51,7 @@ from nexusbt.contracts import (
     terminal_value,
 )
 from nexusbt.data import DataConfig, open_snapshot
+from nexusbt.data._actions import declared_pay_dates, with_declared_pay_dates
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._feed import Feed
@@ -59,6 +61,7 @@ from nexusbt.execution._sizing import target_shares
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.actions import resolve
 from nexusbt_tds.hash import write_hashes
+from nexusbt_tds.manifest import Manifest
 
 pytestmark = pytest.mark.golden
 
@@ -416,6 +419,7 @@ def paying(eid: str, cash: float | None, ex: str, pay: str) -> dict[str, Any]:
 
 def run_sessions(state: AccountState, rows: list[dict[str, Any]], closes: dict[str, float],
                  minor_unit: int = 0, calendar: tuple[str, ...] = (),
+                 config: SimConfig | None = None,
                  ) -> dict[str, tuple[AccountState, int]]:  # fmt: skip
     """The sessions of `closes` through the loop: each one's state and value at its end. The
     calendar is `calendar`, or those sessions, with the one before the run in front."""
@@ -429,7 +433,7 @@ def run_sessions(state: AccountState, rows: list[dict[str, Any]], closes: dict[s
         inputs = SessionInputs(n, bar, bar, bar, np.ones(1, np.int64), minor_unit, actions=now,
                                before=before, instruments=("X",), prev_mark=bar,
                                calendar=days, after_the_fact=whole)  # fmt: skip
-        result = step_session(state, inputs, SimConfig())
+        result = step_session(state, inputs, config or SimConfig())
         state, before = result.state, now
         seen[day] = (state, result.value_minor)
     return seen
@@ -442,6 +446,16 @@ def shares(qty: int, cash_minor: int = 0) -> AccountState:
 
 def owed(state: AccountState) -> int:
     return int(state.receivable_amount_minor.sum())
+
+
+def lines_of(state: AccountState, day: str, calendar: tuple[str, ...]) -> BridgeRows:
+    """The bridge lines of `day`'s session start, as a saved run reads them from its rows."""
+    n = calendar.index(day)
+    rows = [(KINDS[k], a, u) for k, a, u, s in zip(
+        state.journal_kind.tolist(), state.journal_amount_minor.tolist(),
+        state.journal_amount_unrounded.tolist(), state.journal_session.tolist(),
+        strict=True) if s == n]  # fmt: skip
+    return bridge_of(0, rows)
 
 
 def test_G19() -> None:  # noqa: N802 - plan T3.10a's name
@@ -457,6 +471,72 @@ def test_G19() -> None:  # noqa: N802 - plan T3.10a's name
             "cash_minor": s.cash_minor, "nav_minor": worth}
            for day, (s, worth) in seen.items()]  # fmt: skip
     assert (got, len(got)) == (case["expected"], 4)
+
+
+def test_G21() -> None:  # noqa: N802 - plan T3.10's name
+    """G-21, every row: the row without a `pay_date` takes the date the package declares, with
+    `pay_date_status = declared`, and the session loop pays it at the first session on or
+    after it: at once on the ex-date, or on Monday for a Saturday."""
+    case = yaml.safe_load((CASES / "G-21.yaml").read_text(encoding="utf-8"))
+    given, event = case["input"], case["input"]["event"]
+    days = ("2024-03-29", "2024-04-01", "2024-04-02", "2024-04-03", "2024-04-04", "2024-04-05",
+            "2024-04-08")  # fmt: skip
+    closes = dict.fromkeys(days, 9_500.0) | {c["session"]: c["close"] for c in given["closes"]}
+    got = []
+    for part, declared in given["declarations"].items():
+        row = paying(f"G21{part}", event["cash_per_share"], event["ex_date"], event["ex_date"])
+        row |= {"pay_date": None, "pay_date_status": None,
+                "ex_date": dt.date.fromisoformat(event["ex_date"])}  # fmt: skip
+        table = declared_pay_dates(pa.Table.from_pylist([row]), declared["pay_date_when_missing"],
+                                   "G-21")  # fmt: skip
+        (written,) = table.to_pylist()
+        seen = run_sessions(shares(given["holding"]["qty"], given["cash_minor"]), [written],
+                            closes, calendar=days)  # fmt: skip
+        wanted = [r["session"] for r in case["expected"] if r["part"] == part]
+        got += [{"part": part, "session": day, "pay_date": written["pay_date"].isoformat(),
+                 "pay_date_status": written["pay_date_status"], "receivable_minor": owed(s),
+                 "cash_minor": s.cash_minor, "nav_minor": worth}
+                for day, (s, worth) in seen.items() if day in wanted]  # fmt: skip
+    assert got == case["expected"]
+
+
+def test_a_declaration_of_neither_form_is_E14() -> None:  # noqa: N802 - the error's code
+    """TDS 5.11 gives two forms; anything else stops rather than guess a date."""
+    row = paying("D", 500.0, "2024-04-01", "2024-04-01") | {
+        "pay_date": None,
+        "ex_date": dt.date(2024, 4, 1),
+    }
+    for wrong in ({"rule": "pay_date"}, {"calendar_days": -1}, {"calendar_days": 2.5},
+                  {"calendar_days": True}, {"rule": "ex_date", "calendar_days": 5},
+                  {"calendar_days": 3_000_000}):  # fmt: skip  # the last: past the year 9999
+        with pytest.raises(c.SnapshotError, match="not a declaration the engine reads"):
+            declared_pay_dates(pa.Table.from_pylist([row]), wrong, "s")
+    # Analysis is not blocked on the pay date (5.6.11): its reads leave the rows as they are.
+    manifest = Manifest(Path("."), {"snapshot_id": "s", "datasets": [
+        {"name": "corporate_actions", "kind": "corporate_actions",
+         "params": {"pay_date_when_missing": {"rule": "pay_date"}}}]})  # fmt: skip
+    table = pa.Table.from_pylist([row])
+    assert with_declared_pay_dates(manifest, table, analysis=True) is table
+    with pytest.raises(c.SnapshotError, match="not a declaration the engine reads"):
+        with_declared_pay_dates(manifest, table)
+    # A row that has its date keeps it, as its status.
+    dated = paying("E", 500.0, "2024-04-01", "2024-04-05") | {
+        "pay_date_status": "observed",
+        "ex_date": dt.date(2024, 4, 1),
+    }
+    (kept,) = declared_pay_dates(pa.Table.from_pylist([dated]), {"rule": "ex_date"},
+                                 "s").to_pylist()  # fmt: skip
+    assert (kept["pay_date"], kept["pay_date_status"]) == (dt.date(2024, 4, 5), "observed")
+    # A package that leaves the optional `pay_date_status` column out gets it, as `declared`.
+    bare = {k: v for k, v in row.items() if k != "pay_date_status"}
+    (filled,) = declared_pay_dates(pa.Table.from_pylist([bare]), {"calendar_days": 4},
+                                   "s").to_pylist()  # fmt: skip
+    assert (filled["pay_date"], filled["pay_date_status"]) == (dt.date(2024, 4, 5), "declared")
+    # A `pay_date_status` column all null, written with no type, gets its type and the status.
+    untyped = pa.Table.from_pylist([row | {"pay_date_status": None}])
+    assert pa.types.is_null(untyped.schema.field("pay_date_status").type)
+    (typed,) = declared_pay_dates(untyped, {"rule": "ex_date"}, "s").to_pylist()
+    assert (typed["pay_date"], typed["pay_date_status"]) == (dt.date(2024, 4, 1), "declared")
 
 
 def g120(part: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -491,6 +571,39 @@ def test_G120_receivable_to_cash_leaves_nav() -> None:  # noqa: N802 - plan T3.1
     assert owed(before) == given["receivable_minor"]
     assert {"nav_before_minor": was, "cash_at_t_minor": after.cash_minor,
             "receivable_at_t_minor": owed(after), "nav_at_t_minor": worth} == expected  # fmt: skip
+
+
+def test_G35() -> None:  # noqa: N802 - plan T3.10's name
+    """G-35, every row, through the session loop: a return of capital and a dividend paid net
+    are not withheld; the gross dividend's 7,700 won is its own `taxes` row on the ex-date, and
+    the payment moves no line."""
+    case = yaml.safe_load((CASES / "G-35.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    week = ("2024-03-29", "2024-04-01", "2024-04-02", "2024-04-03", "2024-04-04", "2024-04-05")
+    taxed = SimConfig(withholding=given["withholding"])
+    got = []
+    for part, event in given["events"].items():
+        row = paying(f"G35{part}", event["cash_per_share"], event["ex_date"], event["pay_date"])
+        row |= {"kind": event["kind"], "gross_or_net": event["gross_or_net"]}
+        closes = dict.fromkeys(week[1:], 10_000.0)
+        seen = run_sessions(shares(given["holding"]["qty"]), [row], closes, calendar=week,
+                            config=taxed)  # fmt: skip
+        for day in (event["ex_date"], event["pay_date"]):
+            s, lines = seen[day][0], lines_of(seen[day][0], day, week)
+            got.append({"part": part, "session": day, "distributions_minor": lines.distributions,
+                        "taxes_minor": lines.taxes, "receivable_minor": owed(s),
+                        "cash_minor": s.cash_minor})  # fmt: skip
+    assert got == case["expected"]
+
+
+def test_withholding_with_a_tax_in_part_of_a_won_stops() -> None:
+    """#1083 Decision 2: at 502 won, 100 x 502 x 0.154 is 7,730.8 won, which the KR pack
+    rounds down and the loop half up; the E18 stays until T3.23 (#1088) applies the pack."""
+    row = paying("W", 502.0, "2024-04-01", "2024-04-05")
+    taxed = SimConfig(withholding={"KR": 0.154})
+    with pytest.raises(CapabilityError, match="withholding other than 0 is not built yet"):
+        run_sessions(shares(100), [row], {"2024-04-01": 10_000.0},
+                     calendar=("2024-03-29", "2024-04-01", "2024-04-05"), config=taxed)  # fmt: skip
 
 
 def test_G130_amount_of_zero_is_a_zero_receivable() -> None:  # noqa: N802 - plan T3.10a's name
