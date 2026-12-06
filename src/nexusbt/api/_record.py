@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pyarrow as pa
 
-from nexusbt.api._headline import CASH_BELOW_ZERO, is_parity, slippage_only
+from nexusbt.api._headline import CASH_BELOW_ZERO, is_parity, slippage_only, withholding_said
 from nexusbt.api._knobs import KNOBS
 from nexusbt.config import _manifest_settings
 from nexusbt.config._places import Place, _shared
@@ -205,17 +205,16 @@ def _refuse_non_finite(what: str, where: str, value: Any) -> None:
 
 
 def assumptions(
-    sim: Mapping[str, Any], data: Sequence[str], *, user_functions: int = 0
+    sim: Mapping[str, Any], data: Sequence[str], *, market: str, user_functions: int = 0
 ) -> list[str]:
-    """The sentences true of this run (19); `data` are the open's, the calendar's and the
-    lots', each masked where it holds a path (33). With user functions, one says they were
-    not probed for look-ahead (34)."""
+    """The sentences true of this run (19) in `market`; `data` are the open's, the calendar's
+    and the lots', each masked where it holds a path (33). With user functions, one says they
+    were not probed for look-ahead (34). The withholding's is #1083 Decision 7's."""
     parity = is_parity(sim)
     said = ["immediate settlement research model",
             "intraday sale proceeds usable from close phase",
-            CASH_BELOW_ZERO if parity else "longs fully cash-funded; no margin loan"]  # fmt: skip
-    if not sim["withholding"]:
-        said.append("dividends pre-withholding")
+            CASH_BELOW_ZERO if parity else "longs fully cash-funded; no margin loan",
+            withholding_said({market: sim["withholding"]})]  # fmt: skip
     booked = slippage_only(sim) if parity else "no costs and no statutory charges included"
     said += ["no fill cap", booked]
     if rate := sim["cash_rate_bps"]:
