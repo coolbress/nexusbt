@@ -151,9 +151,10 @@ def book(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionI
         raise NotImplementedError(f"a cash dividend whose cash_per_share is {cash}")
     withheld = tax(r, held, cash, withholding, inputs.minor_unit)
     _refused(r, held, withholding, withheld)
-    if effects.pay_date is None or effects.pay_date_status not in (None, "observed", "estimated"):
+    dated = (None, "observed", "estimated", "declared")  # TDS 5.11's, `missing` aside
+    if effects.pay_date is None or effects.pay_date_status not in dated:
         raise NotImplementedError(f"a cash dividend's pay date {effects.pay_date}"
-                                  f" ({effects.pay_date_status}): T3.10")  # fmt: skip
+                                  f" ({effects.pay_date_status})")  # fmt: skip
     if effects.currency is not None and effects.currency != inputs.currency:  # #914, 20
         raise NotImplementedError(f"a cash dividend's cash in {effects.currency},"
                                   f" not {inputs.currency}")  # fmt: skip

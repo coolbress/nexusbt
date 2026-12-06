@@ -51,6 +51,7 @@ from nexusbt.contracts import (
     terminal_value,
 )
 from nexusbt.data import DataConfig, open_snapshot
+from nexusbt.data._actions import declared_pay_dates, with_declared_pay_dates
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._feed import Feed
@@ -60,6 +61,7 @@ from nexusbt.execution._sizing import target_shares
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.actions import resolve
 from nexusbt_tds.hash import write_hashes
+from nexusbt_tds.manifest import Manifest
 
 pytestmark = pytest.mark.golden
 
@@ -469,6 +471,72 @@ def test_G19() -> None:  # noqa: N802 - plan T3.10a's name
             "cash_minor": s.cash_minor, "nav_minor": worth}
            for day, (s, worth) in seen.items()]  # fmt: skip
     assert (got, len(got)) == (case["expected"], 4)
+
+
+def test_G21() -> None:  # noqa: N802 - plan T3.10's name
+    """G-21, every row: the row without a `pay_date` takes the date the package declares, with
+    `pay_date_status = declared`, and the session loop pays it at the first session on or
+    after it: at once on the ex-date, or on Monday for a Saturday."""
+    case = yaml.safe_load((CASES / "G-21.yaml").read_text(encoding="utf-8"))
+    given, event = case["input"], case["input"]["event"]
+    days = ("2024-03-29", "2024-04-01", "2024-04-02", "2024-04-03", "2024-04-04", "2024-04-05",
+            "2024-04-08")  # fmt: skip
+    closes = dict.fromkeys(days, 9_500.0) | {c["session"]: c["close"] for c in given["closes"]}
+    got = []
+    for part, declared in given["declarations"].items():
+        row = paying(f"G21{part}", event["cash_per_share"], event["ex_date"], event["ex_date"])
+        row |= {"pay_date": None, "pay_date_status": None,
+                "ex_date": dt.date.fromisoformat(event["ex_date"])}  # fmt: skip
+        table = declared_pay_dates(pa.Table.from_pylist([row]), declared["pay_date_when_missing"],
+                                   "G-21")  # fmt: skip
+        (written,) = table.to_pylist()
+        seen = run_sessions(shares(given["holding"]["qty"], given["cash_minor"]), [written],
+                            closes, calendar=days)  # fmt: skip
+        wanted = [r["session"] for r in case["expected"] if r["part"] == part]
+        got += [{"part": part, "session": day, "pay_date": written["pay_date"].isoformat(),
+                 "pay_date_status": written["pay_date_status"], "receivable_minor": owed(s),
+                 "cash_minor": s.cash_minor, "nav_minor": worth}
+                for day, (s, worth) in seen.items() if day in wanted]  # fmt: skip
+    assert got == case["expected"]
+
+
+def test_a_declaration_of_neither_form_is_E14() -> None:  # noqa: N802 - the error's code
+    """TDS 5.11 gives two forms; anything else stops rather than guess a date."""
+    row = paying("D", 500.0, "2024-04-01", "2024-04-01") | {
+        "pay_date": None,
+        "ex_date": dt.date(2024, 4, 1),
+    }
+    for wrong in ({"rule": "pay_date"}, {"calendar_days": -1}, {"calendar_days": 2.5},
+                  {"calendar_days": True}, {"rule": "ex_date", "calendar_days": 5},
+                  {"calendar_days": 3_000_000}):  # fmt: skip  # the last: past the year 9999
+        with pytest.raises(c.SnapshotError, match="not a declaration the engine reads"):
+            declared_pay_dates(pa.Table.from_pylist([row]), wrong, "s")
+    # Analysis is not blocked on the pay date (5.6.11): its reads leave the rows as they are.
+    manifest = Manifest(Path("."), {"snapshot_id": "s", "datasets": [
+        {"name": "corporate_actions", "kind": "corporate_actions",
+         "params": {"pay_date_when_missing": {"rule": "pay_date"}}}]})  # fmt: skip
+    table = pa.Table.from_pylist([row])
+    assert with_declared_pay_dates(manifest, table, analysis=True) is table
+    with pytest.raises(c.SnapshotError, match="not a declaration the engine reads"):
+        with_declared_pay_dates(manifest, table)
+    # A row that has its date keeps it, as its status.
+    dated = paying("E", 500.0, "2024-04-01", "2024-04-05") | {
+        "pay_date_status": "observed",
+        "ex_date": dt.date(2024, 4, 1),
+    }
+    (kept,) = declared_pay_dates(pa.Table.from_pylist([dated]), {"rule": "ex_date"},
+                                 "s").to_pylist()  # fmt: skip
+    assert (kept["pay_date"], kept["pay_date_status"]) == (dt.date(2024, 4, 5), "observed")
+    # A package that leaves the optional `pay_date_status` column out gets it, as `declared`.
+    bare = {k: v for k, v in row.items() if k != "pay_date_status"}
+    (filled,) = declared_pay_dates(pa.Table.from_pylist([bare]), {"calendar_days": 4},
+                                   "s").to_pylist()  # fmt: skip
+    assert (filled["pay_date"], filled["pay_date_status"]) == (dt.date(2024, 4, 5), "declared")
+    # A `pay_date_status` column all null, written with no type, gets its type and the status.
+    untyped = pa.Table.from_pylist([row | {"pay_date_status": None}])
+    assert pa.types.is_null(untyped.schema.field("pay_date_status").type)
+    (typed,) = declared_pay_dates(untyped, {"rule": "ex_date"}, "s").to_pylist()
+    assert (typed["pay_date"], typed["pay_date_status"]) == (dt.date(2024, 4, 1), "declared")
 
 
 def g120(part: str) -> tuple[dict[str, Any], dict[str, Any]]:
