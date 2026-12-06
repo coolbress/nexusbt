@@ -520,6 +520,11 @@ def test_a_declaration_of_neither_form_is_E14() -> None:  # noqa: N802 - the err
     (filled,) = declared_pay_dates(pa.Table.from_pylist([bare]), {"calendar_days": 4},
                                    "s").to_pylist()  # fmt: skip
     assert (filled["pay_date"], filled["pay_date_status"]) == (dt.date(2024, 4, 5), "declared")
+    # A `pay_date_status` column all null, written with no type, gets its type and the status.
+    untyped = pa.Table.from_pylist([row | {"pay_date_status": None}])
+    assert pa.types.is_null(untyped.schema.field("pay_date_status").type)
+    (typed,) = declared_pay_dates(untyped, {"rule": "ex_date"}, "s").to_pylist()
+    assert (typed["pay_date"], typed["pay_date_status"]) == (dt.date(2024, 4, 1), "declared")
 
 
 def g120(part: str) -> tuple[dict[str, Any], dict[str, Any]]:
