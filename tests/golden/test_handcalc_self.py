@@ -201,6 +201,8 @@ MARKET_EXECUTION = (
     "G-41",  # the buy cash allocation with the minimum commission: 995 fill, 5 cancelled
     "G-13",  # KR price limits: an open buy at U and a locked-down close sell blocked, filled next
     "G-112",  # locked_up absent: a close at U blocks the close buy; one tick under fills
+    "G-113",  # a new listing's first session: no U or D, capacity_unknown with new_listing
+    "G-114",  # liquidation trading: no U or D, both sells fill; normal: both blocked(limit_down)
 )
 
 
