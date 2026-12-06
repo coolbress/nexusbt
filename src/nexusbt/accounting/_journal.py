@@ -10,16 +10,15 @@ from typing import Any
 import numpy as np
 import pyarrow as pa
 
+from nexusbt.accounting import LINE
 from nexusbt.accounting._state import AccountState
 
 #: 5.9.1's kinds that a session's start books, by their code in `journal_kind`; a new kind
 #: goes at the end, so that a code keeps its kind.
 KINDS = ("dividend_entitlement", "receivable_booked", "receivable_paid", "cash_in_lieu",
          "share_change", "terminal_entitlement", "dividend_tax", "action_correction")  # fmt: skip
-#: The kinds whose amount is a line of the bridge, by that line (5.9.1's table).
-LINES = {**dict.fromkeys(("dividend_entitlement", "cash_in_lieu", "terminal_entitlement"),
-                         "distributions"),
-         "dividend_tax": "taxes", "action_correction": "action_corrections"}  # fmt: skip
+#: The kinds whose amount is a line of the bridge, by that line (5.9.1's table, `LINE`).
+LINES = {kind: LINE[kind] for kind in KINDS if kind in LINE}
 
 
 def note(state: AccountState, kind: str, chain: str, *, session: int, instrument_idx: int,
