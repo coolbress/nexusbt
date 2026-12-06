@@ -28,6 +28,7 @@ import nexusbt.execution._loop as loop
 from nexusbt.accounting import AccountState, BridgeRows, FxView, Marks, bridge, bridge_of, value
 from nexusbt.accounting._actions import convert_holding, due_events, unlock
 from nexusbt.accounting._delistings import TERMINAL_CASH, held_path
+from nexusbt.accounting._dividends import paid_before_ex
 from nexusbt.accounting._journal import KINDS
 from nexusbt.accounting._marks import micros
 from nexusbt.accounting._ratios import cash_in_lieu, convert, event_ratio
@@ -50,7 +51,7 @@ from nexusbt.contracts import (
     UnknownInclusionPolicy,
     terminal_value,
 )
-from nexusbt.data import DataConfig, open_snapshot
+from nexusbt.data import DataConfig, open_snapshot, pay_before_ex_lines
 from nexusbt.data._actions import declared_pay_dates, with_declared_pay_dates
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
@@ -497,6 +498,46 @@ def test_G21() -> None:  # noqa: N802 - plan T3.10's name
                  "pay_date_status": written["pay_date_status"], "receivable_minor": owed(s),
                  "cash_minor": s.cash_minor, "nav_minor": worth}
                 for day, (s, worth) in seen.items() if day in wanted]  # fmt: skip
+    assert got == case["expected"]
+
+
+def test_G111_pay_date_before_the_ex_date() -> None:  # noqa: N802 - the case's name
+    """G-111, every row: a pay date before the ex-date is paid at the ex-date's start, on the
+    holding of the close before, counted once as `pay_before_ex` with its one E30; the shares
+    bought at the ex-date's open earn nothing."""
+    case = yaml.safe_load((CASES / "G-111.yaml").read_text(encoding="utf-8"))
+    given, event, buy = case["input"], case["input"]["event"], case["input"]["buy"]
+    closes = {c["session"]: c["close"] for c in given["closes"]}
+    days = tuple(map(dt.date.fromisoformat, closes))
+    row = paying("G111", event["cash_per_share"], event["ex_date"], event["pay_date"])
+    start = shares(given["holding"]["qty"], given["cash_minor"])
+    start = o.add(
+        start,
+        instrument_idx=0,
+        side=Side.BUY,
+        requested_qty=buy["qty"],
+        decision_price=closes[buy["decision_session"]],
+        eligible_from_session=days.index(dt.date.fromisoformat(buy["fill_session"])),
+    )
+    got = []
+    for day, (s, worth) in run_sessions(start, [row], closes).items():
+        booked = len(s.booked_qty) > 0
+        pay = dt.date(1970, 1, 1) + dt.timedelta(days=int(s.booked_pay_date[0])) if booked else None
+        used = max(pay, days[int(s.booked_ex_session[0])]) if pay else None  # 5.6.11's rule
+        counted = paid_before_ex(s, days) if booked else None
+        got.append(
+            {
+                "session": day,
+                "qty": int(s.qty[0]),
+                "dividend_minor": int(s.booked_amount_minor.sum()),
+                "receivable_minor": owed(s),
+                "cash_minor": s.cash_minor,
+                "nav_minor": worth,
+                "pay_date_used": used and used.isoformat(),
+                "pay_before_ex": counted,
+                "e30": None if counted is None else len(pay_before_ex_lines(counted)),
+            }
+        )
     assert got == case["expected"]
 
 

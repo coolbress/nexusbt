@@ -15,6 +15,7 @@ import pyarrow as pa
 import pytest
 
 from nexusbt.accounting import AccountState, Event
+from nexusbt.accounting._dividends import estimated_used
 from nexusbt.contracts import ActionsAt, CapabilityError, ResolvedActions, SessionInputs
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt_tds.actions import resolve
@@ -199,6 +200,19 @@ def test_a_cancellation_undone_with_a_new_pay_date() -> None:
     assert corrections(seen) == {"2024-04-15": -50_000, "2024-04-19": 50_000}
     assert [money(seen[d])[:2] for d in ("2024-04-26", "2024-05-02", "2024-05-03")] == [
         (0, 50_000), (0, 50_000), (50_000, 0)]  # fmt: skip
+
+
+def test_an_estimated_pay_date_used_is_counted() -> None:
+    # 6.6 E28: paid on 04-05 marked `estimated`: 1, owed on it before then too; made
+    # `observed` before payment (known 04-03): 0; made `observed` after it (05-01): still 1.
+    guess = version(0, pay_date_status="estimated")
+    seen = run([guess], "2024-04-05")
+    assert [estimated_used(seen[d].state) for d in ("2024-04-04", "2024-04-05")] == [1, 1]
+    sure = version(1, evening("2024-04-03"), pay_date_status="observed")
+    assert estimated_used(run([guess, sure], "2024-04-05")["2024-04-05"].state) == 0
+    later = version(1, evening("2024-05-01"), pay_date_status="observed")
+    assert estimated_used(run([guess, later], "2024-05-02")["2024-05-02"].state) == 1
+    assert estimated_used(run([version(0)], "2024-04-05")["2024-04-05"].state) == 0
 
 
 def test_a_new_pay_date_after_payment() -> None:

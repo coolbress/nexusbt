@@ -14,9 +14,17 @@ import pyarrow.parquet as pq
 import pytest
 
 import nexusbt as nx
+from nexusbt.api._record import run_warnings
 from nexusbt.api._run import run_backtest
 from nexusbt.contracts import FallbacksPolicy, SnapshotError
-from nexusbt.data import DataConfig, open_snapshot, paid_dates_moved
+from nexusbt.data import (
+    DataConfig,
+    estimated_pay_dates,
+    open_snapshot,
+    paid_before_ex_warned,
+    paid_dates_moved,
+    pay_before_ex_lines,
+)
 from nexusbt.data._capabilities import CapabilityRequest
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.hash import write_hashes
@@ -131,5 +139,39 @@ def test_pay_dates_moved_after_payment_are_counted(as_record: Path) -> None:
         paid_dates_moved(snapshot, 2, said)
     what = ("2 pay-date changes came after the dividend's cash was paid; the cash stays where"
             " it was paid")  # fmt: skip
+    assert said == [f"E30 {what}"]
+    assert what in str(seen[0].message)
+
+
+def test_E28_counted(as_record: Path) -> None:  # noqa: N802 - the warning's code
+    """6.6 E28: the dividends that used a pay date marked `estimated` are one E28 with their
+    count, a line of the run's warnings that `data.warnings` counts under E28; none, no line."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # F-05's own E30
+        snapshot = opened(as_record)
+    said: list[str] = []
+    estimated_pay_dates(snapshot, 0, said)
+    assert said == []
+    with pytest.warns(UserWarning, match=r"\[E28\]") as seen:
+        estimated_pay_dates(snapshot, 3, said)
+    assert said == ["E28 3 dividends used an estimated pay date"]
+    message = str(seen[0].message)
+    assert "cash may arrive on another day" in message
+    assert "check the dates marked estimated in pay_date_status" in message
+    counts, lines = run_warnings({}, [*said, "E30 x"])
+    assert (counts, lines) == ({"E28": 1, "E30": 1}, [*said, "E30 x"])
+
+
+def test_pay_before_ex_counted(as_record: Path) -> None:
+    """5.6.11, G-111: the dividends paid at their ex-date's start, their pay date before it,
+    are one E30 with their count; none, no line."""
+    assert pay_before_ex_lines(0) == []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # F-05's own E30
+        snapshot = opened(as_record)
+    said: list[str] = []
+    with pytest.warns(UserWarning, match=r"\[E30\]") as seen:
+        paid_before_ex_warned(snapshot, 2, said)
+    what = "2 dividends had a pay date before their ex-date and were paid at the ex-date's start"
     assert said == [f"E30 {what}"]
     assert what in str(seen[0].message)

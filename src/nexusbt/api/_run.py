@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from nexusbt import api
 from nexusbt.accounting import AccountState
+from nexusbt.accounting._dividends import estimated_used, paid_before_ex
 from nexusbt.api import _backtest, _inputs, _orders, _record, _rerun
 from nexusbt.api._daily import daily_table
 from nexusbt.api._headline import is_parity
@@ -35,8 +36,10 @@ from nexusbt.data import (
     datasets_with_rows,
     delisted_in_period,
     dropped_rows,
+    estimated_pay_dates,
     market_view,
     no_price_rows,
+    paid_before_ex_warned,
     paid_dates_moved,
     table_value_hash,
 )
@@ -129,6 +132,8 @@ def run_backtest(
         start = AccountState.start(len(view.instruments), got.capital)
         result = simulate(found, view, got.knobs, start, None)
         paid_dates_moved(opened, int(result.state.booked_paid_moved.sum()), said_e30)
+        paid_before_ex_warned(opened, paid_before_ex(result.state, view.calendar), said_e30)
+        estimated_pay_dates(opened, estimated_used(result.state), said_e30)  # 6.6 E28
         valued = _backtest.series(result, found, view)
         rate, days = got.sim["cash_rate_bps"], got.pack["shorting"]["day_count"]
         measured = metrics(valued.dates, valued.nav, excess_rate(valued.dates, rate, days),
