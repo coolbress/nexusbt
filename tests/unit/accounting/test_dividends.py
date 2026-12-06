@@ -175,7 +175,7 @@ def test_a_withholding_in_whole_won_is_booked() -> None:
     [
         (-10, {}, "on a short holding"),
         (10, {"pay_date": None}, "pay date None"),
-        (10, {"pay_date_status": "declared"}, "declared"),
+        (10, {"pay_date_status": "missing"}, "missing"),
         (10, {"currency": "USD"}, "cash in USD, not KRW"),
         (10, {"cash_per_share": None}, "cash_per_share is None"),
         (-10, {"ts_terms_available": OPEN[3]}, "on a short holding"),  # its amount unknown

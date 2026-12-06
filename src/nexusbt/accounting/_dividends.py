@@ -170,7 +170,7 @@ def money(r: Resolution, held: int, inputs: SessionInputs,
     _refused(r, held, withholding, withheld)
     if effects.pay_date is None or effects.pay_date_status not in STATUSES:
         raise NotImplementedError(f"a cash dividend's pay date {effects.pay_date}"
-                                  f" ({effects.pay_date_status}): T3.10")  # fmt: skip
+                                  f" ({effects.pay_date_status})")  # fmt: skip
     if effects.currency is not None and effects.currency != inputs.currency:  # #914, 20
         raise NotImplementedError(f"a cash dividend's cash in {effects.currency},"
                                   f" not {inputs.currency}")  # fmt: skip
@@ -190,8 +190,9 @@ def pay_session(r: Resolution, inputs: SessionInputs) -> int:
     return max(bisect.bisect_left(inputs.calendar, r.effects.pay_date), inputs.session)
 
 
-#: The codes of `booked_pay_status`: TDS 5.11's `pay_date_status` values that are read.
-STATUSES = (None, "observed", "estimated")
+#: The codes of `booked_pay_status`: TDS 5.11's `pay_date_status` values that are read,
+#: `missing` aside (a declared date is `declared`, 5.6.11).
+STATUSES = (None, "observed", "estimated", "declared")
 
 
 def settlement(r: Resolution) -> tuple[int, int]:
