@@ -39,6 +39,7 @@ from nexusbt.data import (
     no_price_rows,
     table_value_hash,
 )
+from nexusbt.data._capabilities import ex_is_record_said
 from nexusbt.data._capabilities import said as fallbacks_said
 from nexusbt.execution import simulate
 from nexusbt.research._metrics import excess_rate, metrics
@@ -118,6 +119,8 @@ def run_backtest(
             lag=got.knobs.information_lag_sessions,
         )  # fmt: skip
         said_e30: list[str] = []  # the E30 lines this run says, its warnings (6.6 (c))
+        said_e30 += [f"E30 {ex_is_record_said(f.count)}" for f in opened.fallbacks
+                     if f.id == "F-05" and f.market == market]  # 4.5 F-05's count  # fmt: skip
         dropped = dropped_rows(opened, set(left), said_e30)  # one E30 (4.4 step 5, #866)
         read_volume = got.knobs.tradability_rules == "zero_volume_only"
         view = market_view(opened, market, grid.start, grid.end, volume=read_volume)
