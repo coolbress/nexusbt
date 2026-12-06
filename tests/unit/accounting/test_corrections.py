@@ -187,6 +187,20 @@ def test_a_new_pay_date_before_payment() -> None:
     assert not status["2024-04-04"].state.receivable_estimated.any()
 
 
+def test_a_cancellation_undone_with_a_new_pay_date() -> None:
+    # Paid 04-26 as first given; cancelled 04-12 (the receivable goes, -50,000 on 04-15);
+    # `effective` again 04-18 with the pay date 05-03: +50,000 on 04-19, a receivable paid on
+    # 05-03, not 04-26.
+    first, later = dt.date(2024, 4, 26), dt.date(2024, 5, 3)
+    rows = [version(0, pay_date=first),
+            version(1, evening("2024-04-12"), status="cancelled", pay_date=first),
+            version(2, evening("2024-04-18"), pay_date=later)]  # fmt: skip
+    seen = run(rows, "2024-05-03")
+    assert corrections(seen) == {"2024-04-15": -50_000, "2024-04-19": 50_000}
+    assert [money(seen[d])[:2] for d in ("2024-04-26", "2024-05-02", "2024-05-03")] == [
+        (0, 50_000), (0, 50_000), (50_000, 0)]  # fmt: skip
+
+
 def test_a_new_pay_date_after_payment() -> None:
     # Row 9, Decision 1 (c): paid 04-05; a version known 05-01 gives 04-12, the same amount:
     # no entry, the cash as it was, and the change counted once.

@@ -5,12 +5,15 @@ is booked. Another amount, a cancellation, a status without effect, or another `
 is one `action_correction` entry of the difference: a receivable correction before payment,
 a cash correction after it. Past entries stay (INV-16). Another settlement moves no money
 (Decision 1 (b), (c)): an unpaid receivable is paid by the newer date; after payment the
-change is counted. Another ex-date stops with E18 (Decision 1 (f))."""
+change is counted. Another ex-date stops with E18 (Decision 1 (f)). A split learned after the
+ex-date of a dividend booked on the shares before it moves the booked holding to the shares
+after it, and the money with it (5.3.3a (7), (10))."""
 
 from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+from fractions import Fraction
 
 import numpy as np
 
@@ -82,6 +85,24 @@ def _standing(state: AccountState, chain: str) -> list[int]:
             f"{chain}: more than one receivable"
         )
     return standing
+
+
+def resplit(state: AccountState, chain_id: str, then: int | None, ratio: Fraction,
+            inputs: SessionInputs, withholding: object) -> AccountState | None:  # fmt: skip
+    """The booked dividend `chain_id` on the shares after a split applied late that took
+    effect before its ex-date: `then` held at the split's effective start, or with no `then`
+    all its shares converted (as `_dividends.resize` does an entitlement), and one correction
+    of its money on them. None where it is not booked."""
+    ids = state.booked_event_chain_id.to_pylist()
+    if chain_id not in ids or inputs.actions is None:
+        return None
+    k, r = ids.index(chain_id), inputs.actions.actions.chains[chain_id]
+    held = int(state.booked_qty[k])
+    qty = state.booked_qty.copy()
+    qty[k] = _dividends.shares_after(held, held if then is None else then, ratio)
+    state = dataclasses.replace(state, booked_qty=qty)
+    gross, _, withheld = _dividends.money(r, int(qty[k]), inputs, withholding)
+    return _correct(state, k, r, gross - withheld, inputs)
 
 
 def _micros(at: dt.datetime) -> int:

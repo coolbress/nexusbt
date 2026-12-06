@@ -69,21 +69,6 @@ def changed(now: ActionsAt, before: ActionsAt,
     return out
 
 
-def not_built(r: Resolution, inputs: SessionInputs, what: str, why: str,
-              clause: str) -> CapabilityError:  # fmt: skip
-    """M1b's E18 for what T3.10 builds on a held cash distribution."""
-    day = str(inputs.calendar[inputs.session]) if inputs.calendar else f"{inputs.session}"
-    return CapabilityError(
-        what=f"{what} is not built yet",
-        where=f"corporate_actions, on dividend {r.chain_id} of {r.instrument_id},"
-        f" read at the session of {day}",
-        why=why,
-        fix=f"end the run before {day}, or leave {r.instrument_id} out of the strategy's universe",
-        more=f"spec {clause}, 5.6.11 and 6.6 E18; ticket T3.10",
-        layer=f"config — corporate_actions dividend {r.chain_id}",
-    )
-
-
 _REVIVED = "a cash dividend cancelled before its amount is published, and paid in a later version"
 _REVIVED_WHY = ("5.3.3a (3) and (7) do not say whether a later version gives the entitlement"
                 " back, and dropping it would leave out what the data pays")  # fmt: skip
