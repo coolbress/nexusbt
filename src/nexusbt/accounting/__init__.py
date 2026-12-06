@@ -24,9 +24,9 @@ class AccountingPolicy: ...
 
 @dataclass(frozen=True, slots=True)
 class Event:
-    """What a session booked, for its bridge row: `kind` is the row, `distributions`, with its
-    signed amount in minor units, or `fill` or `terminal` (a delisting's), whose rows are not
-    built."""
+    """What a session booked, for its bridge row: `kind` is the line, `distributions`, `taxes`
+    or `action_corrections`, with its signed amount in minor units, or `fill` or `terminal` (a
+    delisting's), whose rows are not built."""
 
     kind: str = ""
     amount_minor: int = 0
@@ -191,13 +191,15 @@ def value(state: AccountState, marks: Marks, fx: FxView, *, asof: dt.datetime) -
 
 def bridge(prev: Valuation, cur: Valuation, events: Sequence[Event]) -> BridgeRows:
     """The day's bridge row of one sleeve (5.6.9, INV-06), from the valuation before to this
-    one: `price_pnl`, the change in the holdings' values, and `distributions`, the events'
-    amounts. Neither is what the other leaves of the change of `nav_economic`. The loop's
-    amount is the money its steps up to (b) book, taken together, so `total` against that
-    change catches money moved outside them, not a wrong amount within them (P-BRIDGE holds
-    `distributions` to the events' terms). A saved run's rows are `bridge_of`'s, read from
-    its `account_events`."""
-    if other := sorted({e.kind for e in events if e.kind != "distributions"}):
+    one: `price_pnl`, the change in the holdings' values, and `distributions`, `taxes` and
+    `action_corrections`, the events' amounts. None is what the others leave of the change of
+    `nav_economic`. The loop's amounts are the money its steps up to (b) book, by line, so
+    `total` against that change catches money moved outside them, not a wrong amount within
+    them (P-BRIDGE holds `distributions` to the events' terms). A saved run's rows are
+    `bridge_of`'s, read from its `account_events`."""
+    booked = {"distributions": 0, "taxes": 0, "action_corrections": 0}
+    if other := sorted({e.kind for e in events if e.kind not in booked}):
         raise NotImplementedError(f"the bridge rows of events: {', '.join(other)}")
-    return BridgeRows(price_pnl=int((cur.position_minor - prev.position_minor).sum()),
-                      distributions=sum(e.amount_minor for e in events))  # fmt: skip
+    for e in events:
+        booked[e.kind] += e.amount_minor
+    return BridgeRows(price_pnl=int((cur.position_minor - prev.position_minor).sum()), **booked)

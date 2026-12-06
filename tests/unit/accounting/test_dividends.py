@@ -10,7 +10,8 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from nexusbt.accounting import AccountState
+from nexusbt.accounting import AccountState, Event
+from nexusbt.accounting._journal import KINDS
 from nexusbt.contracts import ActionsAt, CapabilityError, ResolvedActions, SessionInputs
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
@@ -109,14 +110,33 @@ def test_pay_dates_other_than_a_later_session() -> None:
     assert booked(step(state, 3, beyond, calendar=DAYS[:4]).state) == (0, [5_000])
 
 
-def test_a_withholding_other_than_0_stops_with_e18() -> None:
-    # 15% of 100 x 500 is 42,500 by 5.6.11, so 50,000 is not booked; a `net` row has none.
-    taxed = SimConfig(withholding={"KR": 0.15, "US": 0.0})
-    with pytest.raises(CapabilityError, match="withholding other than 0 is not built yet"):
-        step(holding(100), MONDAY, [dividend()], config=taxed)
+def test_a_withholding_in_whole_won_is_booked() -> None:
+    # #1083 Decision 2: 15% of 100 x 500 is 7,500, its own `dividend_tax` row of the chain
+    # after the entitlement's 50,000, and the receivable 42,500; a `net` row has none.
+    taxed = SimConfig(withholding=0.15)
+    result = step(holding(100), MONDAY, [dividend()], config=taxed)
+    state = result.state
+    rows = [
+        (KINDS[k], a)
+        for k, a in zip(
+            state.journal_kind.tolist(), state.journal_amount_minor.tolist(), strict=True
+        )
+    ]
+    assert (booked(state), rows) == ((0, [42_500]), [
+        ("dividend_entitlement", 50_000), ("dividend_tax", -7_500),
+        ("receivable_booked", 42_500)])  # fmt: skip
+    assert state.journal_event_chain_id.to_pylist() == ["D"] * 3
+    assert result.entries == (Event("distributions", 50_000), Event("taxes", -7_500))
     none = SimConfig(withholding={"KR": 0.0, "US": 0.0})
     for row, config in ((dividend(gross_or_net="net"), taxed), (dividend(), none)):
         assert booked(step(holding(100), MONDAY, [row], config=config).state) == (0, [50_000])
+    # The cells of a table by market reach the loop as the run's market's one.
+    with pytest.raises(AssertionError, match="withholding by market"):
+        step(holding(100), MONDAY, [dividend()],
+             config=SimConfig(withholding={"KR": 0.15, "US": 0.0}))  # fmt: skip
+    # A tax in part of a won stops (#1088 rounds it): 100 x 0.5 x 0.15 is 7.5.
+    with pytest.raises(CapabilityError, match="withholding other than 0 is not built yet"):
+        step(holding(100), MONDAY, [dividend(0.5)], config=taxed)
 
 
 @pytest.mark.parametrize(
@@ -204,14 +224,11 @@ def test_the_other_cash_distributions_take_the_same_path(kind: str) -> None:
                         "ts_announced": OPEN[3], "ts_terms_available": OPEN[4]}  # fmt: skip
     with pytest.raises(NotImplementedError, match="cancelled or changed before its amount"):
         step(state, 3, [*later, other])
-    # 15% withheld: a special dividend stops with E18; a return of capital has no
-    # withholding (5.6.11) and is booked whole.
+    # 15% withheld: a special dividend is 42,500 (#1083 Decision 2); a return of capital has
+    # no withholding (5.6.11) and is booked whole.
     taxed = SimConfig(withholding={"KR": 0.15})
-    if kind == "special_dividend":
-        with pytest.raises(CapabilityError, match="withholding other than 0"):
-            step(holding(100), MONDAY, rows, config=taxed)
-    else:
-        assert booked(step(holding(100), MONDAY, rows, config=taxed).state) == (0, [50_000])
+    whole = 42_500 if kind == "special_dividend" else 50_000
+    assert booked(step(holding(100), MONDAY, rows, config=taxed).state) == (0, [whole])
 
 
 def later(row: dict[str, Any], known: dt.datetime, **more: Any) -> dict[str, Any]:

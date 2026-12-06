@@ -575,16 +575,21 @@ def book_due(state: AccountState, due: Due, prev_close: float, minor_unit: int, 
 
 
 def receivable(state: AccountState, chain: str, i: int, amount: int, unrounded: float, *,
-               session: int, ts_known: int, entitled: bool = True,
+               session: int, ts_known: int, entitled: bool = True, tax: int = 0,
                **row: object) -> AccountState:  # fmt: skip
-    """`state` with a receivable of `amount` on instrument `i`, `row` its other columns: a
-    `receivable_booked` row of `chain`, after the `dividend_entitlement` row that puts the
-    amount in `distributions` where `entitled` (#921 Decisions, 10: a capital reduction's cash
-    is one too)."""
+    """`state` with a receivable of `amount` less `tax` on instrument `i`, `row` its other
+    columns: a `receivable_booked` row of `chain`, after the `dividend_entitlement` row that
+    puts `amount` in `distributions` where `entitled` (#921 Decisions, 10: a capital
+    reduction's cash is one too), and a `dividend_tax` row of `-tax` where it is not 0, in
+    `taxes` (5.6.11)."""
     at = {"session": session, "instrument_idx": i, "ts_known": ts_known}
     if entitled:
         state, _ = _journal.note(state, "dividend_entitlement", chain, amount_minor=amount,
                                  unrounded=unrounded, **at)  # fmt: skip
+    if tax:
+        state, _ = _journal.note(state, "dividend_tax", chain, amount_minor=-tax,
+                                 unrounded=float(-tax), **at)  # fmt: skip
+        amount, unrounded = amount - tax, unrounded - tax
     state, booked = _journal.note(state, "receivable_booked", chain, amount_minor=amount,
                                   unrounded=unrounded, **at)  # fmt: skip
     return add_row(state, "receivable", instrument_idx=i, amount_minor=amount,
