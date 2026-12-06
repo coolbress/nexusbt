@@ -199,6 +199,8 @@ MARKET_EXECUTION = (
     "G-31",  # a null open: blocked(no_open), carried over, filled at the next open
     "G-11",  # a new listing's ADV: 9 sessions count -> capacity_unknown; 10 -> fills
     "G-41",  # the buy cash allocation with the minimum commission: 995 fill, 5 cancelled
+    "G-13",  # KR price limits: an open buy at U and a locked-down close sell blocked, filled next
+    "G-112",  # locked_up absent: a close at U blocks the close buy; one tick under fills
 )
 
 
