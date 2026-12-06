@@ -1,0 +1,94 @@
+"""A later version of a cash distribution booked on a holding (spec 5.3.3a (7), 5.6.11
+"Corrections and cancellations"; #1083 Decision 1 (a), (e)): at each session's start, the
+money the version the resolver gives now makes on the holding of the ex-date, against what
+is booked. Another amount, a cancellation, a status without effect, or another `gross_or_net`
+is one `action_correction` entry of the difference: a receivable correction before payment,
+a cash correction after it. Past entries stay (INV-16)."""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+
+import numpy as np
+
+from nexusbt.accounting import _actions, _dividends, _journal
+from nexusbt.accounting._state import AccountState
+from nexusbt.contracts import Resolution, SessionInputs
+
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+_CHANGED = "a version that changes after it took effect: 5.3.3a (7)"
+
+
+def follow(state: AccountState, inputs: SessionInputs, withholding: object) -> AccountState:
+    """Each booked chain as the resolver gives it at this session's start. A version waiting
+    for its terms again leaves what is booked until they are out (5.3.3a (4)); a change of the
+    name, the kind, the ex-date or the settlement stops, as before this ticket."""
+    now, before = inputs.actions, inputs.before
+    if now is None or not len(state.booked_qty):
+        return state
+    for k, chain in enumerate(state.booked_event_chain_id.to_pylist()):
+        r, i = now.actions.chains.get(chain), int(state.booked_instrument_idx[k])
+        was = None if before is None else before.actions.chains.get(chain)
+        if r is None or r.instrument_id != inputs.instruments[i] or (
+                was is not None and was.kind != r.kind):  # fmt: skip
+            raise NotImplementedError(_CHANGED)
+        if r.terms_pending:
+            continue
+        target = 0
+        if r.effective:
+            if r.ts_effective is None or _micros(r.ts_effective) != state.booked_ts_effective[k]:
+                raise NotImplementedError(_CHANGED)
+            if _dividends.settlement(r) != (int(state.booked_pay_date[k]),
+                                            int(state.booked_pay_status[k])):  # fmt: skip
+                raise NotImplementedError(_CHANGED)
+            gross, _, withheld = _dividends.money(r, int(state.booked_qty[k]), inputs,
+                                                  withholding)  # fmt: skip
+            target = gross - withheld
+        state = _correct(state, k, r, target, inputs)
+    return state
+
+
+def _micros(at: dt.datetime) -> int:
+    return (at - _EPOCH) // dt.timedelta(microseconds=1)
+
+
+def _correct(state: AccountState, k: int, r: Resolution, target: int,
+             inputs: SessionInputs) -> AccountState:  # fmt: skip
+    """The booked chain `k`, its money now `target`: an `action_correction` row of the
+    difference, known at this session's start, on its standing receivable, which a version
+    without effect removes; on the cash where it is paid; or, where a cancellation removed it
+    before payment, a receivable again, paid by the version's pay date."""
+    diff = target - int(state.booked_amount_minor[k])
+    if diff == 0:
+        return state
+    chain, i = r.chain_id, int(state.booked_instrument_idx[k])
+    known = _micros(inputs.actions.ts_open) if inputs.actions else -1
+    state, row = _journal.note(state, "action_correction", chain, session=inputs.session,
+                               instrument_idx=i, amount_minor=diff, unrounded=float(diff),
+                               ts_known=known)  # fmt: skip
+    amounts = state.booked_amount_minor.copy()
+    amounts[k] = target
+    state = dataclasses.replace(state, booked_amount_minor=amounts)
+    ids = state.journal_event_chain_id.to_pylist()
+    standing = [n for n, j in enumerate(state.receivable_journal_row.tolist()) if ids[j] == chain]
+    if len(standing) > 1:
+        raise AssertionError(f"{chain}: more than one receivable")
+    if standing:
+        owed = state.receivable_amount_minor.copy()
+        owed[standing[0]] += diff
+        state = dataclasses.replace(state, receivable_amount_minor=owed)
+        if r.effective:
+            return state
+        kept = np.ones(len(owed), np.bool_)
+        kept[standing[0]] = False
+        return dataclasses.replace(state, **{f.name: getattr(state, f.name)[kept]
+                                             for f in dataclasses.fields(state)
+                                             if f.name.startswith("receivable_")})  # fmt: skip
+    if state.booked_paid[k]:
+        return dataclasses.replace(state, cash_minor=state.cash_minor + diff)
+    return _actions.add_row(state, "receivable", kind=_dividends.CASH_KINDS[r.kind or ""],
+                            instrument_idx=i, amount_minor=diff,
+                            pay_session=_dividends.pay_session(r, inputs),
+                            estimated=r.effects.pay_date_status == "estimated",
+                            ts_known=known, journal_row=row)  # fmt: skip

@@ -23,6 +23,7 @@ from nexusbt.accounting import (
     AccountState,
     Event,
     _actions,
+    _corrections,
     _delistings,
     _dividends,
     _journal,
@@ -115,15 +116,16 @@ def _held_through(state: AccountState, session: SessionInputs, held: _state.I64,
 
 def _changed_dividends(state: AccountState, session: SessionInputs, held: _state.I64,
                        config: SimConfig) -> None:  # fmt: skip
-    """A cash dividend changed after its amount had effect stops where it was booked, the name
-    held at its ex-date (5.3.3a (7)): E18 for another amount or a cancellation (#901). Any
-    other change, or a holding not known, stops without choosing."""
+    """A cash dividend changed after its amount had effect and that was not booked: no stop
+    where the name was not held at its ex-date, before or after the change; else it stops
+    without choosing. One booked is `_corrections.follow`'s (5.3.3a (7))."""
     if session.actions is None or session.before is None:
         return
     changes = _dividends.changed(session.actions, session.before, config.withholding)
     unbooked = state.entitlement_event_chain_id.to_pylist()  # waiting for a split's terms
-    for was, r, corrected in changes:
-        if was.chain_id in unbooked:  # `publish` reads it
+    followed = state.booked_event_chain_id.to_pylist()
+    for was, r, _ in changes:
+        if was.chain_id in unbooked or was.chain_id in followed:  # `publish`'s, `follow`'s
             continue
         read = [was]
         if r.effective and r.ts_effective and r.ts_effective <= session.actions.ts_open:
@@ -136,11 +138,6 @@ def _changed_dividends(state: AccountState, session: SessionInputs, held: _state
             holdings.append(_held_through(state, session, held, i, v.ts_effective))
         if all(had is False for had in holdings):
             continue
-        if corrected and holdings[0]:
-            raise _dividends.not_built(
-                was, session, "a change to a cash dividend already booked",
-                "5.3.3a (7) corrects what was booked, and going on would keep the old amount",
-                "5.3.3a (7)")  # fmt: skip
         raise NotImplementedError("a version that changes after it took effect: 5.3.3a (7)")
 
 
@@ -431,7 +428,10 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
             raise AssertionError("the resolver at a session's start without the one before it")
         read = (session.actions, session.before, session.instruments, state.qty)
         found, others = _actions.due_events(*read, config.decimal_ratio)
-        paying = _dividends.taking_effect(session.actions, session.before)
+        followed = state.booked_event_chain_id.to_pylist()  # in effect again: `follow`'s
+        paying = [(chain_id, r) for chain_id, r in
+                  _dividends.taking_effect(session.actions, session.before)
+                  if chain_id not in followed]  # fmt: skip
         state, events = _cash_mergers(state, session, held)
         others = [other for other in others if other[1] not in _dividends.CASH_KINDS]
         if others:  # T3.10's and T3.11's
@@ -483,6 +483,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         for row in np.flatnonzero(live).tolist():
             state, made = o.rebase(state, row, due.ratio, int(session.lot[i]))
             events += made
+    state = _corrections.follow(state, session, config.withholding)
     _changed_dividends(state, session, held, config)
     state = _book_dividends(state, session, held, ex_today, paying, config)
     waits = functools.partial(_waited, state, session, held)

@@ -272,30 +272,35 @@ CHANGED = "a version that changes after it took effect"
 HELD = {1: 100, MONDAY: 100}  # 100 at the starts of Friday and of Monday, the ex-date
 
 
-def test_amendment_after_the_amount_is_booked_E18() -> None:  # noqa: N802 - plan's name
+def test_a_booked_dividend_changed_after_its_ex_date() -> None:
     # 100 shares, 500 won booked on Monday, a receivable or (paid Monday) cash; on Tuesday
-    # another amount or a cancellation is known: E18, the shares sold since or not.
+    # another amount or a cancellation is known: one correction of the difference on the
+    # holding of the ex-date, the shares sold since or not (#1083 Decision 1 (a)).
     for pay in (4, MONDAY):
         first = dividend(pay=pay)
         state = step(holding(100), MONDAY, [first]).state
-        for change in ({"cash_per_share": 600.0}, {"status": "cancelled"}):
+        for change, diff in (({"cash_per_share": 600.0}, 10_000), ({"status": "cancelled"},
+                                                                   -50_000)):  # fmt: skip
             for now in (state, dataclasses.replace(state, qty=np.array([0]))):
-                with pytest.raises(CapabilityError, match="already booked is not built yet"):
-                    step(now, 3, [first, later(first, OPEN[3], **change)], HELD)
-    # Booked from an entitlement on Tuesday, then amended: E18 too.
+                result = step(now, 3, [first, later(first, OPEN[3], **change)], HELD)
+                assert result.entries == (Event("action_corrections", diff),)
+                assert sum(booked(result.state)[1]) + result.state.cash_minor == 50_000 + diff
+    # Booked from an entitlement on Tuesday, then amended on Wednesday: corrected too.
     first = dividend(ts_terms_available=OPEN[3])
     state = step(step(holding(100), MONDAY, [first]).state, 3, [first]).state
-    with pytest.raises(CapabilityError) as raised:
-        step(state, 4, [first, later(first, OPEN[4], cash_per_share=600.0)], HELD | {3: 100})
-    assert (raised.value.code, raised.value.parts["where"], raised.value.layer) == (
-        "E18", "corporate_actions, on dividend D of X, read at the session of 2024-04-03",
-        "config — corporate_actions dividend D")  # fmt: skip
-    # Under a withholding, a booked `net` amount that turns `gross` is another amount.
+    result = step(state, 4, [first, later(first, OPEN[4], cash_per_share=600.0)], HELD)
+    assert (result.entries, result.state.cash_minor) == (
+        (Event("action_corrections", 10_000),),
+        60_000,
+    )  # paid at Wednesday's start
+    # Under a withholding, a booked `net` amount that turns `gross` is another amount: 7,500
+    # withheld, the difference corrected.
     net, taxed = dividend(gross_or_net="net"), SimConfig(withholding={"KR": 0.15})
     state = step(holding(100), MONDAY, [net], config=taxed).state
-    with pytest.raises(CapabilityError, match="already booked"):
-        step(state, 3, [net, later(net, OPEN[3], gross_or_net="gross")], HELD, config=taxed)
-    # Not E18, 1: nothing held at the ex-date, bought since or never.
+    result = step(state, 3, [net, later(net, OPEN[3], gross_or_net="gross")], HELD, config=taxed)
+    assert (result.entries, booked(result.state)) == (
+        (Event("action_corrections", -7_500),), (0, [42_500]))  # fmt: skip
+    # Nothing held at the ex-date, bought since or never: nothing booked, nothing corrected.
     first = dividend()
     amended = [first, later(first, OPEN[3], cash_per_share=600.0)]
     for now, held_at in ((holding(50), {1: 0, MONDAY: 0}), (holding(0), None)):
@@ -309,16 +314,17 @@ def test_amendment_after_the_amount_is_booked_E18() -> None:  # noqa: N802 - pla
     given = [unknown, later(unknown, OPEN[3], cash_per_share=500.0)]
     state = step(holding(100), MONDAY, given).state
     assert waiting(step(state, 3, given, HELD).state) == ([], [50_000])
-    # Nothing booked changes in a version that says `gross`: no stop. Another pay date, or a
-    # holding the starts do not give, stops without choosing.
+    # Nothing booked changes in a version that says `gross`: no entry. One whose amount is to
+    # come leaves what is booked as it is (5.3.3a (4)). Another pay date stops, as before.
     state = step(holding(100), MONDAY, [first]).state
     same = [first, later(first, OPEN[3], gross_or_net="gross")]
-    assert booked(step(state, 3, same, HELD).state) == (0, [50_000])
-    moved = [first, later(first, OPEN[3], pay_date=DAYS[3])]
     unsaid = [first, later(first, OPEN[3], ts_terms_available=OPEN[4])]  # its amount to come
-    for rows, held_at in ((moved, HELD), (amended, None), (unsaid, HELD)):
-        with pytest.raises(NotImplementedError, match=CHANGED):
-            step(state, 3, rows, held_at)
+    for rows in (same, unsaid):
+        result = step(state, 3, rows, HELD)
+        assert (booked(result.state), result.entries) == ((0, [50_000]), ())
+    moved = [first, later(first, OPEN[3], pay_date=DAYS[3])]
+    with pytest.raises(NotImplementedError, match=CHANGED):
+        step(state, 3, moved, HELD)
     # A chain that turns into another kind stops, held or not.
     split = [first, later(first, OPEN[3], kind="split", ratio_num=2, ratio_den=1)]
     with pytest.raises(NotImplementedError, match=CHANGED):
