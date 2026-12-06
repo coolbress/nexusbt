@@ -2792,7 +2792,7 @@ A field the milestone cannot measure yet (no cache before T6.4 and T6.12, no fit
 | G-05 | stop sell intraday at Sp | G-20 | Korean dividend amount undisclosed (excluded from decision_value, included in nav_economic); variant: the entitlement stays even when sold after the ex-date and before the terms are disclosed |
 | G-06 | stop-limit triggered at the open → limit fill in the next session | G-21 | missing pay date declared: cash on the ex-date, or N calendar days after it, paid in the first session on or after that date, `pay_date_status = declared` (added to TDS 5.11 with #752); a receivable until then (the median and fallback estimate removed 2026-11-24, #752) [#725 Decisions 214, 215] |
 | G-07 | OCO stop and take-profit in the same bar → stop | G-22 | delisting observed / policy / lo / hi |
-| G-08 | entry at the open + stop in the same bar | G-23 | delisting after a long halt (stale valuation, session end of exit_date) |
+| G-08 | entry at the open + stop in the same bar | G-23 | delisting after a long halt (stale valuation until terminal session x, the first session on or after `exit_date`; the holding removed at the start of x, 5.6.13) |
 | G-09 | intraday limit entry + no take-profit in the same bar | G-24 | stock merger conversion + fractional-share cash |
 | G-10 | volume-cap partial fill carried over for 3 sessions | G-25 | an unsupported event on a held instrument → E12 |
 | G-11 | new listing, ADV unknown → blocked (`ADV_t` over `traded` and `no_trade` sessions, 5.6.6; #311, decision 2026-11-10) | G-26 | lapse of rights-offering rights recorded |

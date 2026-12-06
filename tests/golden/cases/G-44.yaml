@@ -1,0 +1,43 @@
+# Golden case G-44 (spec 8.2): a dividend cancelled after its announcement. Expected values are
+# literals; `check/G-44.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-44
+description: >-
+  One KR sleeve holds 100 shares of KR:T00044 and no cash. A cash dividend of 500 won a share,
+  terms public, goes ex on Monday 2024-04-01 with pay date Friday 2024-04-26: a receivable of
+  50,000 won from 04-01. On the evening of Friday 2024-04-12 the resolver gives the version
+  `cancelled`. At the start of Monday 2024-04-15, the first session after, one reversing entry
+  of the receivable (`action_correction`, -50,000) is booked; the rows before 04-15 are not
+  rewritten, and nothing is paid on 04-26. Zero costs, withholding 0.
+spec: "8.2 G-44; 5.6.11 corrections and cancellations; 5.3.3a (3) status, (7) correction of amounts already booked; 5.6.9 the bridge's `distributions` and `action_corrections`; INV-01, INV-07, INV-16"
+
+# 8.2 gives the cancellation after the announcement; the holding, the amount and the dates are
+# this case's choice. The cancellation comes after the ex-date, so a receivable stands to be
+# reversed, and between sessions, so no cutoff falls on its moment.
+input:
+  holding_at_close_of: "2024-03-29"
+  holding: {instrument_id: "KR:T00044", qty: 100}
+  cash_minor: 0                     # KRW, minor unit 1 won
+  versions:
+    - {known: "before 2024-04-01", kind: cash_dividend, ex_date: "2024-04-01", pay_date: "2024-04-26", cash_per_share: 500, status: effective}
+    - {known: "2024-04-12T20:00:00+09:00", kind: cash_dividend, ex_date: "2024-04-01", pay_date: "2024-04-26", cash_per_share: 500, status: cancelled}
+  closes:                           # raw, won; 9,500 on every session from 04-01
+    - {session: "2024-03-29", close: 10000}
+
+# One row per session, as that session ends: receivable, cash, the day's bridge lines
+# `distributions` and `action_corrections`, and the NAV.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   03-29: 100 x 10,000 = NAV 1,000,000
+#   04-01: 100 x 500 = 50,000 receivable, distributions 50,000; 950,000 + 50,000 = 1,000,000
+#   04-12: unchanged: the cancellation is known after this session
+#   04-15: reversing entry 0 - 50,000 = -50,000: receivable 0; NAV 950,000
+#   04-26: the pay date: no cash, no line moves
+expected:
+  - {session: "2024-03-29", receivable_minor: 0, cash_minor: 0, distributions_minor: 0, action_corrections_minor: 0, nav_minor: 1000000}
+  - {session: "2024-04-01", receivable_minor: 50000, cash_minor: 0, distributions_minor: 50000, action_corrections_minor: 0, nav_minor: 1000000}
+  - {session: "2024-04-12", receivable_minor: 50000, cash_minor: 0, distributions_minor: 0, action_corrections_minor: 0, nav_minor: 1000000}
+  - {session: "2024-04-15", receivable_minor: 0, cash_minor: 0, distributions_minor: 0, action_corrections_minor: -50000, nav_minor: 950000}
+  - {session: "2024-04-26", receivable_minor: 0, cash_minor: 0, distributions_minor: 0, action_corrections_minor: 0, nav_minor: 950000}
