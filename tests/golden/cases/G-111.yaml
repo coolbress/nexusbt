@@ -1,0 +1,44 @@
+# Golden case G-111 (spec 8.2): a dividend whose pay date is before its ex-date. Expected values
+# are literals; `check/G-111.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-111
+description: >-
+  One KR sleeve holds 10 shares of KR:T00111 and 100,000 won of cash. A cash dividend of 500 won
+  a share, its terms public, goes ex on Monday 2024-04-01 with `pay_date` Thursday 2024-03-28.
+  Nothing moves on 03-28: the holding that earns the dividend is not known before the close of
+  Friday 03-29. At the start of 04-01 the entitlement is made for the 10 shares held at that
+  close, and the receivable of 5,000 won and its cash come in the same session: the pay date
+  used is 2024-04-01, the row is counted once as `pay_before_ex` with one E30. A market buy of
+  10 more shares decided before and filled at the 04-01 open at 9,500 earns nothing. Zero costs,
+  withholding 0.
+spec: "8.2 G-111; 5.6.11 entitlement (the holding at the previous close), payment (`max(pay_date, ex_date)`, `pay_before_ex`); 5.6.3 (1)(b) and (c); 5.6.9"
+
+# 8.2 gives the holding, the amount, the two dates and the bought shares' earning nothing; the
+# cash, the buy's size and the prices are this case's choice.
+input:
+  holding_at_close_of: "2024-03-29"
+  holding: {instrument_id: "KR:T00111", qty: 10}
+  cash_minor: 100000                # KRW, minor unit 1 won
+  event: {kind: cash_dividend, ex_date: "2024-04-01", pay_date: "2024-03-28", cash_per_share: 500, ts_terms_available: "2024-03-15T18:00:00+09:00"}
+  buy: {decision_session: "2024-03-29", type: market, at: open, qty: 10, fill_session: "2024-04-01", fill_price: 9500}
+  closes:                           # raw, won
+    - {session: "2024-03-28", close: 10000}
+    - {session: "2024-03-29", close: 10000}
+    - {session: "2024-04-01", close: 9500}
+
+# One row per session, as that session ends. `dividend_minor` is the amount booked for the
+# event so far; `pay_date_used`, `pay_before_ex` and `e30` are null before the ex-date, when
+# nothing about the event has been booked.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   03-28 and 03-29: 10 x 10,000 + 100,000 = NAV 200,000; nothing booked on the pay date 03-28
+#   04-01 start: entitlement for the 10 shares of the 03-29 close: 10 x 500 = 5,000, a
+#         receivable and, the pay date used being max(03-28, 04-01) = 04-01, cash at once
+#   04-01 open: buy 10 x 9,500 = 95,000; cash 100,000 + 5,000 - 95,000 = 10,000; 20 shares
+#   04-01 close: 20 x 9,500 + 10,000 = NAV 200,000; the dividend is 5,000, not 20 x 500
+expected:
+  - {session: "2024-03-28", qty: 10, dividend_minor: 0, receivable_minor: 0, cash_minor: 100000, nav_minor: 200000, pay_date_used: null, pay_before_ex: null, e30: null}
+  - {session: "2024-03-29", qty: 10, dividend_minor: 0, receivable_minor: 0, cash_minor: 100000, nav_minor: 200000, pay_date_used: null, pay_before_ex: null, e30: null}
+  - {session: "2024-04-01", qty: 20, dividend_minor: 5000, receivable_minor: 0, cash_minor: 10000, nav_minor: 200000, pay_date_used: "2024-04-01", pay_before_ex: 1, e30: 1}

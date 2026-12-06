@@ -197,6 +197,10 @@ ACCOUNTING = (
     "G-42",  # a recovery published in December: out of decision_value in October and November
     "G-23",  # a delisting after a long halt: the stale close until x, removed at x's start
     "G-21",  # no pay date: paid on the declared date, or the first session on or after it
+    "G-111",  # a pay date before the ex-date: cash at the start of the ex-date session
+    "G-35",  # a return of capital and a net dividend are not withheld; a gross one is
+    "G-43",  # an amended amount: the difference booked the session after it is known
+    "G-44",  # a cancelled dividend: the receivable reversed, nothing paid
 )
 
 
