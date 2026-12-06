@@ -37,6 +37,7 @@ from nexusbt.data import (
     dropped_rows,
     market_view,
     no_price_rows,
+    paid_dates_moved,
     table_value_hash,
 )
 from nexusbt.data._capabilities import ex_is_record_said
@@ -127,6 +128,7 @@ def run_backtest(
         no_price = no_price_rows(opened, set(left) | view.no_price, said_e30)  # (4.4, #874)
         start = AccountState.start(len(view.instruments), got.capital)
         result = simulate(found, view, got.knobs, start, None)
+        paid_dates_moved(opened, int(result.state.booked_paid_moved.sum()), said_e30)
         valued = _backtest.series(result, found, view)
         rate, days = got.sim["cash_rate_bps"], got.pack["shorting"]["day_count"]
         measured = metrics(valued.dates, valued.nav, excess_rate(valued.dates, rate, days),

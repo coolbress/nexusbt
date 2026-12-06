@@ -15,7 +15,7 @@ import pyarrow as pa
 import pytest
 
 from nexusbt.accounting import AccountState, Event
-from nexusbt.contracts import ActionsAt, ResolvedActions, SessionInputs
+from nexusbt.contracts import ActionsAt, CapabilityError, ResolvedActions, SessionInputs
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt_tds.actions import resolve
 
@@ -157,3 +157,120 @@ def test_an_amount_to_come_is_corrected_once_it_is_out() -> None:
                       ts_terms_available=evening("2024-04-08"))  # fmt: skip
     seen = run([version(0), pending], "2024-04-09")
     assert corrections(seen) == {"2024-04-09": -5_000}
+
+
+def test_a_new_pay_date_before_payment() -> None:
+    # Row 8, Decision 1 (b): the same amount, a new pay date known 04-03: no correction, no
+    # cash on 04-05, the 50,000 at the new date's session.
+    later = run([version(0), version(1, evening("2024-04-03"), pay_date=dt.date(2024, 4, 12))],
+                "2024-04-12")  # fmt: skip
+    assert corrections(later) == {}
+    assert money(later["2024-04-05"]) == (0, 50_000, ())
+    assert [money(later[d])[:2] for d in ("2024-04-11", "2024-04-12")] == [
+        (0, 50_000), (50_000, 0)]  # fmt: skip
+    # Saturday 04-13: paid at the first session on or after it, Monday 04-15.
+    saturday = run([version(0), version(1, evening("2024-04-03"),
+                                         pay_date=dt.date(2024, 4, 13))], "2024-04-15")  # fmt: skip
+    assert [money(saturday[d])[:2] for d in ("2024-04-12", "2024-04-15")] == [
+        (0, 50_000), (50_000, 0)]  # fmt: skip
+    # 04-02, already past when it is known on 04-03's evening: paid at the start of 04-04.
+    past = run([version(0), version(1, evening("2024-04-03"), pay_date=dt.date(2024, 4, 2))],
+               "2024-04-04")  # fmt: skip
+    assert [money(past[d])[:2] for d in ("2024-04-03", "2024-04-04")] == [
+        (0, 50_000), (50_000, 0)]  # fmt: skip
+    assert corrections(past) == {}
+    # Only the status: `estimated` to `observed`, the date the same: paid on 04-05 as before.
+    status = run([version(0, pay_date_status="estimated"),
+                  version(1, evening("2024-04-02"), pay_date_status="observed")],
+                 "2024-04-05")  # fmt: skip
+    assert money(status["2024-04-05"])[:2] == (50_000, 0)
+    assert not status["2024-04-04"].state.receivable_estimated.any()
+
+
+def test_a_new_pay_date_after_payment() -> None:
+    # Row 9, Decision 1 (c): paid 04-05; a version known 05-01 gives 04-12, the same amount:
+    # no entry, the cash as it was, and the change counted once.
+    rows = [version(0), version(1, evening("2024-05-01"), pay_date=dt.date(2024, 4, 12))]
+    seen = run(rows, "2024-05-03")
+    assert corrections(seen) == {}
+    assert [money(seen[d]) for d in ("2024-05-02", "2024-05-03")] == [(50_000, 0, ())] * 2
+    assert int(seen["2024-05-03"].state.booked_paid_moved.sum()) == 1
+
+
+def test_a_column_outside_the_cash_and_its_settlement() -> None:
+    # Row 11, Decision 1 (d): `price_factor` 0.95 to 0.9474 and another `source`, known
+    # 05-01: no entry and no stop.
+    rows = [version(0, price_factor=0.95),
+            version(1, evening("2024-05-01"), price_factor=0.9474, source="other")]  # fmt: skip
+    seen = run(rows, "2024-05-03")
+    assert (corrections(seen), money(seen["2024-05-03"])) == ({}, (50_000, 0, ()))
+
+
+@pytest.mark.parametrize("booked", [True, False])
+def test_a_dividend_whose_ex_date_moves_stops(booked: bool) -> None:
+    # Row 12, Decision 1 (f): booked 04-01 on 100 shares, 40 sold on 04-02, a version known
+    # 04-03 moves the ex-date to 04-08: E18 at the start of 04-04, nothing booked for 04-08.
+    # Decision 6: the same where the amount is still to come (out on 04-10).
+    out = {} if booked else {"ts_terms_available": evening("2024-04-10")}
+    rows = [
+        version(0, **out),
+        version(
+            1, evening("2024-04-03"), **out, ts_effective=dt.datetime(2024, 4, 8, tzinfo=dt.UTC)
+        ),
+    ]
+    sold = {"2024-04-02": lambda s: dataclasses.replace(s, qty=np.array([60]),
+                                                         sellable_qty=np.array([60]))}  # fmt: skip
+    with pytest.raises(CapabilityError) as stopped:
+        run(rows, "2024-04-08", after=sold)
+    parts = stopped.value.parts
+    assert parts["what"] == "a later version moves the ex-date of a cash dividend already entitled"
+    assert parts["where"] == (
+        "corporate_actions, on dividend D0 of X, read at the session of 2024-04-04"
+    )
+    assert parts["more"] == (
+        "spec 5.3.3a (7) and (10), 5.6.11 and 6.6 E18; the spec gives no holding for an entitled"
+        " dividend whose ex-date moves"
+    )
+
+
+def test_a_booked_dividend_of_another_kind_or_instrument() -> None:
+    # A version known 04-03 that makes the booked dividend a special dividend stops, as
+    # before this ticket. One that names another instrument is read on the first version's
+    # (the resolver keeps a chain's instrument): the 50,000 paid on 04-05 as booked.
+    special = [version(0), version(1, evening("2024-04-03"), kind="special_dividend")]
+    with pytest.raises(NotImplementedError, match="a version that changes after it took effect"):
+        run(special, "2024-04-04")
+    other = [version(0), version(1, evening("2024-04-03"), instrument_id="Y")]
+    seen = run(other, "2024-04-05")
+    assert (corrections(seen), money(seen["2024-04-05"])[:2]) == ({}, (50_000, 0))
+
+
+def test_cancelled_before_its_amount_is_out() -> None:
+    # Decision 6: the amount to be published on 04-10, the dividend cancelled on 04-03:
+    # the entitlement goes, with no row and no stop.
+    out = evening("2024-04-10")
+    rows = [
+        version(0, ts_terms_available=out),
+        version(1, evening("2024-04-03"), status="cancelled", ts_terms_available=out),
+    ]
+    seen = run(rows, "2024-04-12")
+    assert seen["2024-04-01"].state.entitlement_qty.tolist() == [100]
+    last = seen["2024-04-12"].state
+    assert (last.entitlement_qty.tolist(), money(seen["2024-04-12"])) == ([], (0, 0, ()))
+    assert corrections(seen) == {}
+    # Revived: `effective` again on 04-08, so the data after the fact pays it: E18 where the
+    # cancellation is read, at the start of 04-04 (decided by the owner, 2026-12-06).
+    revived = [*rows, version(2, evening("2024-04-08"), ts_terms_available=out)]
+    with pytest.raises(CapabilityError) as stopped:
+        run(revived, "2024-04-12")
+    parts = stopped.value.parts
+    assert parts["what"] == (
+        "a cash dividend cancelled before its amount is published, and paid in a later version"
+    )
+    assert parts["where"] == (
+        "corporate_actions, on dividend D0 of X, read at the session of 2024-04-04"
+    )
+    assert parts["more"] == (
+        "spec 5.3.3a (3) and (7), 5.6.11 and 6.6 E18; the spec does not say whether a later"
+        " version gives back an entitlement that a cancellation took away"
+    )

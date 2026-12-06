@@ -16,7 +16,7 @@ import pytest
 import nexusbt as nx
 from nexusbt.api._run import run_backtest
 from nexusbt.contracts import FallbacksPolicy, SnapshotError
-from nexusbt.data import DataConfig, open_snapshot
+from nexusbt.data import DataConfig, open_snapshot, paid_dates_moved
 from nexusbt.data._capabilities import CapabilityRequest
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.hash import write_hashes
@@ -116,3 +116,20 @@ def test_F05_carries_the_producers_hint_and_stops_under_fail(  # noqa: N802 - th
     assert "before 2020" not in json.dumps(snapshot._recorded())
     with pytest.raises(SnapshotError, match="F-05"):
         opened(root, FallbacksPolicy.FAIL)
+
+
+def test_pay_dates_moved_after_payment_are_counted(as_record: Path) -> None:
+    """#1083 Decision 1 (c): the changes of a paid dividend's settlement are one E30 with
+    their count, a line of the run's warnings; none, no line."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # F-05's own E30
+        snapshot = opened(as_record)
+    said: list[str] = []
+    paid_dates_moved(snapshot, 0, said)
+    assert said == []
+    with pytest.warns(UserWarning, match=r"\[E30\]") as seen:
+        paid_dates_moved(snapshot, 2, said)
+    what = ("2 pay-date changes came after the dividend's cash was paid; the cash stays where"
+            " it was paid")  # fmt: skip
+    assert said == [f"E30 {what}"]
+    assert what in str(seen[0].message)

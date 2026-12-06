@@ -3,7 +3,9 @@
 money the version the resolver gives now makes on the holding of the ex-date, against what
 is booked. Another amount, a cancellation, a status without effect, or another `gross_or_net`
 is one `action_correction` entry of the difference: a receivable correction before payment,
-a cash correction after it. Past entries stay (INV-16)."""
+a cash correction after it. Past entries stay (INV-16). Another settlement moves no money
+(Decision 1 (b), (c)): an unpaid receivable is paid by the newer date; after payment the
+change is counted. Another ex-date stops with E18 (Decision 1 (f))."""
 
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ _CHANGED = "a version that changes after it took effect: 5.3.3a (7)"
 def follow(state: AccountState, inputs: SessionInputs, withholding: object) -> AccountState:
     """Each booked chain as the resolver gives it at this session's start. A version waiting
     for its terms again leaves what is booked until they are out (5.3.3a (4)); a change of the
-    name, the kind, the ex-date or the settlement stops, as before this ticket."""
+    name or the kind stops, as before this ticket, and one of the ex-date with E18."""
     now, before = inputs.actions, inputs.before
     if now is None or not len(state.booked_qty):
         return state
@@ -38,15 +40,48 @@ def follow(state: AccountState, inputs: SessionInputs, withholding: object) -> A
         target = 0
         if r.effective:
             if r.ts_effective is None or _micros(r.ts_effective) != state.booked_ts_effective[k]:
-                raise NotImplementedError(_CHANGED)
-            if _dividends.settlement(r) != (int(state.booked_pay_date[k]),
-                                            int(state.booked_pay_status[k])):  # fmt: skip
-                raise NotImplementedError(_CHANGED)
+                raise _dividends.ex_date_moved(r, inputs)
             gross, _, withheld = _dividends.money(r, int(state.booked_qty[k]), inputs,
                                                   withholding)  # fmt: skip
             target = gross - withheld
+            state = _settle(state, k, r, inputs)
         state = _correct(state, k, r, target, inputs)
     return state
+
+
+def _settle(state: AccountState, k: int, r: Resolution, inputs: SessionInputs) -> AccountState:
+    """The booked chain `k` under `r`'s settlement (Decision 1 (b), (c)): unpaid, its
+    receivable is paid at the first session on or after the newer pay date, not before this
+    one; paid, nothing moves and the change is counted. No money is booked either way."""
+    day, status = _dividends.settlement(r)
+    if (day, status) == (int(state.booked_pay_date[k]), int(state.booked_pay_status[k])):
+        return state
+    dates, codes = state.booked_pay_date.copy(), state.booked_pay_status.copy()
+    dates[k], codes[k] = day, status
+    state = dataclasses.replace(state, booked_pay_date=dates, booked_pay_status=codes)
+    if state.booked_paid[k]:
+        moved = state.booked_paid_moved.copy()
+        moved[k] += 1
+        return dataclasses.replace(state, booked_paid_moved=moved)
+    standing = _standing(state, r.chain_id)
+    if not standing:  # a cancellation took it away: a receivable again takes the newer date
+        return state
+    sessions, estimated = state.receivable_pay_session.copy(), state.receivable_estimated.copy()
+    sessions[standing[0]] = _dividends.pay_session(r, inputs)
+    estimated[standing[0]] = r.effects.pay_date_status == "estimated"
+    return dataclasses.replace(state, receivable_pay_session=sessions,
+                               receivable_estimated=estimated)  # fmt: skip
+
+
+def _standing(state: AccountState, chain: str) -> list[int]:
+    """The positions of the receivables `chain` booked: none, or one."""
+    ids = state.journal_event_chain_id.to_pylist()
+    standing = [n for n, j in enumerate(state.receivable_journal_row.tolist()) if ids[j] == chain]
+    if len(standing) > 1:
+        raise AssertionError(  # pragma: no cover - a second only once the first is gone
+            f"{chain}: more than one receivable"
+        )
+    return standing
 
 
 def _micros(at: dt.datetime) -> int:
@@ -70,10 +105,7 @@ def _correct(state: AccountState, k: int, r: Resolution, target: int,
     amounts = state.booked_amount_minor.copy()
     amounts[k] = target
     state = dataclasses.replace(state, booked_amount_minor=amounts)
-    ids = state.journal_event_chain_id.to_pylist()
-    standing = [n for n, j in enumerate(state.receivable_journal_row.tolist()) if ids[j] == chain]
-    if len(standing) > 1:
-        raise AssertionError(f"{chain}: more than one receivable")
+    standing = _standing(state, chain)
     if standing:
         owed = state.receivable_amount_minor.copy()
         owed[standing[0]] += diff
