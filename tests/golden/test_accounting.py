@@ -515,6 +515,11 @@ def test_a_declaration_of_neither_form_is_E14() -> None:  # noqa: N802 - the err
     (kept,) = declared_pay_dates(pa.Table.from_pylist([dated]), {"rule": "ex_date"},
                                  "s").to_pylist()  # fmt: skip
     assert (kept["pay_date"], kept["pay_date_status"]) == (dt.date(2024, 4, 5), "observed")
+    # A package that leaves the optional `pay_date_status` column out gets it, as `declared`.
+    bare = {k: v for k, v in row.items() if k != "pay_date_status"}
+    (filled,) = declared_pay_dates(pa.Table.from_pylist([bare]), {"calendar_days": 4},
+                                   "s").to_pylist()  # fmt: skip
+    assert (filled["pay_date"], filled["pay_date_status"]) == (dt.date(2024, 4, 5), "declared")
 
 
 def g120(part: str) -> tuple[dict[str, Any], dict[str, Any]]:
