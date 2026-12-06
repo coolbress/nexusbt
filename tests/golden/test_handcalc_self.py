@@ -227,6 +227,8 @@ ACCOUNTING = (
     "G-25",  # an exchange offer: E12 under fail when held, cash at the adjustment when allowed
     "G-26",  # two rights lapses: counted and summed; E12 under fail
     "G-47",  # a rights lapse: the price drop is recorded, the quantity stays
+    "G-115",  # a spun-off holding at 0 until its first bar; one E30, unvalued_holdings 2
+    "G-49",  # a fee: one share cancelled; the drag is direct cost plus path effect
 )
 
 
