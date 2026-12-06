@@ -1,0 +1,46 @@
+# Golden case G-35 (spec 8.2): a return of capital, which is not withheld, and a dividend paid
+# net, which is not withheld again. Expected values are literals; `check/G-35.py` reaches them by
+# arithmetic only, and `tests/golden/test_handcalc_self.py` compares the two. An implementation
+# pull request does not change this file (`tests/repo/test_golden_guard.py`); a wrong value
+# reopens the golden ticket ("spec deviation").
+id: G-35
+description: >-
+  One KR sleeve holds 100 shares of KR:T00035, with `[dividends] withholding` 0.154 for KR.
+  Three distributions, each in its own run, terms public, ex on Monday 2024-04-01 and paid on
+  Friday 2024-04-05. (a) A `return_of_capital` of 300 won a share: 30,000 won to
+  `distributions`, no `dividend_tax`, a receivable of 30,000. (b) A `cash_dividend` of 500 won
+  with `gross_or_net = net`: the amount is already after tax, so 50,000 to `distributions`, no
+  `dividend_tax`, a receivable of 50,000. (c) The control: the same dividend with
+  `gross_or_net = gross`: 50,000 to `distributions`, `taxes` -7,700, a receivable of 42,300. On
+  the pay date each receivable becomes cash and moves no bridge line. Zero costs.
+spec: "8.2 G-35; 5.6.11 amount (withholding 0 when net), withholding (`dividend_tax` on the ex-date; `return_of_capital` by the same path without withholding); 5.6.9 the bridge's `distributions` and `taxes`; 3.11 `[dividends] withholding`"
+
+# 8.2 names the two kinds; the rate, the holding, the amounts and the dates are this case's
+# choice. Part (c) is 5.6.11's own example (100 shares, 500 won, 15.4%), here so that a run which
+# never withholds would fail it.
+input:
+  holding_at_close_of: "2024-03-29"
+  holding: {instrument_id: "KR:T00035", qty: 100}
+  cash_minor: 0                     # KRW, minor unit 1 won
+  withholding: {KR: 0.154}
+  ts_terms_available: "2024-03-15T18:00:00+09:00"   # each event's terms, before its ex-date
+  events:
+    a: {kind: return_of_capital, ex_date: "2024-04-01", pay_date: "2024-04-05", cash_per_share: 300, gross_or_net: gross}
+    b: {kind: cash_dividend, ex_date: "2024-04-01", pay_date: "2024-04-05", cash_per_share: 500, gross_or_net: net}
+    c: {kind: cash_dividend, ex_date: "2024-04-01", pay_date: "2024-04-05", cash_per_share: 500, gross_or_net: gross}
+
+# One row per part and session: the day's bridge lines `distributions` and `taxes`, and the
+# receivable and the cash the event has made, as the session ends (cash 0 before it).
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (a) 100 x 300 = 30,000; not withheld: taxes 0; receivable 30,000 on 04-01, cash on 04-05
+#   (b) 100 x 500 = 50,000, already net: taxes 0; receivable 50,000, cash on 04-05
+#   (c) 100 x 500 = 50,000; 50,000 x 0.154 = 7,700 withheld on 04-01; receivable 42,300
+#   04-05: each receivable is cash; distributions 0, taxes 0 that day
+expected:
+  - {part: a, session: "2024-04-01", distributions_minor: 30000, taxes_minor: 0, receivable_minor: 30000, cash_minor: 0}
+  - {part: a, session: "2024-04-05", distributions_minor: 0, taxes_minor: 0, receivable_minor: 0, cash_minor: 30000}
+  - {part: b, session: "2024-04-01", distributions_minor: 50000, taxes_minor: 0, receivable_minor: 50000, cash_minor: 0}
+  - {part: b, session: "2024-04-05", distributions_minor: 0, taxes_minor: 0, receivable_minor: 0, cash_minor: 50000}
+  - {part: c, session: "2024-04-01", distributions_minor: 50000, taxes_minor: -7700, receivable_minor: 42300, cash_minor: 0}
+  - {part: c, session: "2024-04-05", distributions_minor: 0, taxes_minor: 0, receivable_minor: 0, cash_minor: 42300}
