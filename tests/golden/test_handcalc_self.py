@@ -197,6 +197,8 @@ MARKET_EXECUTION = (
     "G-14",  # a halted order carried over, its age counting, EXPIRED after 20 sessions
     "G-10",  # the volume cap's remainder carried over 3 sessions; the cap bounds what remains
     "G-31",  # a null open: blocked(no_open), carried over, filled at the next open
+    "G-11",  # a new listing's ADV: 9 sessions count -> capacity_unknown; 10 -> fills
+    "G-41",  # the buy cash allocation with the minimum commission: 995 fill, 5 cancelled
 )
 
 

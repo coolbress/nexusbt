@@ -1,0 +1,46 @@
+# Golden case G-11 (spec 8.2): a new listing whose ADV is not yet known. Expected values are
+# literals; `check/G-11.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec deviation").
+id: G-11
+description: >-
+  KR:T00009 is listed in session 1. Its session 4 is halted and its session 6 is held with no
+  trades (`no_trade`, volume 0); every other session trades 10,000 shares at 10,000 won. A
+  rebalance market buy of 100 shares, `at=open`, `tif=gtc`, is made at the session 10 close
+  decision, under the 5.6.6 defaults (`adv_min_obs` 10). In session 11 the ADV window holds 9
+  sessions that count (the halted one does not, the no-trade one does, the fill session itself
+  never does): the ADV is unknown and the order is `blocked(capacity_unknown)`, carried over.
+  In session 12 it holds 10, the ADV is 9,000 and the order fills. Zero costs.
+spec: "8.2 G-11; 5.6.6 ADV over `traded` and `no_trade` sessions, `adv_min_obs`, `blocked(capacity_unknown)`; INV-01 (only sessions before the fill session); 5.6.2 the four quantities (INV-18)"
+
+input:
+  instrument_id: "KR:T00009"
+  capital_minor: 10000000            # KRW, minor unit 1 won
+  costs: {profile: none}
+  # Given directly to test execution (as G-129); the halted and no_trade bars carry no prices.
+  order: {decision_session: 10, side: buy, type: market, at: open, tif: gtc, purpose: rebalance, requested_qty: 100}
+  settings: {max_participation: 0.05, max_bar_participation: 0.10, adv_min_obs: 10}   # the defaults
+  # The first bar is session 1. Traded bars are 10,000 won (open = high = low = close). The
+  # package has no `tradability_daily`, so only `obs_status` blocks (5.6.5).
+  bars:
+    - {sessions: "1, 2, 3", obs_status: traded, volume: 10000}
+    - {sessions: "4", obs_status: halted}
+    - {sessions: "5", obs_status: traded, volume: 10000}
+    - {sessions: "6", obs_status: no_trade, volume: 0}
+    - {sessions: "7 to 12", obs_status: traded, volume: 10000}
+
+# One row per fill session. `adv_sessions` is the number of sessions in t-20..t-1 that count
+# (5.6.6), `adv` and `cap` null while the ADV is unknown.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   Session 11: sessions 1..10 exist; 4 is halted and stays out, 6 counts as volume 0: 1, 2, 3,
+#               5, 6, 7, 8, 9, 10 = 9 < 10 -> unknown -> blocked(capacity_unknown), 0 filled;
+#               100 = 0 + 0 + 100. (Counting the halted session, or session 11 itself, would
+#               make 10 and fill here.)
+#   Session 12: sessions 1..11 without 4 = 10 -> ADV = (9 x 10,000 + 0) / 10 = 9,000; cap =
+#               floor(min(0.05 x 9,000, 0.10 x 10,000)) = min(450, 1,000) = 450 >= 100 ->
+#               100 fill at 10,000; cash 10,000,000 - 1,000,000 = 9,000,000. (Leaving the
+#               no-trade session out would make 9 sessions and block again.)
+expected:
+  - {session: 11, adv_sessions: 9, adv: null, cap: null, event: blocked(capacity_unknown), fill_qty: 0, fill_price: null, filled_qty: 0, cancelled_qty: 0, remaining_qty: 100, status: ACCEPTED, cash_minor: 10000000}
+  - {session: 12, adv_sessions: 10, adv: 9000, cap: 450, event: null, fill_qty: 100, fill_price: 10000, filled_qty: 100, cancelled_qty: 0, remaining_qty: 0, status: FILLED, cash_minor: 9000000}

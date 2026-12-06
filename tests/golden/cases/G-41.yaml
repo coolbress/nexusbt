@@ -1,0 +1,75 @@
+# Golden case G-41 (spec 8.2): a minimum commission and a nonlinear impact cut the buyable
+# quantity so that cash does not go below 0. Expected values are literals; `check/G-41.py`
+# reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py` compares the two.
+# An implementation pull request does not change this file (`tests/repo/test_golden_guard.py`);
+# a wrong value reopens the golden ticket ("spec deviation").
+id: G-41
+description: >-
+  A KR sleeve with 1,000,000 won in cash and nothing held has a rebalance market buy of 1,000
+  shares of KR:T00001, `at=open`, filling in session 1 at the open of 1,000 won. Costs are
+  `realistic`: a commission of 1.5 bp with a minimum of 1,000 won, the KR pack's half-spread
+  floor of 5 bp, and the square-root impact. 1,000 shares would need 1,004,712 won. The buy
+  cash allocation sizes with these costs, the minimum included: 995 shares are bought, 314 won
+  is left, and the other 5 are cancelled (`insufficient_cash`). Sizing as if the commission had
+  no minimum would buy 996 shares and leave cash at -691 (a counter-example, not a row).
+spec: "8.2 G-41; 5.6.7 buy cash allocation (the actual cost function) and order fills never take cash below 0 (INV-06), 5.6.8 `realistic` costs, impact on the session's cumulative quantity, rounding; 5.6.1 rounding; 5.6.2 end status"
+
+input:
+  instrument_id: "KR:T00001"
+  capital_minor: 1000000             # KRW, minor unit 1 won
+  # The order is given directly to test execution, not made by a decision (as G-129).
+  order: {side: buy, type: market, at: open, purpose: rebalance, requested_qty: 1000, fill_session: 1}
+  sessions: {"1": "2024-06-03"}      # the 20 before it are the XKRX sessions just before
+  costs:
+    profile: realistic
+    sensitivity: 1                   # the kappa = 1 run
+    # The case's cost table (`[costs] table`, schema of 4.7), verified so that E23 does not stop
+    # the run; no `other` row.
+    table:
+      - {country: KR, market: "*", side: buy, component: commission, bps: 1.5, min_amount: 1000, valid_from: "2000-01-01", valid_to: "", source: "golden case G-41", verified: true}
+      - {country: KR, market: "*", side: buy, component: tax, bps: 0, min_amount: 0, valid_from: "2000-01-01", valid_to: "", source: "golden case G-41", verified: true}
+      - {country: KR, market: "*", side: sell, component: commission, bps: 1.5, min_amount: 1000, valid_from: "2000-01-01", valid_to: "", source: "golden case G-41", verified: true}
+      - {country: KR, market: "*", side: sell, component: tax, bps: 0, min_amount: 0, valid_from: "2000-01-01", valid_to: "", source: "golden case G-41", verified: true}
+    impact_y: 0.5                    # the defaults
+    impact_a2: 0.5
+    impact_a3: 1.0
+  # KR pack [rounding]: commission down, proceeds half up; spread and impact have no key there,
+  # so 5.6.1's default, half up to 1 won.
+  # Not the 5.6.6 defaults: the cap is not what this case is about. With these, the cap in
+  # session 1 is min(10,000, 10,000) = 10,000 shares, above the order.
+  settings: {max_participation: 1.0, max_bar_participation: 1.0, adv_min_obs: 10, cost_reserve_bps: 0}
+  # Flat bars (open = high = low = close), traded, volume 10,000 each. Closes alternate from
+  # 1,000 at session -20: 1,000, 1,020, 1,000, ..., 1,000 at session 0.
+  bars:
+    - {sessions: "-20 to 0, even", close: 1000, volume: 10000}
+    - {sessions: "-19 to -1, odd", close: 1020, volume: 10000}
+    - {sessions: "1", close: 1000, volume: 10000}
+
+# One row per fact.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   ADV = 10,000 (sessions -19..0). sigma: 20 log returns of +-ln(1.02) = +-0.0198026, mean 0,
+#   variance 20 x 0.0198026^2 / 19 -> sigma = 0.0203171. Half spread: every s^2 term of 5.6.8 is
+#   4 x 0 x ... = 0 on flat bars, so S = 0 and hs = clip(0, 5, 200) = 5 bp.
+#   need(1,000) = 1,000,000 + max(1,000, 150) + 500 + half_up(1,000 x 0.5 x 0.0203171 x 1,000
+#                 x sqrt(0.1) = 3,212.4) = 1,000,000 + 1,000 + 500 + 3,212 = 1,004,712
+#   (1) k = 1,000,000 / 1,004,712 = 0.99531; q = floor(995.31) = 995
+#   need(995) = 995,000 + max(1,000, 149.25) + half_up(497.5) + half_up(1,000 x 0.5 x 0.0203171
+#               x 995 x sqrt(0.0995) = 3,188.35) = 995,000 + 1,000 + 498 + 3,188 = 999,686
+#               <= 1,000,000, so (2) takes no share off; cash 1,000,000 - 999,686 = 314
+#   cancelled 1,000 - 995 = 5 (`insufficient_cash`); remaining 0 with 995 < 1,000: CANCELLED
+#   Without the minimum: need(1,000) = 1,000,000 + 150 + 500 + 3,212 = 1,003,862, k = 0.99615,
+#   q = 996; its true need = 996,000 + 1,000 + 498 + 3,193 = 1,000,691 > cash: -691. This is
+#   the counter-example only, checked inside `check/G-41.py`; no run under the spec gives it
+#   (5.6.7: order fills never take cash below 0), so it is not an expected row.
+expected:
+  - {fact: need_full_order_minor, value: 1004712}
+  - {fact: fill_qty, value: 995}
+  - {fact: notional_minor, value: 995000}
+  - {fact: commission_minor, value: 1000}
+  - {fact: spread_minor, value: 498}
+  - {fact: impact_minor, value: 3188}
+  - {fact: cash_after_minor, value: 314}
+  - {fact: cancelled_qty, value: 5}
+  - {fact: status, value: CANCELLED}
+  - {fact: event, value: qty_cancelled(insufficient_cash)}
