@@ -1,0 +1,35 @@
+# Golden case G-26 (spec 8.2): the lapse of rights-offering rights is recorded and reported.
+# Expected values are literals; `check/G-26.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-26
+description: >-
+  One KR sleeve holds 100 shares of KR:T00261 (close 10,000 won on Friday 2024-03-29) and 30
+  shares of KR:T00262 (close 20,000 won). Each has a `rights_issue` effective Monday
+  2024-04-01, with `price_factor` 0.95 and 0.90. Under the default `rights = "lapse"` neither
+  holding changes, two `rights_lapsed` events are recorded, and the report gives their count, 2,
+  and the sum of their estimated values, 50,000 + 60,000 = 110,000 won. Under
+  `rights = "fail"` the same data stops at the start of 04-01 with E12
+  (`UnsupportedCorporateActionError`). Zero costs.
+spec: "8.2 G-26; 5.6.12 `rights_issue` (`lapse`: the count and the sum in the report; `fail`: E12); 9 E12"
+
+# 8.2 gives the recorded lapse; the two holdings, the factors, the prices and the `fail` variant
+# are this case's choice. The `fail` row asserts the error code only; the run stops before
+# anything is booked in 04-01.
+input:
+  holdings_at_close_of: "2024-03-29"
+  holdings:
+    - {instrument_id: "KR:T00261", qty: 100, close: 10000, price_factor: 0.95}
+    - {instrument_id: "KR:T00262", qty: 30, close: 20000, price_factor: 0.90}
+  events: {kind: rights_issue, effective: "2024-04-01"}   # one on each name
+
+# One row per policy, as of the end of 04-01 (or its stop).
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   KR:T00261: 100 x 10,000 x (1 - 0.95) = 50,000; KR:T00262: 30 x 20,000 x (1 - 0.90) = 60,000
+#   lapse: holdings 100 and 30; count 2; sum 110,000; no error
+#   fail: E12 at the start of 04-01; nothing recorded
+expected:
+  - {rights: lapse, qty_T00261: 100, qty_T00262: 30, rights_lapsed: 2, rights_lapsed_value_minor: 110000, error: null}
+  - {rights: fail, qty_T00261: null, qty_T00262: null, rights_lapsed: 0, rights_lapsed_value_minor: 0, error: E12}

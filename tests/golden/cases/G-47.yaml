@@ -1,0 +1,37 @@
+# Golden case G-47 (spec 8.2): rights of a rights offering lapse; the quantity is unchanged.
+# Expected values are literals; `check/G-47.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-47
+description: >-
+  One KR sleeve holds 100 shares of KR:T00047 and no cash, under the default
+  `[corporate_actions] rights = "lapse"`. A `rights_issue` with `price_factor` 0.95 takes effect
+  on Monday 2024-04-01; the close before it, Friday 2024-03-29, is 10,000 won. The rights are
+  neither exercised nor sold: the holding stays 100 shares (share factor 1), no cash or
+  receivable is booked, and one `rights_lapsed` event records the estimated value
+  100 x 10,000 x (1 - 0.95) = 50,000 won, which is not put into the account. The NAV falls with
+  the price. Zero costs.
+spec: "8.2 G-47; 5.6.12 `rights_issue` under `rights = \"lapse\"`; 5.3.3a (lapsed right: quantity unchanged)"
+
+# 8.2 gives the unchanged quantity and the estimated value; the holding, the price factor and
+# the prices are this case's choice.
+input:
+  holding_at_close_of: "2024-03-29"
+  holding: {instrument_id: "KR:T00047", qty: 100}
+  cash_minor: 0                     # KRW, minor unit 1 won
+  rights: lapse
+  event: {kind: rights_issue, effective: "2024-04-01", price_factor: 0.95}
+  closes:                           # raw, won
+    - {session: "2024-03-29", close: 10000}
+    - {session: "2024-04-01", close: 9500}
+
+# One row per session, as that session ends.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   03-29: 100 x 10,000 = NAV 1,000,000
+#   04-01: quantity 100 (factor 1); estimate 100 x 10,000 x 0.05 = 50,000, recorded only;
+#          cash 0, receivable 0; NAV 100 x 9,500 = 950,000
+expected:
+  - {session: "2024-03-29", qty: 100, cash_minor: 0, receivable_minor: 0, rights_lapsed: 0, rights_lapsed_value_minor: 0, nav_minor: 1000000}
+  - {session: "2024-04-01", qty: 100, cash_minor: 0, receivable_minor: 0, rights_lapsed: 1, rights_lapsed_value_minor: 50000, nav_minor: 950000}

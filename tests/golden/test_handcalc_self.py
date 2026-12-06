@@ -223,6 +223,10 @@ ACCOUNTING = (
     "G-35",  # a return of capital and a net dividend are not withheld; a gross one is
     "G-43",  # an amended amount: the difference booked the session after it is known
     "G-44",  # a cancelled dividend: the receivable reversed, nothing paid
+    "G-24",  # stock and mixed mergers: whole shares by integer division, the rest in cash
+    "G-25",  # an exchange offer: E12 under fail when held, cash at the adjustment when allowed
+    "G-26",  # two rights lapses: counted and summed; E12 under fail
+    "G-47",  # a rights lapse: the price drop is recorded, the quantity stays
 )
 
 
