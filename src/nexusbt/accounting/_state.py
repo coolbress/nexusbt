@@ -91,6 +91,18 @@ class AccountState:
     journal_ts_known: I64
     # out of `repr`, which an Arrow array writes with its address: two equal runs compare
     journal_event_chain_id: pa.Array = dataclasses.field(repr=False)
+    # Each cash distribution booked on a holding (5.6.11), one cell per chain, kept after it
+    # is paid so that a later version is corrected against it (5.3.3a (7), `_corrections`):
+    # the holding it is on, the money booked so far, whether it is paid, and the version's
+    # ex-date (UTC microseconds), pay date (days since 1970, -1 none) and its status's code.
+    booked_instrument_idx: I32
+    booked_qty: I64
+    booked_amount_minor: I64
+    booked_paid: I8
+    booked_ts_effective: I64
+    booked_pay_date: I32
+    booked_pay_status: I8
+    booked_event_chain_id: pa.Array = dataclasses.field(repr=False)
 
     @classmethod
     def start(cls, n_instruments: int, cash_minor: int) -> AccountState:

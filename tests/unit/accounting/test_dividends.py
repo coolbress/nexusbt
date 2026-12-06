@@ -91,6 +91,37 @@ def test_entitlement_from_previous_close_holding() -> None:
     assert booked(step(holding(0), MONDAY, [dividend()]).state) == (0, [])
 
 
+def kept(state: AccountState) -> list[tuple[object, ...]]:
+    """The `booked_` cells, a row a chain."""
+    return list(zip(state.booked_event_chain_id.to_pylist(), state.booked_instrument_idx.tolist(),
+                    state.booked_qty.tolist(), state.booked_amount_minor.tolist(),
+                    state.booked_paid.tolist(), state.booked_ts_effective.tolist(),
+                    state.booked_pay_date.tolist(), state.booked_pay_status.tolist(),
+                    strict=True))  # fmt: skip
+
+
+def test_a_booked_dividend_is_kept_after_it_is_paid() -> None:
+    # 100 shares, 500 won, 15% withheld: chain D on the 100 shares of Friday's close, 42,500
+    # its money, ex Monday 04-01 (UTC microseconds) and paid Wednesday 04-03 (19,816 days
+    # since 1970), status `estimated` (code 2); marked paid at Wednesday's start, and kept.
+    row = dividend(pay_date_status="estimated")
+    taxed = SimConfig(withholding=0.15)
+    state = step(holding(100), MONDAY, [row], config=taxed).state
+    monday = (OPEN[MONDAY] - dt.datetime(1970, 1, 1, tzinfo=dt.UTC)) // dt.timedelta(microseconds=1)
+    assert kept(state) == [("D", 0, 100, 42_500, 0, monday, 19_816, 2)]
+    state = step(step(state, 3, [row], config=taxed).state, 4, [row], config=taxed).state
+    assert (state.cash_minor, kept(state)) == (
+        42_500,
+        [("D", 0, 100, 42_500, 1, monday, 19_816, 2)],
+    )
+    # From an entitlement, on its fixed quantity once the amount is out.
+    late = [dividend(ts_terms_available=OPEN[3])]
+    state = step(step(holding(100), MONDAY, late).state, 3, late).state
+    assert [r[:5] for r in kept(state)] == [("D", 0, 100, 50_000, 0)]
+    # Nothing held: nothing kept.
+    assert kept(step(holding(0), MONDAY, [row]).state) == []
+
+
 def test_pay_dates_other_than_a_later_session() -> None:
     # G-111's numbers: ex Monday 04-01, pay date 03-28. Nothing on 03-28; on 04-01 the 10
     # shares' 5,000 won are a receivable and cash in one session (`pay_before_ex` and its E30

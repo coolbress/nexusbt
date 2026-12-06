@@ -144,30 +144,85 @@ def book(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionI
     paid at the first session on or after the pay date. A pay date that has passed is paid in
     this session (5.6.11); the `pay_before_ex` count and E30 are not written yet. `known`:
     when the amount became public, if not at the version's terms time. `entitled`: its
-    `dividend_entitlement` row was written at the ex-date, before its amount was known."""
+    `dividend_entitlement` row was written at the ex-date, before its amount was known. The
+    chain is kept in the `booked_` cells, which a later version is corrected against."""
+    gross, unrounded, withheld = money(r, held, inputs, withholding)
+    if r.ts_terms is None:
+        raise AssertionError(  # pragma: no cover - a version past terms_pending has ts_terms
+            "a cash dividend without its terms time"
+        )
+    micros = ((known or r.ts_terms) - _EPOCH) // dt.timedelta(microseconds=1)
+    state = _actions.receivable(
+        state, r.chain_id, i, gross, unrounded, session=inputs.session, ts_known=micros,
+        entitled=not entitled, tax=withheld, kind=CASH_KINDS[r.kind or ""],
+        pay_session=pay_session(r, inputs),
+        estimated=r.effects.pay_date_status == "estimated")  # fmt: skip
+    return register(state, r, i, held, gross - withheld)
+
+
+def money(r: Resolution, held: int, inputs: SessionInputs,
+          withholding: object) -> tuple[int, float, int]:  # fmt: skip
+    """What `r`, its amount published, gives on `held` shares: `held x D` in minor units,
+    rounded once, before rounding, and its withholding; what stops a dividend stops here."""
     effects = r.effects
     cash = effects.cash_per_share
     if cash is None or not (math.isfinite(cash) and cash >= 0):
         raise NotImplementedError(f"a cash dividend whose cash_per_share is {cash}")
     withheld = tax(r, held, cash, withholding, inputs.minor_unit)
     _refused(r, held, withholding, withheld)
-    dated = (None, "observed", "estimated", "declared")  # TDS 5.11's, `missing` aside
-    if effects.pay_date is None or effects.pay_date_status not in dated:
+    if effects.pay_date is None or effects.pay_date_status not in STATUSES:
         raise NotImplementedError(f"a cash dividend's pay date {effects.pay_date}"
                                   f" ({effects.pay_date_status})")  # fmt: skip
     if effects.currency is not None and effects.currency != inputs.currency:  # #914, 20
         raise NotImplementedError(f"a cash dividend's cash in {effects.currency},"
                                   f" not {inputs.currency}")  # fmt: skip
-    if inputs.session >= len(inputs.calendar) or r.ts_terms is None:
-        raise AssertionError("a cash dividend without the calendar or its terms time")
-    # no session on or after it: the position after the last one, never reached
-    paid = max(bisect.bisect_left(inputs.calendar, effects.pay_date), inputs.session)
-    micros = ((known or r.ts_terms) - _EPOCH) // dt.timedelta(microseconds=1)
-    return _actions.receivable(
-        state, r.chain_id, i, _amount(held, cash, inputs.minor_unit),
-        held * cash * 10.0**inputs.minor_unit, session=inputs.session, ts_known=micros,
-        entitled=not entitled, tax=int(withheld), kind=CASH_KINDS[r.kind or ""],
-        pay_session=paid, estimated=effects.pay_date_status == "estimated")  # fmt: skip
+    return (
+        _amount(held, cash, inputs.minor_unit),
+        held * cash * 10.0**inputs.minor_unit,
+        int(withheld),
+    )
+
+
+def pay_session(r: Resolution, inputs: SessionInputs) -> int:
+    """The session `r`'s cash is paid at: the first on or after its pay date, and not before
+    this one (5.6.11); with no session on or after it, the position after the last one,
+    never reached."""
+    if inputs.session >= len(inputs.calendar) or r.effects.pay_date is None:
+        raise AssertionError(  # pragma: no cover - money() stops no pay date; a loop session
+            "a cash dividend without the calendar or its pay date"
+        )
+    return max(bisect.bisect_left(inputs.calendar, r.effects.pay_date), inputs.session)
+
+
+#: The codes of `booked_pay_status`: TDS 5.11's `pay_date_status` values that are read,
+#: `missing` aside (a declared date is `declared`, 5.6.11).
+STATUSES = (None, "observed", "estimated", "declared")
+
+
+def settlement(r: Resolution) -> tuple[int, int]:
+    """`r`'s pay date as days since 1970 (-1 none) and its status's code, as `booked_` keeps
+    them."""
+    paid = r.effects.pay_date
+    return (-1 if paid is None else (paid - _EPOCH.date()).days,
+            STATUSES.index(r.effects.pay_date_status))  # fmt: skip
+
+
+def register(state: AccountState, r: Resolution, i: int, held: int, amount: int) -> AccountState:
+    """`state` with `r` booked on `held` shares of instrument `i`, `amount` the money its
+    receivable holds, in the `booked_` cells."""
+    if r.ts_effective is None:
+        raise AssertionError(  # pragma: no cover - booked at its ex-date: ts_effective is set
+            "a cash dividend booked without its ex-date"
+        )
+    day, status = settlement(r)
+    ex = (r.ts_effective - _EPOCH) // dt.timedelta(microseconds=1)
+    state = _actions.add_row(state, "booked", instrument_idx=i, qty=held, amount_minor=amount,
+                             paid=0, ts_effective=ex, pay_date=day,
+                             pay_status=status)  # fmt: skip
+    ids = state.booked_event_chain_id
+    return dataclasses.replace(
+        state, booked_event_chain_id=pa.concat_arrays([ids, pa.array([r.chain_id], ids.type)])
+    )
 
 
 def _after_the_fact(inputs: SessionInputs, chain_id: str, shares: int) -> int:
