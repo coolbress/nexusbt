@@ -134,6 +134,12 @@ def test_minor_unit_rounding_half_up() -> None:
     assert (rows.price_pnl, rows.rounding, rows.total) == (1, 0, 1)
     with pytest.raises(NotImplementedError, match="the bridge rows of events"):
         bridge(valued(one, day, D2, minor_unit=2), valued(one, day, D3, minor_unit=2), [Event()])
+    # Each money line from its events: a dividend of 50.00 withheld 7.70, corrected by -5.00.
+    money = [Event("distributions", 5_000), Event("taxes", -770),
+             Event("action_corrections", -500)]  # fmt: skip
+    rows = bridge(valued(one, day, D2, minor_unit=2), valued(one, day, D3, minor_unit=2), money)
+    assert (rows.distributions, rows.taxes, rows.action_corrections, rows.total) == (
+        5_000, -770, -500, 3_731)  # fmt: skip
 
 
 def test_decision_value_excludes_unknown_entitlements() -> None:

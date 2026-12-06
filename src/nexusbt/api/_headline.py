@@ -7,6 +7,7 @@ never left out (3.9, #858)."""
 from __future__ import annotations
 
 from collections.abc import Mapping
+from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +37,8 @@ _PAD = " " * 10
 #: 5.6.15's report header line, and its two texts (decision 2026-12-05, #923).
 PARITY = "parity preset (not a realistic model)"
 CASH_BELOW_ZERO = "cash may go below 0 (parity preset)"
+#: 5.6.11's header sentence of a run with 0 withholding in every market.
+WITHHELD_NONE = "dividends pre-withholding"
 
 
 def is_parity(sim: Mapping[str, Any]) -> bool:
@@ -152,14 +155,28 @@ def _costs(turnover: Value, short: bool, booked: str = "") -> list[str]:
     ]
 
 
-def _assumed(sim: Mapping[str, Any]) -> str:
-    """3.9 rule 5: the order and its fill time, settlement, dividends and the fill cap. The
-    thin backtest takes nothing else (E18 before the run), so a run that says otherwise is a
-    bug, not a line to print."""
-    if sim["settlement"] != "immediate" or sim["withholding"]:  # the preset's is 0
-        raise NotImplementedError("the headline of a run with settlement or withholding")
+def withholding_said(rates: Mapping[str, Any]) -> str:
+    """5.6.11, #1083 Decision 7: with 0 in every market, "dividends pre-withholding";
+    otherwise "dividends after withholding (KR 15.4%, US 15%)", each market whose rate is not
+    0 in the order of the codes, its rate a percentage of the value as written."""
+    taken = [f"{m} {_percent(r)}%" for m, r in sorted(rates.items()) if r]
+    return f"dividends after withholding ({', '.join(taken)})" if taken else WITHHELD_NONE
+
+
+def _percent(rate: float) -> str:
+    """0.154 as `15.4`, 0.15 as `15`: the decimal written, not the float's product."""
+    return format((Decimal(str(rate)) * 100).normalize(), "f")
+
+
+def _assumed(sim: Mapping[str, Any], markets: Mapping[str, Any]) -> str:
+    """3.9 rule 5: the order and its fill time, settlement, dividends and the fill cap, in
+    the run's `markets`. The thin backtest takes no other settlement (E18 before the run), so
+    a run that says otherwise is a bug, not a line to print."""
+    if sim["settlement"] != "immediate":
+        raise NotImplementedError("the headline of a run with settlement")
     order = f"market at next {sim['at']}"
-    return f"assumed   {order} · immediate settlement · dividends pre-withholding · no fill cap"
+    withheld = withholding_said(dict.fromkeys(markets, sim["withholding"]))
+    return f"assumed   {order} · immediate settlement · {withheld} · no fill cap"
 
 
 def _data(manifest: Mapping[str, Any]) -> str:
@@ -202,7 +219,7 @@ def headline(run: Run, details_not_built: int = 0) -> str:
     body = [
         *_return_and_trust(got, span, sessions),
         *_costs(got["turnover"], under_a_year(span), booked),
-        _assumed(manifest["sim_config"]),
+        _assumed(manifest["sim_config"], manifest["markets"]),
         _data(manifest),
     ]
     built = sum(map(not_built_places, body)) + details_not_built
