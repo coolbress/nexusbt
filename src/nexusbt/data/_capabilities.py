@@ -47,6 +47,7 @@ READS = {f: needs + {"grid": ("market_rules",)}.get(f, ())
 #: 4.3's profile table: the profiles the v1 engine reads.
 SUPPORTED = frozenset({"tds:minimal-daily@1.0", "tds:equity-daily-core@1.0"})
 SAYS = {  # F-02 and F-03 retired with F-01 and F-18 (#705)
+    "F-05": "ex_date used as it is, no repair",
     "F-15": "price grid = currency minor unit",
     "F-16": "volume unit unverified (TDS-V011), no repair",
 }
@@ -172,14 +173,42 @@ def _fallbacks(
     found: Sequence[Finding], extent: BarsExtent, market_of: Mapping[str, str],
     taken: dict[str, list[FallbackRecord]],
 ) -> None:  # fmt: skip
-    """4.5: F-16 and F-15, each added to the features that take it (F-03 retired with daily
-    bars always dense: a row without a stated state is read as stored, 3.2; #705)."""
+    """4.5: F-16, F-05 and F-15, each added to the features that take it (F-03 retired with
+    daily bars always dense: a row without a stated state is read as stored, 3.2; #705)."""
     bars = kinds.get("bars")
     read = bars["name"] if bars is not None else None  # the bars the engine reads (4.3, #547)
     years = Counter((f.dataset, market_of.get(str((f.key or {}).get(ID_COLUMN)), "-"))
                     for f in found if f.code == "TDS-V011" and f.dataset == read)  # fmt: skip
     taken["backtest"] += [FallbackRecord("F-16", str(d), m, n) for (d, m), n in years.items()]
+    taken["backtest"] += _ex_is_record(folder, kinds.get("corporate_actions"), market_of)
     taken["grid"] += _no_grid(folder, kinds, rules, extent, market_of)
+
+
+def _ex_is_record(
+    folder: Path, actions: Mapping[str, Any] | None, market_of: Mapping[str, str]
+) -> list[FallbackRecord]:
+    """4.5 F-05: the KR cash dividends whose `ex_date` is their `record_date`, where the
+    package has no `x_*_ex_date_method` column to say how it set the date. A dividend counts
+    once: its versions, linked by `revision_of`, are one."""
+    columns = _columns(folder, actions)
+    if actions is None or "record_date" not in columns:
+        return []
+    if any(c.startswith("x_") and c.endswith("_ex_date_method") for c in columns):
+        return []
+    rows = _values(folder, actions, "event_id", ID_COLUMN, "kind", "ex_date", "record_date",
+                   "revision_of")  # fmt: skip
+    earlier = {event: revised for event, *_, revised in rows if revised is not None}
+
+    def first(event: str) -> str:
+        seen = {event}
+        while (event := earlier.get(event, event)) not in seen:
+            seen.add(event)
+        return event
+
+    found = {first(event) for event, instrument, kind, ex, record, _ in rows
+             if kind == "cash_dividend" and market_of.get(str(instrument)) == "KR"
+             and ex is not None and ex == record}  # fmt: skip
+    return [FallbackRecord("F-05", str(actions["name"]), "KR", len(found))] if found else []
 
 
 def _refuse_features(
@@ -286,14 +315,27 @@ def said(records: Sequence[FallbackRecord]) -> list[str]:
             for i in ids]  # fmt: skip
 
 
+def ex_is_record_said(count: int) -> str:
+    """4.5 F-05's E30 sentence, of `count` KR dividends."""
+    return (f"dividend ex_date may equal record date for {count} KR events; entitlement may be"
+            " one session late")  # fmt: skip
+
+
 def _warning(data: Mapping[str, Any], records: Sequence[FallbackRecord]) -> DataProfileWarning:
     first = records[0]
+    what = said(records)[0]
+    if first.id == "F-05":
+        what = ex_is_record_said(sum(r.count for r in records))
+    hints = (data.get("producer") or {}).get("hints") or {}
+    hint = hints.get(f"fallback:{first.id}") if isinstance(hints, dict) else None
     return DataProfileWarning(
-        what=said(records)[0],
+        what=what,
         where="; ".join(f"dataset {r.dataset}, market {r.market}, "
                         f"{f'column {r.column}, ' if r.column else ''}{r.count}" for r in records),
         why="a fallback changes what a term means (4.5)",
-        fix="[data] fallbacks = 'fail' to stop instead", more="spec 4.5; tds check --level full",
+        fix=(f"producer hint (fallback:{first.id}): {hint}\n" if hint else "")
+            + "[data] fallbacks = 'fail' to stop instead",
+        more="spec 4.5; tds check --level full",
         layer=_layer(data, first.dataset), subject=first.id,
     )  # fmt: skip
 
