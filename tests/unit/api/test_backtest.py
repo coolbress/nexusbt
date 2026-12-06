@@ -1216,6 +1216,31 @@ def test_not_built_line_names_its_ticket(week: tuple[str, str]) -> None:
         assert re.fullmatch(r"not built yet; available after ticket (T\d+\.\d+[a-z]?|#\d+)\)", form)
 
 
+def test_a_run_with_a_withholding_says_it(flat: Path, project: Path) -> None:
+    """#1083 Decision 7: a run with a withholding other than 0 prints its first screen and its
+    details, and both say the withholding it took, not "pre-withholding"."""
+    strategy = nx.Strategy(
+        universe=nx.universe("KR"), signal=nx.Price.close.latest,
+        rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
+    )  # fmt: skip
+    given: dict[str, dict[str, Any]] = {
+        "defaults": {"start": "2019-01-07", "end": "2019-01-11"}, "data": {"path": str(flat)},
+        "dividends": {"withholding": {"KR": 0.154}},
+    }  # fmt: skip
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        warnings.filterwarnings("ignore", message="(?s).*is not a KR session")
+        done = run_backtest(strategy, given, {"n": 3})
+    assert places(str(done))["assumed"] == (
+        "assumed   market at next open · immediate settlement · dividends after withholding"
+        " (KR 15.4%) · no fill cap"
+    )
+    line = next(x for x in done.details().splitlines() if x.startswith("assump"))
+    assert "cash earns 0% · dividends after withholding (KR 15.4%) · pre-tax ·" in line
+    assert "withholding" not in line.split("pre-tax")[1]  # said once, in its own place
+
+
 def test_assumptions_pre_withholding_and_pre_tax(week: tuple[str, str]) -> None:
     """5.6.11 and 5.6.11a: the assumptions line says dividends are before withholding and
     before tax, and the cash item is 3.9's constant form."""
