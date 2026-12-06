@@ -296,6 +296,38 @@ def _on_split_shares(state: AccountState, session: SessionInputs, due: _actions.
     return state
 
 
+#: The E18s of a held cash dividend first in effect after its ex-date where the spec has no
+#: rule (#1083): (what, why, clause, gap), the gap ending `more`.
+_LATER_IN_EFFECT = (
+    "a cash dividend still announced at its ex-date and in effect only later",
+    "5.3.3a (3) gives it no effect at its ex-date, and (10) books only a dividend whose first"
+    " version is known after it, so booking a holding would be a number the spec does not have",
+    "5.3.3a (3) and (10)",
+    "the spec gives no holding for a dividend announced at its ex-date and in effect after it",
+)
+_AFTER_A_LATE_SHARE_EVENT = (
+    "a cash dividend first known after its ex-date, after a share event applied late",
+    "the holdings kept at the ex-date's start count the shares before a share event that took"
+    " effect by then and was applied later, and booking on them would be a number the spec"
+    " does not have",
+    "5.3.3a (6) and (10)",
+    "the spec does not say which shares a dividend learned late is on when a share event"
+    " before its ex-date was applied late too",
+)
+
+
+def _held_at_ex(session: SessionInputs, ex: dt.datetime) -> _state.I64 | None:
+    """The holdings at the start of the session `ex` took effect in; one before the starts a
+    run keeps is the run's first holding (`SessionInputs.held_at_starts`: "before the run, its
+    first holding"). None where the loop is given no start that says."""
+    then = _held_at(session, ex)[1]
+    if then is None and session.held_at_starts:
+        _, ts, qty = min(session.held_at_starts, key=lambda start: start[0])
+        if ex <= ts:
+            return qty
+    return then
+
+
 def _late_share_event(session: SessionInputs, i: int, ex: dt.datetime) -> bool:
     """A share event of instrument `i` on or before `ex` learned after it took effect, or its
     terms out after `ex`: the holdings kept at the starts may count the shares before it."""
@@ -331,23 +363,25 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
         if session.before is None or r.ts_effective is None:  # `taking_effect` read both
             raise AssertionError(f"{chain_id}: a dividend without its effective time")
         if r.ts_effective <= session.before.ts_open:
-            had = _held_through(state, session, held, i, r.ts_effective)
-            then = _held_at(session, r.ts_effective)[1]
-            if had and r.late_discovered and then is not None:  # 5.3.3a (10), #1083
-                if _late_share_event(session, i, r.ts_effective):
-                    raise NotImplementedError("a cash dividend first known late, after a"
-                                              " share event learned late")  # fmt: skip
-                qty = int(then[i])  # the holding of the ex-date, not of today
-                if r.terms_pending:
-                    state = _dividends.entitle(state, r, i, qty, session, config.withholding)
-                    continue
-                known = None if session.actions is None else _dividends._public_at(
-                    r, session.actions)  # fmt: skip
-                state = _dividends.book(state, r, i, qty, session, config.withholding, known)
+            then = _held_at_ex(session, r.ts_effective)
+            if then is None:  # only where the loop is not given the starts a run keeps
+                if _held_through(state, session, held, i, r.ts_effective) is not False:
+                    raise NotImplementedError("a cash dividend read after its ex-date,"
+                                              " without the holdings at its start")  # fmt: skip
                 continue
-            if had is not False:
-                raise NotImplementedError("a cash dividend read after its effective session:"
-                                          " T3.10")  # fmt: skip
+            if not then[i]:
+                continue  # not held at the ex-date's start: nothing to book
+            if not r.late_discovered:  # known in time, in effect only later: 5.3.3a (3)
+                raise _dividends.no_rule(r, session, *_LATER_IN_EFFECT)
+            if _late_share_event(session, i, r.ts_effective):
+                raise _dividends.no_rule(r, session, *_AFTER_A_LATE_SHARE_EVENT)
+            qty = int(then[i])  # 5.3.3a (10): the holding of the ex-date, not of today
+            if r.terms_pending:
+                state = _dividends.entitle(state, r, i, qty, session, config.withholding)
+                continue
+            known = None if session.actions is None else _dividends._public_at(
+                r, session.actions)  # fmt: skip
+            state = _dividends.book(state, r, i, qty, session, config.withholding, known)
         elif splits := _waited(state, session, held, i, r.ts_effective):
             if len(splits) > 1:
                 raise NotImplementedError("a cash dividend after two splits waiting for their"

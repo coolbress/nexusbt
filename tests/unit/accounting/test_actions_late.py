@@ -115,3 +115,15 @@ def test_late_discovered_on_a_name_not_held_at_its_ex_date() -> None:
     bought = {"2024-04-01": lambda s: dataclasses.replace(s, qty=hundred, sellable_qty=hundred)}
     seen = run([dividend(evening("2024-04-02"))], "2024-04-05", qty=0, after=bought)
     assert [money(seen[d]) for d in ("2024-04-03", "2024-04-05")] == [(0, 0, ())] * 2
+
+
+@pytest.mark.parametrize(("qty", "paid"), [(0, 0), (100, 50_000)])
+def test_late_discovered_with_its_ex_date_before_the_run(qty: int, paid: int) -> None:
+    # Ex-date Wednesday 03-27, before the run's first start (03-28), first known 04-02, 100
+    # bought on 03-29: on the run's first holding (`held_at_starts`: before the run, its
+    # first holding), nothing where it held nothing, else 50,000 paid on 04-05.
+    before = dividend(evening("2024-04-02"), ts_effective=dt.datetime(2024, 3, 27, tzinfo=dt.UTC))
+    hundred = np.array([100])
+    bought = {"2024-03-29": lambda s: dataclasses.replace(s, qty=hundred, sellable_qty=hundred)}
+    seen = run([before], "2024-04-05", qty=qty, after=bought)
+    assert money(seen["2024-04-05"])[:2] == (paid, 0)

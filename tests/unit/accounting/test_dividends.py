@@ -350,16 +350,25 @@ def test_dividend_learned_after_the_ex_date_held() -> None:
     # 3: known at exactly the ex-date's start: on time, and booked.
     on_time = dividend(ts_announced=OPEN[MONDAY], ts_terms_available=OPEN[MONDAY])
     assert booked(step(holding(100), MONDAY, [on_time]).state) == (0, [50_000])
-    # Where the starts do not say, and the name is held or has had an order, it stops without
-    # saying which; so does one known in time and only `announced` at its ex-date.
+    # Where the loop is given no starts (a run always gives them), and the name is held or has
+    # had an order, it stops without saying which.
     sold = o.add(holding(0), instrument_idx=0, side=Side.SELL, requested_qty=100,
                  decision_price=10_000.0, eligible_from_session=4)  # fmt: skip
+    for now in (holding(100), sold):
+        with pytest.raises(NotImplementedError, match="without the holdings at its start"):
+            step(now, 3, [first])
+    # One known in time and only `announced` at its ex-date, held then: E18 (#1083).
     announced = dividend(status="announced")
     rows = [announced, later(announced, OPEN[MONDAY] + HOURS, status="effective")]
-    for now, stopped, held_at in ((holding(100), [first], None), (sold, [first], None),
-                                  (holding(100), rows, HELD)):  # fmt: skip
-        with pytest.raises(NotImplementedError, match="read after its effective session"):
-            step(now, 3, stopped, held_at)
+    with pytest.raises(CapabilityError) as stopped:
+        step(holding(100), 3, rows, HELD)
+    assert stopped.value.parts["what"] == (
+        "a cash dividend still announced at its ex-date and in effect only later"
+    )
+    assert stopped.value.parts["more"] == (
+        "spec 5.3.3a (3) and (10), 5.6.11 and 6.6 E18; the spec gives no holding for a dividend"
+        " announced at its ex-date and in effect after it"
+    )
 
 
 def waiting_split(num: int = 2, den: int = 1, **more: Any) -> dict[str, Any]:
@@ -454,12 +463,20 @@ def test_a_split_first_known_after_the_booking_is_corrected() -> None:
     assert waiting(state) == ([200], [])
     assert booked(step(state, 4, rows).state) == (100_000, [])  # out on the pay date
     # The dividend itself first known late too, on Tuesday: the holdings at Monday's start
-    # count the shares before the split, so it stops rather than book 100 x 500.
-    # So too after a split known in time whose ratio is out only on Tuesday.
+    # count the shares before the split, so it stops with E18 rather than book 100 x 500; so
+    # too after a split known in time whose ratio is out only on Tuesday.
     late = dividend(ts_announced=OPEN[MONDAY] + HOURS, ts_terms_available=OPEN[3])
     for split in (unknown, waiting_split()):
-        with pytest.raises(NotImplementedError, match="after a share event learned late"):
+        with pytest.raises(CapabilityError) as stopped:
             step(holding(100), 3, [split, late], FRIDAY | {MONDAY: 100})
+        assert stopped.value.parts["what"] == (
+            "a cash dividend first known after its ex-date, after a share event applied late"
+        )
+        assert stopped.value.parts["more"] == (
+            "spec 5.3.3a (6) and (10), 5.6.11 and 6.6 E18; the spec does not say which shares a"
+            " dividend learned late is on when a share event before its ex-date was applied"
+            " late too"
+        )
 
 
 def test_a_dividend_ex_after_the_ratio_is_out_is_on_the_new_shares() -> None:
