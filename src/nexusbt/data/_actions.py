@@ -13,9 +13,9 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from nexusbt.contracts import ID_COLUMN as ID
-from nexusbt.contracts import ResolvedActions
+from nexusbt.contracts import ResolvedActions, SnapshotError
 from nexusbt.data._datasets import dataset
-from nexusbt_tds.actions import resolve
+from nexusbt_tds.actions import CASH_DISTRIBUTIONS, resolve
 
 if TYPE_CHECKING:
     from nexusbt_tds.manifest import Manifest
@@ -29,7 +29,57 @@ def resolved_actions(manifest: Manifest, market: str, cutoff: object) -> Resolve
     if events is None or instruments is None:
         return ResolvedActions({})
     ids = instruments.filter(pc.equal(instruments["market"], market))[ID]
-    return ResolvedActions(resolve(events.filter(pc.is_in(events[ID], ids)), _at(cutoff)).chains)
+    mine = with_declared_pay_dates(manifest, events.filter(pc.is_in(events[ID], ids)))
+    return ResolvedActions(resolve(mine, _at(cutoff)).chains)
+
+
+def with_declared_pay_dates(manifest: Manifest, events: pa.Table) -> pa.Table:
+    """`events`, rows of the package's `corporate_actions`, with its declaration applied."""
+    params = (dataset(manifest.data, "corporate_actions") or {}).get("params") or {}
+    return declared_pay_dates(events, params.get("pay_date_when_missing"),
+                              str(manifest.data.get("snapshot_id")))  # fmt: skip
+
+
+def declared_pay_dates(events: pa.Table, declaration: object, snapshot_id: str) -> pa.Table:
+    """5.6.11, TDS 5.11: each cash distribution row without a `pay_date`, the date the
+    package's `pay_date_when_missing` declaration gives, its ex-date or a number of calendar
+    days after it, with `pay_date_status = declared`; the other rows as they are. No
+    declaration: the rows as they are, a backtest having stopped before it began
+    (`check_pay_dates`). A declaration of neither form is E14."""
+    if declaration is None:
+        return events
+    days = declared_days(declaration, snapshot_id)
+    rows = events.to_pylist()
+    for row in rows:
+        if row["kind"] in CASH_DISTRIBUTIONS and row.get("pay_date") is None:
+            row["pay_date"] = row["ex_date"] + dt.timedelta(days=days)
+            row["pay_date_status"] = "declared"
+    schema = events.schema
+    for name, kind in (("pay_date", pa.date32()), ("pay_date_status", pa.string())):
+        if name not in schema.names:  # an optional column the package left out
+            schema = schema.append(pa.field(name, kind))
+        elif pa.types.is_null(schema.field(name).type):  # all null: no type was written
+            schema = schema.set(schema.get_field_index(name), pa.field(name, kind))
+    return pa.Table.from_pylist(rows, schema=schema)
+
+
+def declared_days(declaration: object, snapshot_id: str) -> int:
+    """The calendar days after the ex-date that `pay_date_when_missing` declares."""
+    if declaration == {"rule": "ex_date"}:
+        return 0
+    if isinstance(declaration, dict) and declaration.keys() == {"calendar_days"}:
+        days = declaration["calendar_days"]
+        if isinstance(days, int) and not isinstance(days, bool) and days >= 0:
+            return days
+    raise SnapshotError(
+        what=f"pay_date_when_missing {declaration!r} is not a declaration the engine reads",
+        where=f"snapshot {snapshot_id} tds.json, the params of corporate_actions",
+        why="a dividend's cash arrives on its ex-date or a number of calendar days after it"
+            " (5.6.11)",
+        fix='declare {"rule": "ex_date"} or {"calendar_days": N}, N a whole number of 0 or more',
+        more="spec 5.6.11 and TDS 5.11",
+        layer=f"data — snapshot {snapshot_id} / corporate_actions / pay_date / producer -",
+    )  # fmt: skip
 
 
 def _rows(manifest: Manifest, entry: Mapping[str, Any] | None) -> pa.Table | None:

@@ -490,14 +490,15 @@ def test_minimal_daily_package_E18_before_any_fill(  # noqa: N802 - plan T3.13c'
     ("rule", "dates", "error", "said"),
     [(None, [None], c.CapabilityError, "declares no pay_date_when_missing"),
      (None, [dt.date(2015, 6, 5), None], c.CapabilityError, "1 of KR's have none"),
-     ({"rule": "ex_date"}, [None], NotImplementedError, r"not built yet \(T3\.10\)")],
+     ({"rule": "pay_date"}, [None], c.SnapshotError, "not a declaration the engine reads")],
 )  # fmt: skip
 def test_missing_pay_date_declaration_E18_at_start(  # noqa: N802 - plan T3.13c's name
     flat: Path, project: Path, tmp_path: Path, rule: Any, dates: list[Any], error: Any, said: str
 ) -> None:
     """5.6.11, #919 Decision 48: a dividend row of the market with no `pay_date`, wherever it is
-    (2015, before a run over 2019), and no declaration is E18 before the run; where the
-    declaration is there and nothing applies it, the run does not begin as not built yet."""
+    (2015, before a run over 2019), and no declaration is E18 before the run; a declaration of
+    neither form TDS 5.11 gives is E14 there. The controls run: the row with its date, and
+    the row without it under `{"rule": "ex_date"}`."""
     known = dt.datetime(2015, 5, 1, tzinfo=dt.UTC)
     rows = [action(f"D{k}", "cash_dividend", dt.date(2015, 6, 1 + k), known, cash_per_share=1.0,
                    pay_date=d) for k, d in enumerate(dates)]  # fmt: skip
@@ -510,11 +511,14 @@ def test_missing_pay_date_declaration_E18_at_start(  # noqa: N802 - plan T3.13c'
     paid = edited(
         flat, tmp_path / "paid", rows[:1] and [{**rows[0], "pay_date": dt.date(2015, 6, 5)}]
     )
-    with warnings.catch_warnings():  # the control: the same row with its date runs
+    declared = edited(flat, tmp_path / "declared", [{**rows[0], "pay_date": None}],
+                      {"pay_date_when_missing": {"rule": "ex_date"}})  # fmt: skip
+    with warnings.catch_warnings():  # the controls run
         warnings.filterwarnings("ignore", message="DataProfileWarning")
         warnings.filterwarnings("ignore", message=".*no entry file")
         run(paid)
-    assert len(sealed(project)) == 1
+        run(declared)
+    assert len(sealed(project)) == 2
 
 
 def test_G132_unreadable_data_aborts_unsealed(  # noqa: N802 - plan T3.13c's name
