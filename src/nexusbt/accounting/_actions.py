@@ -610,11 +610,16 @@ def add_row(state: AccountState, table: str, **row: object) -> AccountState:
 
 def pay(state: AccountState, session: int) -> AccountState:
     """5.6.3 (1)(c): the receivables whose pay session has come, to cash, each a
-    `receivable_paid` row of the chain that booked it."""
+    `receivable_paid` row of the chain that booked it, a cash distribution's chain then
+    marked paid in the `booked_` cells."""
     due = state.receivable_pay_session <= session
     if not due.any():
         return state
     ids = [*state.journal_event_chain_id.to_pylist(), ""]  # row -1: no chain
+    chains = [ids[state.receivable_journal_row[k]] for k in np.flatnonzero(due).tolist()]
+    booked = np.isin(state.booked_event_chain_id.to_numpy(zero_copy_only=False), chains)
+    state = dataclasses.replace(state, booked_paid=np.where(booked, 1, state.booked_paid)
+                                .astype(np.int8))  # fmt: skip
     for k in np.flatnonzero(due).tolist():
         state, _ = _journal.note(
             state, "receivable_paid", ids[state.receivable_journal_row[k]], session=session,
