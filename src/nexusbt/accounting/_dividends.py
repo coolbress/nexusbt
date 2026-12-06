@@ -148,7 +148,9 @@ def book(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionI
     chain is kept in the `booked_` cells, which a later version is corrected against."""
     gross, unrounded, withheld = money(r, held, inputs, withholding)
     if r.ts_terms is None:
-        raise AssertionError("a cash dividend without its terms time")
+        raise AssertionError(  # pragma: no cover - a version past terms_pending has ts_terms
+            "a cash dividend without its terms time"
+        )
     micros = ((known or r.ts_terms) - _EPOCH) // dt.timedelta(microseconds=1)
     state = _actions.receivable(
         state, r.chain_id, i, gross, unrounded, session=inputs.session, ts_known=micros,
@@ -186,7 +188,9 @@ def pay_session(r: Resolution, inputs: SessionInputs) -> int:
     this one (5.6.11); with no session on or after it, the position after the last one,
     never reached."""
     if inputs.session >= len(inputs.calendar) or r.effects.pay_date is None:
-        raise AssertionError("a cash dividend without the calendar or its pay date")
+        raise AssertionError(  # pragma: no cover - money() stops no pay date; a loop session
+            "a cash dividend without the calendar or its pay date"
+        )
     return max(bisect.bisect_left(inputs.calendar, r.effects.pay_date), inputs.session)
 
 
@@ -207,7 +211,9 @@ def register(state: AccountState, r: Resolution, i: int, held: int, amount: int)
     """`state` with `r` booked on `held` shares of instrument `i`, `amount` the money its
     receivable holds, in the `booked_` cells."""
     if r.ts_effective is None:
-        raise AssertionError("a cash dividend booked without its ex-date")
+        raise AssertionError(  # pragma: no cover - booked at its ex-date: ts_effective is set
+            "a cash dividend booked without its ex-date"
+        )
     day, status = settlement(r)
     ex = (r.ts_effective - _EPOCH) // dt.timedelta(microseconds=1)
     state = _actions.add_row(state, "booked", instrument_idx=i, qty=held, amount_minor=amount,
