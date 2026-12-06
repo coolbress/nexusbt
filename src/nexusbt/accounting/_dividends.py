@@ -69,21 +69,6 @@ def changed(now: ActionsAt, before: ActionsAt,
     return out
 
 
-def not_built(r: Resolution, inputs: SessionInputs, what: str, why: str,
-              clause: str) -> CapabilityError:  # fmt: skip
-    """M1b's E18 for what T3.10 builds on a held cash distribution."""
-    day = str(inputs.calendar[inputs.session]) if inputs.calendar else f"{inputs.session}"
-    return CapabilityError(
-        what=f"{what} is not built yet",
-        where=f"corporate_actions, on dividend {r.chain_id} of {r.instrument_id},"
-        f" read at the session of {day}",
-        why=why,
-        fix=f"end the run before {day}, or leave {r.instrument_id} out of the strategy's universe",
-        more=f"spec {clause}, 5.6.11 and 6.6 E18; ticket T3.10",
-        layer=f"config — corporate_actions dividend {r.chain_id}",
-    )
-
-
 _REVIVED = "a cash dividend cancelled before its amount is published, and paid in a later version"
 _REVIVED_WHY = ("5.3.3a (3) and (7) do not say whether a later version gives the entitlement"
                 " back, and dropping it would leave out what the data pays")  # fmt: skip
@@ -95,17 +80,17 @@ def ex_date_moved(r: Resolution, inputs: SessionInputs) -> CapabilityError:
     """E18 of #1083 Decision 1 (f) and 6: a later version moves the ex-date of a dividend
     held at its ex-date, booked or its amount to come, and the spec gives the holding of
     neither date."""
-    return _stop(r, inputs, "a later version moves the ex-date of a cash dividend already"
-                 " entitled", "5.3.3a (7) and (10) give no holding for an entitlement whose"
-                 " date moves, and booking either date's holding would be a number the spec"
-                 " does not have", "5.3.3a (7) and (10)", "the spec gives no holding for an"
-                 " entitled dividend whose ex-date moves")  # fmt: skip
+    return no_rule(r, inputs, "a later version moves the ex-date of a cash dividend already"
+                   " entitled", "5.3.3a (7) and (10) give no holding for an entitlement whose"
+                   " date moves, and booking either date's holding would be a number the spec"
+                   " does not have", "5.3.3a (7) and (10)", "the spec gives no holding for an"
+                   " entitled dividend whose ex-date moves")  # fmt: skip
 
 
-def _stop(r: Resolution, inputs: SessionInputs, what: str, why: str, clause: str,
-          gap: str) -> CapabilityError:  # fmt: skip
+def no_rule(r: Resolution, inputs: SessionInputs, what: str, why: str, clause: str,
+            gap: str) -> CapabilityError:  # fmt: skip
     """An E18 on a held cash dividend where the spec has no rule (#1083 Decisions 1 (f),
-    6): no ticket named, the gap said in `more`."""
+    6, 8): no ticket named, the gap said in `more`."""
     day = str(inputs.calendar[inputs.session]) if inputs.calendar else f"{inputs.session}"
     return CapabilityError(
         what=what,
@@ -363,8 +348,8 @@ def publish(state: AccountState, inputs: SessionInputs, withholding: object = No
         held = r is not None and r.instrument_id == inputs.instruments[i]
         if held and r and r.status == "cancelled":
             if state.entitlement_amount_minor[k]:  # the data after the fact pays it again
-                raise _stop(r, inputs, _REVIVED, _REVIVED_WHY, "5.3.3a (3) and (7)",
-                            _REVIVED_GAP)  # fmt: skip
+                raise no_rule(r, inputs, _REVIVED, _REVIVED_WHY, "5.3.3a (3) and (7)",
+                              _REVIVED_GAP)  # fmt: skip
             waiting[k] = False  # #1083 Decision 6: the entitlement goes, no row and no stop
             continue
         if held and r and was and r.kind == was.kind and r.ts_effective != was.ts_effective:
