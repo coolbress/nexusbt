@@ -1,0 +1,40 @@
+# Golden case G-25 (spec 8.2): an unsupported event on a held instrument is E12, never silently
+# ignored. Expected values are literals; `check/G-25.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-25
+description: >-
+  An `exchange_offer` takes effect on Monday 2024-04-01 on KR:T00025, whose close on Friday
+  2024-03-29 is 10,000 won. (a) 100 shares held, the default `unsupported = "fail"`: the run
+  stops at the start of 04-01 with E12; the name is neither dropped nor kept as it was. (b) The
+  same event on a name not held: no stop, the run completes. (c) 100 shares held,
+  `unsupported = "cash_at_adjustment"`, `price_factor` 0.9: 100 x 10,000 x (1 - 0.9) = 100,000
+  won of cash in that session, with one `approximated` event. (d) As (c) with `price_factor`
+  null: the policy cannot be used, E12. Zero costs.
+spec: "8.2 G-25; 5.6.12 unsupported events (`fail`, `cash_at_adjustment`, a null `price_factor`); 9 E12"
+
+# 8.2 gives the held instrument and E12; the kind, the prices, the factor and parts (b) to (d)
+# are this case's choice. A stop asserts the error code only; what the holding is after the
+# approximation in (c) is not asserted (5.6.12 states only the cash and the event).
+input:
+  event: {instrument_id: "KR:T00025", kind: exchange_offer, effective: "2024-04-01"}
+  prev_close: 10000                 # the close of 2024-03-29, raw, won
+  parts:
+    a: {held_qty: 100, unsupported: fail, price_factor: 0.9}
+    b: {held_qty: 0, unsupported: fail, price_factor: 0.9}
+    c: {held_qty: 100, unsupported: cash_at_adjustment, price_factor: 0.9}
+    d: {held_qty: 100, unsupported: cash_at_adjustment, price_factor: null}
+
+# One row per part, as of the end of 04-01 (or its stop); `cash_minor` is the cash the event
+# brings, null where the run stops.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   (a) held, fail: E12          (b) not held: no error, nothing booked
+#   (c) 100 x 10,000 x (1 - 0.9) = 100,000 cash, approximated 1
+#   (d) no price factor: E12
+expected:
+  - {part: a, error: E12, run_completed: false, cash_minor: null, approximated: 0}
+  - {part: b, error: null, run_completed: true, cash_minor: 0, approximated: 0}
+  - {part: c, error: null, run_completed: true, cash_minor: 100000, approximated: 1}
+  - {part: d, error: E12, run_completed: false, cash_minor: null, approximated: 0}
