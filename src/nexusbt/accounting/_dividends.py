@@ -176,7 +176,37 @@ def book(state: AccountState, r: Resolution, i: int, held: int, inputs: SessionI
         entitled=not entitled, tax=withheld, kind=CASH_KINDS[r.kind or ""],
         pay_session=pay_session(r, inputs),
         estimated=r.effects.pay_date_status == "estimated")  # fmt: skip
-    return register(state, r, i, held, gross - withheld)
+    return register(state, r, i, held, gross - withheld, ex_session(r, inputs))
+
+
+def ex_session(r: Resolution, inputs: SessionInputs) -> int:
+    """The calendar position of the session `r` took effect in: this one where it took effect
+    since the session before, else the first start kept at or after it; -1 where neither
+    says."""
+    before, ex = inputs.before, r.ts_effective
+    if ex is None:
+        return -1
+    if before is not None and before.ts_open < ex:
+        return inputs.session
+    return min((s for s, ts, _ in inputs.held_at_starts if ts >= ex), default=-1)
+
+
+def estimated_used(state: AccountState) -> int:
+    """6.6 E28: the cash dividends booked on a holding whose pay date in use was `estimated`:
+    paid on such a date, or still owed on one."""
+    owed = (state.booked_paid == 0) & (state.booked_pay_status == STATUSES.index("estimated"))
+    return int(state.booked_paid_estimated.astype(bool).sum() + owed.sum())
+
+
+def paid_before_ex(state: AccountState, calendar: tuple[dt.date, ...]) -> int:
+    """5.6.11 `pay_before_ex`: the cash dividends booked on a holding whose pay date is before
+    the date of their ex-date's session, paid at that session's start instead."""
+    count = 0
+    for day, ex in zip(state.booked_pay_date.tolist(), state.booked_ex_session.tolist(),
+                       strict=True):  # fmt: skip
+        if day >= 0 and 0 <= ex < len(calendar):
+            count += (calendar[ex] - _EPOCH.date()).days > day
+    return count
 
 
 def money(r: Resolution, held: int, inputs: SessionInputs,
@@ -226,9 +256,10 @@ def settlement(r: Resolution) -> tuple[int, int]:
             STATUSES.index(r.effects.pay_date_status))  # fmt: skip
 
 
-def register(state: AccountState, r: Resolution, i: int, held: int, amount: int) -> AccountState:
+def register(state: AccountState, r: Resolution, i: int, held: int, amount: int,
+             ex_at: int = -1) -> AccountState:  # fmt: skip
     """`state` with `r` booked on `held` shares of instrument `i`, `amount` the money its
-    receivable holds, in the `booked_` cells."""
+    receivable holds, `ex_at` its ex-date's session, in the `booked_` cells."""
     if r.ts_effective is None:
         raise AssertionError(  # pragma: no cover - booked at its ex-date: ts_effective is set
             "a cash dividend booked without its ex-date"
@@ -237,7 +268,8 @@ def register(state: AccountState, r: Resolution, i: int, held: int, amount: int)
     ex = (r.ts_effective - _EPOCH) // dt.timedelta(microseconds=1)
     state = _actions.add_row(state, "booked", instrument_idx=i, qty=held, amount_minor=amount,
                              paid=0, ts_effective=ex, pay_date=day,
-                             pay_status=status, paid_moved=0)  # fmt: skip
+                             pay_status=status, paid_moved=0, ex_session=ex_at,
+                             paid_estimated=0)  # fmt: skip
     ids = state.booked_event_chain_id
     return dataclasses.replace(
         state, booked_event_chain_id=pa.concat_arrays([ids, pa.array([r.chain_id], ids.type)])

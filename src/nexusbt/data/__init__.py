@@ -18,6 +18,7 @@ from nexusbt.contracts import (
     DataProfileWarning,
     DecimalRatioPolicy,
     FallbacksPolicy,
+    PayDateEstimatedWarning,
     PinsPolicy,
     SnapshotError,
     VerifyPolicy,
@@ -396,6 +397,52 @@ def paid_dates_moved(snapshot: Snapshot, count: int, said: list[str]) -> None:
         more="spec 5.3.3a (7), 5.6.11 and 6.6 E30",
         layer=layer(snapshot._manifest.data, str(actions.get("name", "corporate_actions"))),
         subject="pay dates moved after payment",
+    )), stacklevel=3)  # fmt: skip
+
+
+def _actions_layer(snapshot: Snapshot) -> str:
+    actions = chosen(snapshot._manifest.data).get("corporate_actions") or {}
+    return layer(snapshot._manifest.data, str(actions.get("name", "corporate_actions")))
+
+
+def pay_before_ex_lines(count: int) -> list[str]:
+    """5.6.11 `pay_before_ex`: the run's warning line for `count` dividends paid at their
+    ex-date's start because their pay date came before it; none for 0."""
+    what = (f"{count} dividends had a pay date before their ex-date and were paid at the"
+            " ex-date's start")  # fmt: skip
+    return [f"E30 {what}"] if count else []
+
+
+def paid_before_ex_warned(snapshot: Snapshot, count: int, said: list[str]) -> None:
+    """5.6.11, G-111: one E30 when `count` dividends were paid at their ex-date's start, the
+    pay date used `max(pay_date, ex_date)`; its line added to `said`."""
+    lines = pay_before_ex_lines(count)
+    if not lines:
+        return
+    said += lines
+    warnings.warn(str(DataProfileWarning(
+        what=lines[0].removeprefix("E30 "), where="corporate_actions, pay_date and ex_date",
+        why="the holding that earns a dividend is known only at the close before its ex-date,"
+            " so its cash cannot move before then (5.6.11)",
+        fix="nothing to fix; the cash is paid at the ex-date's start, the date the run used",
+        more="spec 5.6.11 and 6.6 E30", layer=_actions_layer(snapshot),
+        subject="pay dates before the ex-date",
+    )), stacklevel=3)  # fmt: skip
+
+
+def estimated_pay_dates(snapshot: Snapshot, count: int, said: list[str]) -> None:
+    """6.6 E28: one warning when `count` dividends used a pay date marked `estimated`, its
+    line `E28 {what}` added to `said`, the run's warnings; the words are 6.6's example's."""
+    if not count:
+        return
+    what = f"{count} dividends used an estimated pay date"
+    said.append(f"E28 {what}")
+    warnings.warn(str(PayDateEstimatedWarning(
+        what=what, where="corporate_actions, pay_date_status",
+        why="cash may arrive on another day",
+        fix="check the dates marked estimated in pay_date_status",
+        more="spec 5.6.11; tds check snap --level full", layer=_actions_layer(snapshot),
+        subject="dividends",
     )), stacklevel=3)  # fmt: skip
 
 

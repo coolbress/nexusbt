@@ -9,6 +9,7 @@ import datetime as dt
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -136,11 +137,11 @@ def run_warnings(
     opened: Mapping[str, int], said: Sequence[str]
 ) -> tuple[dict[str, int], list[str]]:
     """3.9, 6.6 (c), #920 decision 7: the run's warnings. `data.warnings` is the open's count per
-    code plus `E30` once for each E30 the run said (`said`, its `E30 {what}` lines); the
-    manifest's `warnings` list is a line of the code, a space, the multiplication sign U+00D7 and
-    the count for each code the open counted, in code order, then the lines said. The store
-    adds its own lines before them at the seal."""
-    counts = dict(opened) | ({"E30": len(said)} if said else {})
+    code plus, for each code the run said (`said`, its `{code} {what}` lines: E30, E28), one
+    for each of its lines; the manifest's `warnings` list is a line of the code, a space, the
+    multiplication sign U+00D7 and the count for each code the open counted, in code order,
+    then the lines said. The store adds its own lines before them at the seal."""
+    counts = dict(opened) | dict(Counter(line.split(" ", 1)[0] for line in said))
     return counts, [f"{c} {TIMES}{n}" for c, n in sorted(opened.items())] + list(said)
 
 

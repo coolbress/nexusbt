@@ -96,7 +96,9 @@ class AccountState:
     # the holding it is on, the money booked so far, whether it is paid, and the version's
     # ex-date (UTC microseconds), pay date (days since 1970, -1 none) and its status's code;
     # `paid_moved`, how many times a later version changed the settlement after payment (#1083
-    # Decision 1 (c), a dividend data warning).
+    # Decision 1 (c), a dividend data warning); `ex_session`, the calendar position of the
+    # ex-date's session (-1 not known); `paid_estimated`, paid on a date marked `estimated`
+    # (6.6 E28).
     booked_instrument_idx: I32
     booked_qty: I64
     booked_amount_minor: I64
@@ -105,6 +107,8 @@ class AccountState:
     booked_pay_date: I32
     booked_pay_status: I8
     booked_paid_moved: I32
+    booked_ex_session: I32
+    booked_paid_estimated: I8
     booked_event_chain_id: pa.Array = dataclasses.field(repr=False)
 
     @classmethod
