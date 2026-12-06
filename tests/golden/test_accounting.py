@@ -606,6 +606,59 @@ def test_withholding_with_a_tax_in_part_of_a_won_stops() -> None:
                      calendar=("2024-03-29", "2024-04-01", "2024-04-05"), config=taxed)  # fmt: skip
 
 
+def weekdays(first: str, last: str, *holidays: str) -> tuple[str, ...]:
+    """The sessions from `first` to `last`: every weekday but `holidays`."""
+    start, end = dt.date.fromisoformat(first), dt.date.fromisoformat(last)
+    days = (start + dt.timedelta(n) for n in range((end - start).days + 1))
+    return tuple(d.isoformat() for d in days if d.weekday() < 5 and d.isoformat() not in holidays)
+
+
+def revised(case: dict[str, Any], eid: str) -> list[dict[str, Any]]:
+    """The case's `versions` as the TDS rows of one chain: the first known well before its
+    ex-date, each later one from its `known` instant, terms and all."""
+    rows = []
+    for n, v in enumerate(case["input"]["versions"]):
+        row = paying(f"{eid}-{n}", v["cash_per_share"], v["ex_date"], v["pay_date"])
+        row |= {"status": v["status"], "revision_of": f"{eid}-0" if n else None}
+        if n:
+            known = dt.datetime.fromisoformat(v["known"])
+            row |= {"ts_announced": known, "ts_terms_available": known}
+        rows.append(row)
+    return rows
+
+
+def corrected(name: str, days: tuple[str, ...]) -> None:
+    """A G-43 or G-44 case through the session loop, every row: the receivable, the cash, the
+    day's `distributions` and `action_corrections`, and the NAV."""
+    case = yaml.safe_load((CASES / f"{name}.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    closes = dict.fromkeys(days, 9_500.0) | {c["session"]: c["close"] for c in given["closes"]}
+    seen = run_sessions(shares(given["holding"]["qty"], given["cash_minor"]),
+                        revised(case, name), closes, calendar=days)  # fmt: skip
+    got = []
+    for row in case["expected"]:
+        s, worth = seen[row["session"]]
+        lines = lines_of(s, row["session"], days)
+        got.append({"session": row["session"], "receivable_minor": owed(s),
+                    "cash_minor": s.cash_minor, "distributions_minor": lines.distributions,
+                    "action_corrections_minor": lines.action_corrections,
+                    "nav_minor": worth})  # fmt: skip
+    assert got == case["expected"]
+    assert int(seen[days[-1]][0].booked_qty[0]) == given["holding"]["qty"]  # the ex-date's
+
+
+def test_G43_dividend_revised_after_payment() -> None:  # noqa: N802 - plan T3.10's name
+    """G-43: 450 won a share known on the holiday of 05-01, after the payment of 500: one cash
+    correction of -5,000 at the start of 05-02, the April rows as they were."""
+    corrected("G-43", weekdays("2024-03-29", "2024-05-03", "2024-05-01"))
+
+
+def test_G44_dividend_cancelled() -> None:  # noqa: N802 - plan T3.10's name
+    """G-44: cancelled on the evening of 04-12, before the pay date 04-26: the receivable is
+    reversed at the start of 04-15, and nothing is paid on 04-26."""
+    corrected("G-44", weekdays("2024-03-29", "2024-04-26"))
+
+
 def test_G130_amount_of_zero_is_a_zero_receivable() -> None:  # noqa: N802 - plan T3.10a's name
     """G-130 (a): `cash_per_share` 0.0 books a receivable of 0 cents, and no error."""
     case = yaml.safe_load((CASES / "G-130.yaml").read_text(encoding="utf-8"))
