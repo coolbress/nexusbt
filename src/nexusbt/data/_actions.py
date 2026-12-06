@@ -4,6 +4,7 @@ one resolver, `nexusbt_tds.actions.resolve`; the engine resolves nothing itself.
 from __future__ import annotations
 
 import datetime as dt
+import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -72,8 +73,9 @@ def declared_days(declaration: object, snapshot_id: str) -> int:
         if isinstance(days, int) and not isinstance(days, bool) and days >= 0:
             return days
     raise SnapshotError(
-        what=f"pay_date_when_missing {declaration!r} is not a declaration the engine reads",
-        where=f"snapshot {snapshot_id} tds.json, the params of corporate_actions",
+        what=f"pay_date_when_missing {json.dumps(declaration)} is not a declaration the engine"
+        " reads",
+        where="params of dataset corporate_actions",
         why="a dividend's cash arrives on its ex-date or a number of calendar days after it"
             " (5.6.11)",
         fix='declare {"rule": "ex_date"} or {"calendar_days": N}, N a whole number of 0 or more',

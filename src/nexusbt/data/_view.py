@@ -20,7 +20,7 @@ from nexusbt.contracts import ID_COLUMN as ID
 from nexusbt.contracts import AccountingDataError, CapabilityError, MarketView, ResolvedActions
 from nexusbt.data._actions import declared_days, with_declared_pay_dates
 from nexusbt.data._datasets import dataset
-from nexusbt_tds.actions import resolve
+from nexusbt_tds.actions import CASH_DISTRIBUTIONS, resolve
 
 if TYPE_CHECKING:
     from nexusbt.data import Snapshot
@@ -156,7 +156,8 @@ def check_lots(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) ->
 
 
 def check_pay_dates(snapshot: Snapshot, market: str) -> None:
-    """5.6.11, before a backtest starts (#919 Decision 48): a dividend row of `market` with no
+    """5.6.11, before a backtest starts (#919 Decision 48): a cash distribution row of `market`
+    (a `cash_dividend`, `special_dividend` or `return_of_capital`, #1083 Decision 5) with no
     `pay_date`, wherever it is, and no `pay_date_when_missing` declaration in the package is
     E18, naming the declaration to add. A declaration of neither form is E14 here, before the
     run, as the resolver's reading of it would be (`_actions.declared_pay_dates`)."""
@@ -165,7 +166,8 @@ def check_pay_dates(snapshot: Snapshot, market: str) -> None:
     if events is None or instruments is None:
         return
     ids = instruments.filter(pc.equal(instruments["market"], market))[ID]
-    rows = events.filter(pc.and_(pc.equal(events["kind"], "cash_dividend"),
+    kinds = pa.array(sorted(CASH_DISTRIBUTIONS))
+    rows = events.filter(pc.and_(pc.is_in(events["kind"], kinds),
                                  pc.is_in(events[ID], ids)))  # fmt: skip
     params = (dataset(manifest.data, "corporate_actions") or {}).get("params") or {}
     lacking = int(pc.sum(pc.is_null(rows["pay_date"]).cast(pa.int64())).as_py() or 0)
@@ -173,7 +175,7 @@ def check_pay_dates(snapshot: Snapshot, market: str) -> None:
         declared_days(params["pay_date_when_missing"], snapshot.id)
     elif lacking:
         raise CapabilityError(
-            what=f"backtest needs a pay date for each cash dividend: {lacking} of {market}'s"
+            what=f"backtest needs a pay date for each cash distribution: {lacking} of {market}'s"
             " have none, and the package declares no pay_date_when_missing",
             where=f"dataset corporate_actions, market {market}",
             why="the engine does not estimate a missing pay date; the package declares when"
