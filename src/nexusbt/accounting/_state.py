@@ -94,7 +94,9 @@ class AccountState:
     # Each cash distribution booked on a holding (5.6.11), one cell per chain, kept after it
     # is paid so that a later version is corrected against it (5.3.3a (7), `_corrections`):
     # the holding it is on, the money booked so far, whether it is paid, and the version's
-    # ex-date (UTC microseconds), pay date (days since 1970, -1 none) and its status's code.
+    # ex-date (UTC microseconds), pay date (days since 1970, -1 none) and its status's code;
+    # `paid_moved`, how many times a later version changed the settlement after payment (#1083
+    # Decision 1 (c), a dividend data warning).
     booked_instrument_idx: I32
     booked_qty: I64
     booked_amount_minor: I64
@@ -102,6 +104,7 @@ class AccountState:
     booked_ts_effective: I64
     booked_pay_date: I32
     booked_pay_status: I8
+    booked_paid_moved: I32
     booked_event_chain_id: pa.Array = dataclasses.field(repr=False)
 
     @classmethod

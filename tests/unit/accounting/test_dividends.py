@@ -226,13 +226,15 @@ def test_what_an_unknown_amount_leaves_or_stops() -> None:
     assert state.entitlement_amount_minor.tolist() == [0]
     assert waiting(step(state, 3, never).state) == ([100], [])
     assert waiting(step(step(holding(0), MONDAY, never).state, 3, never).state) == ([], [])
-    # Cancelled, or its ex-date moved, before the amount: not a case this ticket books.
+    # Before the amount: cancelled where the data after the fact still pays it (it comes back
+    # later) is E18; its ex-date moved is E18 too (#1083 Decision 6).
     first = dividend(ts_terms_available=OPEN[4])
     state = step(holding(100), MONDAY, [first]).state
     later = first | {"event_id": "D2", "revision_of": "D", "ts_announced": OPEN[3]}
-    for change in ({"status": "cancelled"}, {"ts_effective": OPEN[1]}):
-        with pytest.raises(NotImplementedError, match="cancelled or changed before its amount"):
-            step(state, 3, [first, later | change])
+    with pytest.raises(CapabilityError, match="paid in a later version"):
+        step(state, 3, [first, later | {"status": "cancelled"}])
+    with pytest.raises(CapabilityError, match="moves the ex-date"):
+        step(state, 3, [first, later | {"ts_effective": OPEN[1]}])
     # The E18 of a withholding reaches an entitlement as it is made.
     with pytest.raises(CapabilityError, match="withholding other than 0"):
         step(holding(100), MONDAY, never, config=SimConfig(withholding=0.15))
@@ -315,7 +317,8 @@ def test_a_booked_dividend_changed_after_its_ex_date() -> None:
     state = step(holding(100), MONDAY, given).state
     assert waiting(step(state, 3, given, HELD).state) == ([], [50_000])
     # Nothing booked changes in a version that says `gross`: no entry. One whose amount is to
-    # come leaves what is booked as it is (5.3.3a (4)). Another pay date stops, as before.
+    # come leaves what is booked as it is (5.3.3a (4)). Another pay date moves the payment
+    # only (Decision 1 (b)): Tuesday's, known at its start, pays then.
     state = step(holding(100), MONDAY, [first]).state
     same = [first, later(first, OPEN[3], gross_or_net="gross")]
     unsaid = [first, later(first, OPEN[3], ts_terms_available=OPEN[4])]  # its amount to come
@@ -323,8 +326,8 @@ def test_a_booked_dividend_changed_after_its_ex_date() -> None:
         result = step(state, 3, rows, HELD)
         assert (booked(result.state), result.entries) == ((0, [50_000]), ())
     moved = [first, later(first, OPEN[3], pay_date=DAYS[3])]
-    with pytest.raises(NotImplementedError, match=CHANGED):
-        step(state, 3, moved, HELD)
+    result = step(state, 3, moved, HELD)
+    assert (result.entries, booked(result.state)) == ((), (50_000, []))
     # A chain that turns into another kind stops, held or not.
     split = [first, later(first, OPEN[3], kind="split", ratio_num=2, ratio_den=1)]
     with pytest.raises(NotImplementedError, match=CHANGED):

@@ -378,6 +378,27 @@ def no_price_rows(
     return records
 
 
+def paid_dates_moved(snapshot: Snapshot, count: int, said: list[str]) -> None:
+    """#1083 Decision 1 (c): the times a later version changed a dividend's pay date or its
+    status after its cash was paid, which moves no money; one E30 when any, whose line
+    `E30 {what}` is added to `said`, the run's warnings (3.9, 6.6 (c))."""
+    if not count:
+        return
+    what = (f"{count} pay-date changes came after the dividend's cash was paid; the cash stays"
+            " where it was paid")  # fmt: skip
+    said.append(f"E30 {what}")
+    actions = chosen(snapshot._manifest.data).get("corporate_actions") or {}
+    warnings.warn(str(DataProfileWarning(
+        what=what, where="corporate_actions, pay_date and pay_date_status",
+        why="a later version gave another pay date to a dividend already paid, and past entries"
+            " stay (INV-16)",
+        fix="nothing moves in the run; ask the producer if its pay dates matter to you",
+        more="spec 5.3.3a (7), 5.6.11 and 6.6 E30",
+        layer=layer(snapshot._manifest.data, str(actions.get("name", "corporate_actions"))),
+        subject="pay dates moved after payment",
+    )), stacklevel=3)  # fmt: skip
+
+
 def dataset_columns(snapshot: Snapshot) -> dict[str, tuple[tuple[str, str | None], ...]]:
     """Per dataset name, its (column, TDS type) pairs as `nexusbt_tds` resolves them, in that
     order.

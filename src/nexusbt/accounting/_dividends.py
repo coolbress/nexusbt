@@ -84,6 +84,40 @@ def not_built(r: Resolution, inputs: SessionInputs, what: str, why: str,
     )
 
 
+_REVIVED = "a cash dividend cancelled before its amount is published, and paid in a later version"
+_REVIVED_WHY = ("5.3.3a (3) and (7) do not say whether a later version gives the entitlement"
+                " back, and dropping it would leave out what the data pays")  # fmt: skip
+_REVIVED_GAP = ("the spec does not say whether a later version gives back an entitlement that a"
+                " cancellation took away")  # fmt: skip
+
+
+def ex_date_moved(r: Resolution, inputs: SessionInputs) -> CapabilityError:
+    """E18 of #1083 Decision 1 (f) and 6: a later version moves the ex-date of a dividend
+    held at its ex-date, booked or its amount to come, and the spec gives the holding of
+    neither date."""
+    return _stop(r, inputs, "a later version moves the ex-date of a cash dividend already"
+                 " entitled", "5.3.3a (7) and (10) give no holding for an entitlement whose"
+                 " date moves, and booking either date's holding would be a number the spec"
+                 " does not have", "5.3.3a (7) and (10)", "the spec gives no holding for an"
+                 " entitled dividend whose ex-date moves")  # fmt: skip
+
+
+def _stop(r: Resolution, inputs: SessionInputs, what: str, why: str, clause: str,
+          gap: str) -> CapabilityError:  # fmt: skip
+    """An E18 on a held cash dividend where the spec has no rule (#1083 Decisions 1 (f),
+    6): no ticket named, the gap said in `more`."""
+    day = str(inputs.calendar[inputs.session]) if inputs.calendar else f"{inputs.session}"
+    return CapabilityError(
+        what=what,
+        where=f"corporate_actions, on dividend {r.chain_id} of {r.instrument_id},"
+        f" read at the session of {day}",
+        why=why,
+        fix=f"end the run before {day}, or leave {r.instrument_id} out of the strategy's universe",
+        more=f"spec {clause}, 5.6.11 and 6.6 E18; {gap}",
+        layer=f"config — corporate_actions dividend {r.chain_id}",
+    )
+
+
 def _rate(withholding: object) -> Fraction:
     """The run's market's withholding, as the decimal it is written as: a table by market
     reaches the loop as that market's cell (`api._knobs.loop_knobs`), and one whose cells
@@ -218,7 +252,7 @@ def register(state: AccountState, r: Resolution, i: int, held: int, amount: int)
     ex = (r.ts_effective - _EPOCH) // dt.timedelta(microseconds=1)
     state = _actions.add_row(state, "booked", instrument_idx=i, qty=held, amount_minor=amount,
                              paid=0, ts_effective=ex, pay_date=day,
-                             pay_status=status)  # fmt: skip
+                             pay_status=status, paid_moved=0)  # fmt: skip
     ids = state.booked_event_chain_id
     return dataclasses.replace(
         state, booked_event_chain_id=pa.concat_arrays([ids, pa.array([r.chain_id], ids.type)])
@@ -312,7 +346,9 @@ def publish(state: AccountState, inputs: SessionInputs, withholding: object = No
 ) -> AccountState:  # fmt: skip
     """5.6.3 (1)(b): each entitlement whose amount is public by this session's start, that
     instant included, becomes a receivable for its fixed quantity; not one that `waits` for
-    a split's terms. One whose dividend no longer has the effect it was made from stops."""
+    a split's terms. One whose dividend is cancelled before its amount is out goes, with no
+    row (#1083 Decision 6), where its amount after the fact is 0 too; one whose ex-date moves
+    is E18, as a booked one's (Decision 1 (f)); one changed otherwise stops."""
     now, before = inputs.actions, inputs.before
     ids = state.entitlement_event_chain_id.to_pylist()
     if now is None or before is None or not ids:
@@ -324,6 +360,15 @@ def publish(state: AccountState, inputs: SessionInputs, withholding: object = No
         same = r is not None and _in_effect(r, now) and r.kind in CASH_KINDS
         if same and r and was and _in_effect(was, before):  # as the session before read it
             same = (was.ts_effective, was.kind) == (r.ts_effective, r.kind)
+        held = r is not None and r.instrument_id == inputs.instruments[i]
+        if held and r and r.status == "cancelled":
+            if state.entitlement_amount_minor[k]:  # the data after the fact pays it again
+                raise _stop(r, inputs, _REVIVED, _REVIVED_WHY, "5.3.3a (3) and (7)",
+                            _REVIVED_GAP)  # fmt: skip
+            waiting[k] = False  # #1083 Decision 6: the entitlement goes, no row and no stop
+            continue
+        if held and r and was and r.kind == was.kind and r.ts_effective != was.ts_effective:
+            raise ex_date_moved(r, inputs)  # Decision 6, as (f)
         if r is None or not same or r.instrument_id != inputs.instruments[i]:
             raise NotImplementedError("a dividend cancelled or changed before its amount: T3.10")
         if not r.terms_pending and not (r.ts_effective and waits(i, r.ts_effective)):
