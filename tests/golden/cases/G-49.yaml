@@ -1,0 +1,45 @@
+# Golden case G-49 (spec 8.2): a commission that lowers the bought quantity by one share, and a
+# bridge that closes with the fee in it. Expected values are literals; `check/G-49.py` reaches
+# them by arithmetic only, and `tests/golden/test_handcalc_self.py` compares the two. An
+# implementation pull request does not change this file (`tests/repo/test_golden_guard.py`); a
+# wrong value reopens the golden ticket ("spec deviation").
+id: G-49
+description: >-
+  One KR sleeve starts with 1,000,000 won of cash and a target of weight 1.0 in KR:T00049,
+  decided at the close of Monday 2024-04-01 at 10,000 won: T = floor(1.0 x 1,000,000 / 10,000)
+  = 100 shares, `cost_reserve_bps` 0. The order is a market buy at Tuesday's open, 10,000 won,
+  under the cost profile `per_share(2, 0)`: 2 won a share, no minimum. 100 shares need
+  1,000,200 won, more than the cash, so the allocation scales to 99 shares, which need 990,198
+  won; one share is `qty_cancelled(insufficient_cash)`. Tuesday closes at 11,000. The
+  zero-cost replay (gross) buys 100. The net run's NAV is 1,198 won below gross: 198 won of
+  direct cost (the commission) and 1,000 won of path effect (the one share not held through a
+  rise of 1,000). Tuesday's bridge, `price_pnl` + `costs`, equals the NAV change with
+  `rounding` 0.
+spec: "8.2 G-49; 5.6.7 quantities fixed at the decision, buy cash allocation (1) and (2); 5.6.8 `per_share`; 5.6.9 the bridge; 5.7 cost drag (direct cost and path effect); INV-06"
+
+# 8.2 gives the one share fewer and the two parts; the capital, the prices and the fee are this
+# case's choice, picked so that no amount has a fraction of a won to round. The cost drag as a
+# share of mean NAV is G-128's; here the two parts are in won.
+input:
+  cash_minor: 1000000               # KRW, minor unit 1 won
+  target: {instrument_id: "KR:T00049", weight: 1.0, decision_session: "2024-04-01", decision_close: 10000}
+  cost_reserve_bps: 0
+  costs: {profile: per_share, c: 2, min: 0}
+  fill: {session: "2024-04-02", at: open, open: 10000}
+  closes:                           # raw, won
+    - {session: "2024-04-02", close: 11000}
+
+# One row per run and moment, then the split of the difference.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   T = floor(1,000,000 / 10,000) = 100; need(100) = 1,000,000 + 100 x 2 = 1,000,200 > 1,000,000
+#   (1) k = 1,000,000 / 1,000,200; k x 100 = 99.98 -> 99; need(99) = 990,000 + 198 = 990,198 fits
+#   net: cash 1,000,000 - 990,198 = 9,802; close 99 x 11,000 = 1,089,000; NAV 1,098,802
+#        bridge: price_pnl = 1,089,000 - 0 (positions) - 990,000 (fill cash) = 99,000;
+#        costs -198; 99,000 - 198 = 98,802 = 1,098,802 - 1,000,000; rounding 0
+#   gross: 100 filled, cash 0, 100 x 11,000 = NAV 1,100,000; price_pnl 100,000
+#   gross - net = 1,198 = direct 198 + path 1,000 (1 share x (11,000 - 10,000))
+expected:
+  - {run: net, session: "2024-04-02", filled_qty: 99, cancelled_qty: 1, commission_minor: 198, cash_minor: 9802, nav_minor: 1098802, price_pnl_minor: 99000, costs_minor: -198, rounding_minor: 0, nav_change_minor: 98802}
+  - {run: gross, session: "2024-04-02", filled_qty: 100, cancelled_qty: 0, commission_minor: 0, cash_minor: 0, nav_minor: 1100000, price_pnl_minor: 100000, costs_minor: 0, rounding_minor: 0, nav_change_minor: 100000}
+  - {run: difference, gross_minus_net_minor: 1198, direct_cost_minor: 198, path_effect_minor: 1000}

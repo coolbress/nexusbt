@@ -1,0 +1,42 @@
+# Golden case G-115 (spec 8.2): a spinoff whose new instrument has no bar yet. Expected values
+# are literals; `check/G-115.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-115
+description: >-
+  One US sleeve holds 100 shares of P (close 50.00 on Friday 2024-05-31) and no cash. A
+  `spinoff` effective Monday 2024-06-03 with `new_instrument_id` S and `ratio_new_per_old` 1/4
+  gives 25 shares of S; P's holding stays. S's first bar is Wednesday 2024-06-05, close 8.00.
+  On 06-03 and 06-04 S is unvalued: it enters `nav_decision` and `nav_economic` at 0, and
+  nothing is derived from P's 50.00 x 1/4. The run counts the two sessions in
+  `unvalued_holdings` (2) under one E30. On 06-05 S is
+  marked at 25 x 8.00 = 200.00 and S's `price_pnl` that day is +200.00. P closes at 48.00 on all
+  three sessions. Zero costs; amounts in cents.
+spec: "8.2 G-115; 5.6.12 `spinoff` (unvalued until the first bar, `unvalued_holdings`); 5.6.9 decision_value, nav_economic, the bridge's `price_pnl`"
+
+# 8.2 gives the holding, the ratio, the dates and S's first close; P's prices are this case's
+# choice. The unvalued sessions raise one E30 for the run, and their number goes in
+# `unvalued_holdings` (the owner, 2026-12-06, #1081 Decisions).
+input:
+  holding_at_close_of: "2024-05-31"
+  holding: {instrument_id: P, qty: 100}
+  cash_minor: 0                     # USD, minor unit 1 cent
+  event: {kind: spinoff, instrument_id: P, effective: "2024-06-03", new_instrument_id: S, ratio_num: 1, ratio_den: 4}
+  closes:
+    P: [{session: "2024-05-31", close: 50.00}, {session: "2024-06-03", close: 48.00}, {session: "2024-06-04", close: 48.00}, {session: "2024-06-05", close: 48.00}]
+    S: [{session: "2024-06-05", close: 8.00}]   # its first bar
+
+# One row per session, as that session ends (`s_unvalued` 1: S is unvalued that session), then
+# one row of the run's counts.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   S: (100 x 1) div 4 = 25 shares from 06-03
+#   06-03, 06-04: S valued 0 (unvalued); P 100 x 48.00 = 4,800.00; NAV 4,800.00 in both
+#   06-05: S 25 x 8.00 = 200.00; NAV 5,000.00; S's price_pnl 200.00 - 0 = 200.00
+#   run: unvalued_holdings 1 + 1 = 2 (06-03, 06-04); one E30
+expected:
+  - {session: "2024-06-03", s_qty: 25, s_value_minor: 0, s_unvalued: 1, s_price_pnl_minor: 0, nav_decision_minor: 480000, nav_economic_minor: 480000}
+  - {session: "2024-06-04", s_qty: 25, s_value_minor: 0, s_unvalued: 1, s_price_pnl_minor: 0, nav_decision_minor: 480000, nav_economic_minor: 480000}
+  - {session: "2024-06-05", s_qty: 25, s_value_minor: 20000, s_unvalued: 0, s_price_pnl_minor: 20000, nav_decision_minor: 500000, nav_economic_minor: 500000}
+  - {run: counts, unvalued_holdings: 2, e30: 1}
