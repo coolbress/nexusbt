@@ -1,7 +1,8 @@
 # 8. Costs are cash debits; provisional basis points until verified
 
-- Status: Accepted; the provisional half superseded by [ADR 0057](0057-a-run-books-no-cost-of-its-own-unless-the-user-sets-one.md) (2026-12-08): costs stay cash debits, and the default books no cost of the user's own
+- Status: Accepted
 - Date: 2026-10-28
+- Amended by: [ADR 0057](0057-a-run-books-no-cost-of-its-own-unless-the-user-sets-one.md) (2026-12-08)
 - Spec: §5.6.8
 
 ## Context

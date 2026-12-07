@@ -1,9 +1,9 @@
 # 57. A run books no cost of its own unless the user sets one
 
-- Status: Accepted (2026-11-27 and 2026-11-28, #841; 2026-12-08, #1085 Decisions, by the owner)
+- Status: Accepted
 - Date: 2026-12-08
+- Amends: [ADR 0008](0008-costs-are-cash-debits-provisional-basis-points-until.md)
 - Spec: §5.6.8, §3.7, §3.9, §3.11, §4.4, §4.7, §6.6, R-61
-- Replaces: the provisional half of [ADR 0008](0008-costs-are-cash-debits-provisional-basis-points-until.md), and #764's decision of 2026-11-25 on the default cost profile
 
 ## Context
 
@@ -12,6 +12,8 @@ ADR 0008 made a fixed number of basis points per market the default cost until t
 Two things made the engine-held number wrong. Taxes were already the user's (`[taxes] profile` defaults to `none`, "the engine has no built-in tax rates"), and one number is wrong over a long history, where the rates changed: the shipped table's rows for the tax on a KOSPI sale run from 50 bp in 1995 to 15 bp in 2025 (rows not yet checked against their sources). What made a default of zero dangerous is a reader who does not know the costs are missing; a line on every result answers that.
 
 The shipped cost table `default_v1.csv` holds the statutory charges as dated rows (KR sale tax, US Section 31 fee), 48 rows, none of them `verified = true` on 2026-12-08.
+
+The owner decided the rule on 2026-11-27 and 2026-11-28 (#841) and its details on 2026-12-08 (#1085 Decisions). It replaces the provisional half of ADR 0008 (costs stay cash debits) and the first part of #764's decision of 2026-11-25 on the default cost profile.
 
 ## Decision
 
@@ -28,4 +30,4 @@ The shipped cost table `default_v1.csv` holds the statutory charges as dated row
 
 ## Consequences
 
-A run with no cost setting gives different numbers from before: higher returns, by the old 5/25 bp. A user gets the old numbers back by writing them: `costs=nx.costs.bps(5, 25)`, or `[costs] profile = "bps"` with `[costs.bps] KR = {buy = 5, sell = 25}`. Until #844 verifies the statutory rows, the result says that no statutory charge is booked. The golden case G-01, built on the 5 bp buy cost, is rewritten.
+A run with no cost setting gives different numbers from before: higher returns, by the old 5/25 bp. A user gets the old numbers back by writing them: `costs=nx.costs.bps(by_market={"KR": (5, 25), "US": (5, 5)})`, or `[costs] profile = "bps"` with `[costs.bps] KR = {buy = 5, sell = 25}` and `US = {buy = 5, sell = 5}`. Until #844 verifies the statutory rows, the result says that no statutory charge is booked. The golden case G-01, built on the 5 bp buy cost, is rewritten.
