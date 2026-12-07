@@ -36,6 +36,7 @@ from nexusbt.accounting._ratios import cash_in_lieu, convert, event_ratio
 from nexusbt.accounting._shares import floor_lot
 from nexusbt.accounting._state import position_values, round_minor
 from nexusbt.api import Run
+from nexusbt.api._record import rights_lapsed
 from nexusbt.config.packs import load_pack
 from nexusbt.contracts import (
     AccountingDataError,
@@ -1312,6 +1313,10 @@ def test_G26() -> None:  # noqa: N802 - plan T3.11's name
         "error": None,
     }
     assert got == case["expected"][0]
+    # the report's count and sum: an `assumptions` sentence (#1084, decided by the owner)
+    assert rights_lapsed(s, "KRW", 0) == [
+        "rights of rights offerings lapsed ([corporate_actions] rights = 'lapse'): 2,"
+        " estimated value 110,000 KRW"]  # fmt: skip
     with pytest.raises(c.UnsupportedCorporateActionError) as stop:
         rights_at_monday(held, closes, "fail")
     assert stop.value.code == case["expected"][1]["error"]

@@ -147,7 +147,7 @@ def run_backtest(
         exits = TerminalRule(got.knobs.delisting_policy, got.knobs.unknown_inclusion)
         used = policy_sources(result.state, view.delistings or (), exits)
         ruled, ends = _record.delisting_policies(*used)
-        said += ends
+        said += ends + _record.rights_lapsed(result.state, view.currency, view.minor_unit)
         policy = _record.availability_policy(opened._manifest.data.get("policies"))
         decided = decisions_table(grid, opened.id, opened.semantic_hash, policy)
         decided_hash = table_value_hash(decided, DECISIONS_KEY)

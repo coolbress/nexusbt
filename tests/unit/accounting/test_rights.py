@@ -13,6 +13,7 @@ import pytest
 
 from nexusbt.accounting import AccountState
 from nexusbt.accounting._journal import KINDS
+from nexusbt.api._record import rights_lapsed
 from nexusbt.contracts import ActionsAt, CapabilityError, ResolvedActions, SessionInputs
 from nexusbt.execution import SimConfig, step_session
 from nexusbt_tds.actions import resolve
@@ -62,8 +63,13 @@ def test_rights_lapse_cases() -> None:
     s = lapse(80, late=True, held_then=50)
     assert (s.qty.tolist(), [r[:2] for r in rows(s)]) == ([80], [("rights_lapsed", 50_000)])
     # No price factor: the lapse is recorded, its estimate not known.
-    ((kind, amount, unrounded),) = rows(lapse(100, price_factor=None))
+    none = lapse(100, price_factor=None)
+    ((kind, amount, unrounded),) = rows(none)
     assert (kind, amount, math.isnan(unrounded)) == ("rights_lapsed", 0, True)
+    assert rights_lapsed(none, "KRW", 0) == [
+        "rights of rights offerings lapsed ([corporate_actions] rights = 'lapse'): 1,"
+        " estimated value 0 KRW, estimated value unknown: 1"]  # fmt: skip
+    assert rights_lapsed(lapse(0), "KRW", 0) == []  # none lapsed: no sentence
 
 
 def test_rights_of_a_short_holding_stop() -> None:
