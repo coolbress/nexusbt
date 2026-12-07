@@ -119,7 +119,8 @@ def test_existence_mask(tiny: Path, tmp_path: Path) -> None:
         return [r for r in rows if r["instrument_id"] != "KR:T00005" or r["session_date"] <= gone]
 
     root = edited(tiny, tmp_path / "d", instruments=delist, bars_1d=cut)
-    b = whole(opened(root), "KR", ["close"])
+    with pytest.warns(UserWarning, match="F-13"):  # left with no delistings row (4.5)
+        b = whole(opened(root), "KR", ["close"])
     late = b.instrument_ids.index("KR:T00006")  # tiny lists it on 2020-02-18
     listed = b.dates >= np.datetime64("2020-02-18", "D")
     assert (b.exists[:, late] == listed).all()

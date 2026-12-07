@@ -121,7 +121,7 @@ def _policy_return(row: Mapping[str, Any], policy: TerminalRule) -> float:
 
 
 def _stopped(row: Mapping[str, Any], column: str, what: str) -> AccountingDataError:
-    from nexusbt.contracts import AccountingDataError
+    from nexusbt.contracts import ID_COLUMN, AccountingDataError
 
     key = row.get("delisting_id")
     no_range = ", or set [delisting] policy = 'observed_then_policy' or 'observed_only'"
@@ -133,11 +133,17 @@ def _stopped(row: Mapping[str, Any], column: str, what: str) -> AccountingDataEr
         "ret_observed_includes_distributions":
             ", or set [delisting] unknown_inclusion = 'conservative'",
     }  # fmt: skip
+    where = f"table delistings, key delisting_id={key}, column {column}"
+    fix, more = f"ask the producer for {column}{fixes[column]}", "spec 5.6.13; TDS 5.13"
+    if row.get("fallback") == "F-13":  # no row to ask for: the engine built it (4.5)
+        name = row.get(ID_COLUMN)
+        where = f"no delistings row for {name}: fallback F-13 built it from instruments"
+        fix = "set [delisting] policy = 'observed_only', 'lo' or 'hi', or add a delistings row"
+        fix += f" for {name} to the package"
+        more = "spec 5.6.13 and 4.5 F-13; TDS 5.13"
     return AccountingDataError(
-        what=f"delisting {key}: {column} {what}",
-        where=f"table delistings, key delisting_id={key}, column {column}",
+        what=f"delisting {key}: {column} {what}", where=where,
         why="the terminal value of a held delisting cannot be computed without it (5.6.13)",
-        fix=f"ask the producer for {column}{fixes[column]}",
-        more="spec 5.6.13; TDS 5.13", layer=f"data — delistings / column {column}",
+        fix=fix, more=more, layer=f"data — delistings / column {column}",
         subject="delistings",
     )  # fmt: skip

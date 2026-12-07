@@ -18,6 +18,7 @@ import pyarrow.parquet as pq
 from nexusbt.config.packs import load_pack
 from nexusbt.contracts import ID_COLUMN as ID
 from nexusbt.contracts import AccountingDataError, CapabilityError, MarketView, ResolvedActions
+from nexusbt.data import _f13
 from nexusbt.data._actions import declaration, declared_pay_dates, with_declared_pay_dates
 from nexusbt.data._datasets import dataset
 from nexusbt_tds.actions import CASH_DISTRIBUTIONS, resolve
@@ -146,6 +147,29 @@ def _names(snapshot: Snapshot, market: str, ids: tuple[str, ...]) -> tuple[
     return mine, named, pack, lot, said
 
 
+def _built_exits(mine: pa.Table | None, rows: tuple[dict[str, Any], ...],
+                 sessions: list[dt.date], watermark: str | None, block: Any,
+                 before: np.ndarray, at: np.ndarray) -> tuple[dict[str, Any], ...]:  # fmt: skip
+    """4.5 F-13's rows for the view's instruments that left with no `delistings` row: their
+    last valid raw close in the view, else before it (`before`, at calendar position `at`)."""
+    if mine is None:
+        return ()
+    ends = None if watermark is None else dt.date.fromisoformat(watermark)
+    lacking = _f13.missing(mine.to_pylist(), rows, sessions, ends)
+    ids, dates = list(block.instrument_ids), block.dates.astype("datetime64[D]").tolist()
+    closes = block.values["close"]
+    built = []
+    for name, exit_date in sorted(lacking.items()):
+        k = ids.index(name)
+        hit = np.flatnonzero(np.isfinite(closes[:, k]) & (closes[:, k] > 0))
+        if len(hit):
+            price, day = float(closes[hit[-1], k]), dates[hit[-1]]
+        else:
+            price, day = float(before[k]), sessions[at[k]] if at[k] >= 0 else None
+        built.append(_f13.built(name, exit_date, price, day))
+    return tuple(built)
+
+
 def check_lots(snapshot: Snapshot, market: str, start: dt.date, end: dt.date) -> None:
     """What `market_view` of the same period would refuse from `instruments` and the pack,
     a lot that cannot be used (E13), with no bar read: for a run to call before it starts
@@ -233,6 +257,9 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date,
         r for r in exits.to_pylist() if r[ID] in block.instrument_ids)  # fmt: skip
     halts = _halts(_rows(manifest, "tradability_daily"), ids, block.dates)
     before, at = _closes_before(snapshot, market, calendar.dates[:begin], ids)
+    sessions = calendar.dates.astype("datetime64[D]").tolist()
+    rows += _built_exits(mine, rows, sessions, info.complete_through_session,
+                         block, before, at)  # fmt: skip
     return MarketView(
         market=market, snapshot_id=snapshot.id, producer=named,
         currency=info.currency, minor_unit=int(pack["minor_unit"]),
