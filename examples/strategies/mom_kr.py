@@ -6,12 +6,14 @@ Run it in a folder that holds `examples/` and a `nexusbt.toml`, as `nexusbt init
 `nexusbt backtest examples/strategies/mom_kr.py`.
 
 Why 5 names and KRW 40 billion: they are not a recommendation. The demo snapshot is synthetic
-and has delistings whose exit value is estimated or unobserved, and until ticket T3.11 a held one
-stops the run with E18 (spec 5.6.13). With these two values the run reaches the end of the
-snapshot; many other choices, 10 names at this floor among them, stop. T3.11 builds the exit
-values of estimated and unobserved delistings, and these two values are looked at again then.
-The floor is in KRW because the currency form, `AverageTradedValue(63, ccy="USD")`, is not built
-yet.
+and has delistings whose exit value is estimated or unobserved, which the engine values by
+`[delisting] policy` (spec 5.6.13). Under the default, `observed_then_policy`, a held unobserved
+delisting with no `ret_policy` still stops the run with E13: the engine does not make up its
+value. With these two values the run reaches the end of the snapshot; many other choices, 10
+names at this floor among them, hold such a delisting and stop. To run them, choose an end of
+the range the engine assumes: `policy = "lo"` (the holding is lost) or `policy = "hi"` (it
+keeps its last price) under `[delisting]` in `nexusbt.toml`. The floor is in KRW because the
+currency form, `AverageTradedValue(63, ccy="USD")`, is not built yet.
 """
 
 import sys
