@@ -115,11 +115,12 @@ def test_literal_reads_share_factor_then_new_per_old() -> None:
     assert decimal_column("stock_dividend", 1.1, 0.14) == (1.1, False)
     assert decimal_column("bonus_issue", None, 0.5) == (0.5, True)
     assert decimal_column("stock_dividend", None, None) == (None, False)
-    # A stock merger's is its `ratio_new_per_old`, its `share_factor` ending the old holding
-    # (5.6.12, #1084); another kind of 5.6.12 has none yet.
+    # A stock or mixed merger's is its `ratio_new_per_old`, its `share_factor` ending the old
+    # holding (5.6.12, #1084); another kind of 5.6.12 has none yet.
     assert decimal_column("stock_merger", 0.0, 0.5) == (0.5, False)
-    with pytest.raises(NotImplementedError, match="ratio of a mixed_merger"):
-        decimal_column("mixed_merger", None, 0.5)
+    assert decimal_column("mixed_merger", 0.0, 0.5) == (0.5, False)
+    with pytest.raises(NotImplementedError, match="ratio of a spinoff"):
+        decimal_column("spinoff", None, 0.5)
     # (c): the 1 is added exactly. 1 + 0.14 as a float64 is 1.1400000000000001.
     assert repr(1 + 0.14) == "1.1400000000000001"
     found = event_ratio("e", None, None, 0.14, LITERAL, plus_one=True)
