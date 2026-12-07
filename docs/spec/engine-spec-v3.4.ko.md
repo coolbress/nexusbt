@@ -135,7 +135,7 @@ NexusBT는 이 다섯을 한 엔진에 모은다. 각 엔진에서 가져온 장
 | 주문·체결 | 시장가·지정가·손절(stop)·손절지정가(stop-limit), 유효기간 day/GTC, 거래량 상한 부분 체결, 대기 주문, 발동 상태 지속, 수량 보존(`requested = filled + cancelled + remaining`), 탈출 주문 생애(진입 체결 직후 생성·보유 변화마다 재조정·만료 없음), 일봉 OHLC 보수 규칙, 장중 매도 대금은 그 봉 장중 매수에 안 씀, 실제 비용 함수로 살 수 있는 수량, 체결마다 판정 해상도·규칙·판단가·도착가 기록 [9.0 주문, R-56, SC-11]. 가격 격자(호가 단위)에 맞춘 주문 가격, 시장 최소 단위 정수로 하는 가격 비교, 그 세션 실제 거래량 상한, 최소 거래 문턱·비중 띠. 공매도·환매 주문은 같은 규칙을 거울처럼(불리한 쪽; 세 체결 단계 모두 위험 줄이는 순서, 부호를 넘는 두 주문은 줄이는 쪽이 끝난 뒤). 시간 손절 `exits.time_stop(n)`(OCO 셋째 장벽) | 장중 경로 순서(분·틱 자료가 있을 때만, E4), 단일가 대기열 모의, 하루 평균가(VWAP) 체결(v1.x, [V31-32]), 미국 업틱 규칙(Rule 201) 모의 |
 | 계좌 | 부호 있는 보유(롱·숏 대칭; 공매도 기본 꺼짐, 켜면 공매도 대금·담보·대차 비용·숏 배당 지급), 증거금 계좌(`[account] type = "margin"`, 기본 꺼짐: 요구액 식 하나·대출 이자·종가 마진 콜 → 다음 시가 비례 축소, 5.6.7a), 정수 수량 산술(유리수 비율), 기업행동을 반영한 묵은 평가가, 구성요소별 끝수 규칙(시장 규칙 팩), 장부의 외부 입출금(시간 가중 수익; 장부 CAGR도 TWR 지수) [V31-19], 현금 이자 `[account] cash_rate_bps`(기본 0), 숏 슬리브 파산 표시 `ruined`(새 주문 멈춤, 꼭 내야 하는 의무는 음수 현금), 시장별 따로 자금 댄 슬리브, 다중 통화 평가, 돈은 정수 최소 단위로 기입하고 NAV·손익 다리로 맞춤, 판단 크기는 판단 시점에 알 수 있는 값만(폐지 회수액 포함), 즉시 결제 연구 모형(`[settlement] model = "immediate"`, 예약 키) [9.0 Q23, 11.4.1, SC-18] | 슬리브 사이 자금 이동, 총 노출 상한을 넘는 레버리지, 현금 계좌(기본)의 롱 증거금 대출(가능 영역 `long_weight + c·short_weight ≤ 1` 밖의 책은 실행 전 E16), 현금 계좌의 담보 부족 강제 청산(증거금 계좌 `type = "margin"`은 둘 다 5.6.7a로 v1), 대차 가능 수량·대차 수수료 자료, T+1/T+2 결제 모형 [OQ-13], 백테스트의 정기 적립 시나리오 [V31-19] |
 | 기업행동 | 기준 시각을 받는 **해석기 하나**(정정·취소·조건 공개 시각, 5.3.3a)를 조정·회계·검사가 함께 씀. 분할·역분할·병합(감자)·무상(주식배당·무상증자), 현금배당(권리·미수·지급·정정 기입), 자본 반환, 주식 합병·혼합 합병, 현금 합병, 상장폐지 종료가치, 유상증자 권리 소멸 정책 [11.4.3] | 분할 설립(spinoff) 자동 처리(자료 없으면 실패), 교환 공개매수, 권리 매도·행사 |
-| 비용 | 임시 bp 프로필(기본), 나라·기간별 수수료·세금 표 + ½스프레드 + 일반형 충격 `Y·σ^a3·(q/ADV)^a2`(기본 a2=0.5, a3=1; `realistic`, 표 검증 뒤), 주당 수수료, 0·1·2배 민감도 [9.0 기본값, Q6, R-61, SC-11] | 증권사 실거래 보정(TCA 보정은 나중; 칼럼만 v1에). 선택: 기간·유동성 구간 임시 비용 표(사용자 설정; 기본은 고정 bp 그대로) [V31-27] |
+| 비용 | 사용자가 정하지 않으면 수수료·스프레드·충격 없음(`none`, 기본)과 검증된 날짜별 행의 법정 비용(KR 매도 거래세, US Section 31 수수료; `[costs] statutory`) [#841, ADR 0057], 사용자의 고정 bp(`bps`), 나라·기간별 수수료·세금 표 + ½스프레드 + 일반형 충격 `Y·σ^a3·(q/ADV)^a2`(기본 a2=0.5, a3=1; `realistic`, 표 검증 뒤), 주당 수수료, 0·1·2배 민감도 [9.0 기본값, Q6, R-61, SC-11] | 증권사 실거래 보정(TCA 보정은 나중; 칼럼만 v1에). 선택: 기간·유동성 구간 `bps` 비용 표(사용자 설정; 없으면 고정 bp) [V31-27] |
 | 연구 | `evaluate`(기본 정답 = 배당 재투자 보유 수익 `fwd_return`, 비교용 `fwd_return_adj`; 정답 시각 셋; IC·분위·회전율·커버리지·건수·단순 폭·기대 IR·BHY 보정 p), `backtest`, `screen`, `sweep`, `compare`, `explain`(항 값과 **전략 판단**), `check`(정적 검사, 자르기 탐침, 시작일 탐침), 구간 나누기(train/validation/test), 시도 기록, PSR·DSR·PBO·MinTRL·Lo 보정 Sharpe 표시, 용량 시나리오(선택), 리밸런싱 날짜 운(`offsets`)·롤링 창 표; **검증 방법** `backtest(method=…)`(`linear` 기본, `walk_forward`·`cpcv`·`cscv`; 정답 공개 시각 정화·AFML 엠바고, 폴드·경로마다 실제 체결·회계, 경로 분포·PBO·DSR/PSR/MinTRL, 자동 시도 기록; 6.3a); **ML 팩터** `nx.ml.factor`(엔진이 강제하는 학습 창, fit/predict만, `predictions`·`fits` 기록; 5.3.11); 정답 `nx.labels.triple_barrier`(5.8) [9.0 Q26, R-37~R-39, R-57, SC-04~SC-09, SC-13] | MDA·묶음 MDA 특징 중요도, 표본 고유도 가중, Hansen SPA, ONC N_eff(v1.x); 메타 정답, 합성 자료 몬테카를로, 정화 CV 안 하이퍼파라미터 탐색(나중); 실효 시도 수 N_eff(v1.x) [SC-10], 통과 배지, 자동 차단 관문 [Q7] (현금 이자는 v3.2에서 v1로 옮김 — 계좌 행) |
 | 출력 | 사건 정본(`orders`·`account_events`)에서 파생한 표, 비용·슬리브·통화 귀속(`attribution.parquet`), 노출(`exposures.parquet`), 생태계 어댑터(`Run.to_pyfolio`, `FactorReport.to_alphalens`; pandas 선택 의존), 왕복 거래 표 `trades.parquet`(롱·숏), 목표 대비 차이·집행 품질, 벤치마크 상대 지표·월별 표, 롱·숏·총·순 노출 [SC-07, SC-16] | Brinson 업종 귀속(v1.x), 요인 귀속(나중) |
 | 운용 | `live` 주문 미리보기와 사전 점검(E36), 모의 장부, 사람이 적는 장부(`manual:`: 실제 체결·재량 기록, 증권사 체결 CSV)와 수동 지시(override), 장부 입출금 [V31-19], 스크린 X-Ray, CSV 주문표, 장부 대조 `reconcile`, 장부 상태 파일 `status.json` [R-49, SC-14] | 증권사 주문 전송 (E3 뒤 별도) [Q11, OQ-10] |
@@ -155,7 +155,7 @@ NexusBT는 이 다섯을 한 엔진에 모은다. 각 엔진에서 가져온 장
 | 대체 동작 (fallback) | 프로필이나 칼럼이 모자랄 때 엔진이 하는 정해진 동작. 항상 경고 `DataProfileWarning`(E30)과 매니페스트 `assumptions`에 남는다(4.5) |
 | 판 (edition) | 2026-11-27에 뺐다(#752): 엔진은 판을 읽지 않고(틱 단계 뒤로 엔진이 읽는 종류에 판이 없다) `[data] edition`도 빠졌다. TDS의 `editions` 칸은 #752의 12e에서 빠졌다(TDS 4.2) |
 | 시장 (market) | TDS `markets`의 키(예 `KR`, `US`). 시장마다 달력·통화·시간대가 하나. 엔진 코드에 시장 이름을 박지 않는다 |
-| 시장 규칙 팩 (market rules pack) | `resources/markets/<MARKET>.toml`: 그 시장의 가격제한·시가 허용 여유·임시 bp·½스프레드 하한·거래 가능 규칙 판. v1 팩 = KR, US. 팩이 있는 시장만 "지원 시장" |
+| 시장 규칙 팩 (market rules pack) | `resources/markets/<MARKET>.toml`: 그 시장의 가격제한·시가 허용 여유·½스프레드 하한·거래 가능 규칙 판. v1 팩 = KR, US. 팩이 있는 시장만 "지원 시장" |
 | 세션 (session) | 시장 달력의 거래일 하나. `(calendar_id, session_date)`와 `ts_open`, `ts_close` |
 | 시장 축 (market axis) | 한 시장의 세션 열. 시장 항은 이 축 위에서 계산된다 |
 | 세션 마감 시각 (session cutoff) | 시장 축 행 s의 항 값이 기준으로 삼는 시각 = `ready_m(s) = ts_close(s) + Δ_m`(5.1.2) |
@@ -226,7 +226,7 @@ NexusBT는 이 다섯을 한 엔진에 모은다. 각 엔진에서 가져온 장
 | R-58 | 초소형주는 기본 포함, 설정 한 줄(`exclude_microcap = true`)로 제외. 숨은 제외 없음 | 9.0 Q31 |
 | R-59 | 벤치마크 기본값은 KOSPI·S&P 500 배당 포함 지수. 스냅숏에 지수 종목이 없으면 "없음"이라고 표시하고 만들지 않는다 | 9.0 Q30 |
 | R-60 | 배당 지급일이 없을 때: 5.6.11. 나라별 보통 간격으로 추정하던 것(결정 2026-11-01)은 2026-11-24에 뺐다(#752) [#725 결정 214, 215] | 9.0 Q29 |
-| R-61 | 비용 표가 검증되기 전에는 임시 bp 비용(`provisional`)을 기본으로 쓰고 보고서에 "provisional costs"를 표시한다 | 9.0 Q28 |
+| R-61 | 비용 설정이 없으면 수수료·스프레드·충격을 기록하지 않는다(`[costs] profile = "none"`). 검증된 날짜별 행의 법정 비용은 기록하고(`[costs] statutory`), 모든 결과의 `costs` 줄이 어떤 비용이 들어 있는지 말한다. 2026-10-28의 임시 bp 기본값을 대신한다(#841, ADR 0057) | 9.0 Q28, #841 |
 | R-62 | 한국·미국은 따로 자금 댄 슬리브. 기준 시계는 설정으로 유지. 판단마다 UTC `decision_ts`를 기록한다 | 9.0 Q23 |
 | R-63 | ~~`Fund.*`은 TDS `fundamentals_state` 구간 조회만 한다.~~ 2026-11-24 대체(#752): 재무 값은 사용자의 값 표이고 주어진 그대로 읽는다(5.3.5). 엔진은 회계 선택 규칙을 다시 만들지 않는다 | 9.0 Q24, C3 |
 | R-64 | zipline-reloaded는 고정 버전으로 대조 기준(oracle)에만 쓴다. 엔진 실행 경로는 zipline을 import하지 않는다 | 9.0 Q35, D7 |
@@ -593,7 +593,7 @@ nx.Strategy(*, universe: Filter, signal: Factor, rebalance: Schedule, portfolio:
 | 결정 블록 (`decide=`) | 정규 목표 + 계좌 → 목표 비중이나 주문 의도(자기 주문의 취소·교체 포함), 수량·보유 한도와 판단마다의 기록 | 판단 시점까지의 계좌(읽기만; 아직 공개되지 않은 배당 금액은 보지 못함), 자기 상태, 밝힌 Pipeline 칼럼; 체결 세션의 거래량은 결코 아님 [#725 결정 235, 237] | 없음(기본 `None` = 꺼짐) | `@nx.decide(columns=[…])`, `fn(ctx) -> Decision`, 배열을 받고 배열을 냄 [#725 결정 236~240; #752] |
 | 집행 (`execution=`) | 최종 비중 + 계좌 → 주문 의도 | 계좌(엔진) | `execution.market`, `execution.limit` | 없음(v1; 체결 의미는 회계 계약이라 바꿔 끼우지 않음) |
 | 탈출 (`exits=[…]`) | 체결 → 보유마다 만료 없는 탈출 주문 | 보유의 `avg_cost`·진입 세션·진입 뒤 종가 | `stop_loss`, `stop_limit_loss`, `take_profit`, `trailing_stop`, `time_stop` | 없음(v1) |
-| 비용 (`costs=`) | 체결 → 비용 구성요소 | 체결·판단 시점 ADV·사용자 표 | `provisional`, `realistic`, `bps`, `per_share`, `none` | 사용자 표(`provisional(table=)`, `realistic(table=)`) |
+| 비용 (`costs=`) | 체결 → 비용 구성요소 | 체결·판단 시점 ADV·사용자 표 | `none`, `bps`, `realistic`, `per_share` | 사용자 표(`bps(table=)`, `realistic(table=)`) |
 
 **블록 약속 넷**: (1) **미래를 못 본다** — 모든 블록 입력 창의 끝은 판단 시각이다(INV-01). (2) **같은 입력, 같은 출력** — 블록 안 난수·숨은 상태가 없다; 상태가 필요한 위험 규칙은 엔진이 저장하는 `risk_state` 표로만 상태를 넘긴다(5.5.2a). (3) **계좌는 위험 칸부터, 읽기만** — 자금 관리 칸은 계좌를 받지 않고, 위험 칸은 `reads_account=True`일 때만 읽기 전용 보기를 받으며, `decide`는 읽기 전용 보기를 받는다. (4) **효과가 보인다** — 칸마다 바꾼 비중 합·종목 수·이유가 `waterfall.parquet`·`targets.reason`에, 건너뛴 종목·블록은 `skips.parquet`(6.6 "조용한 실패 금지")에 남는다.
 
@@ -675,11 +675,10 @@ nx.execution.limit(offset_bps: float = 0.0, *, ref: Literal["decision_close"] = 
 
 | 함수 | 뜻 |
 |---|---|
-| `nx.costs.provisional(table: str | None = None)` | 기본. 시장별 고정 bp(시장 규칙 팩의 `provisional_bps`, toml `[costs.provisional_bps] <MARKET>`로 덮어씀), 보고서에 "provisional costs". `table`(또는 toml `[costs] provisional_table`)을 주면 사용자가 적은 **기간·유동성 구간 표**(4.7 스키마: `market, side, valid_from, valid_to, adv_from, adv_to, bps, source`)에서 그 체결 날짜·그 종목 판단 시점 ADV(통화 금액, t−20..t−1)의 행을 쓴다. 기본은 표 없음 = 고정 bp(사용자 결정 "수수료·세금은 사용자 설정", R-61 그대로); 보고서 비용 줄에 "cost by liquidity tier" [V31-27] |
-| `nx.costs.realistic(table: str = "default", *, impact_y: float = 0.5, impact_a2: float = 0.5, impact_a3: float = 1.0)` | 기간·나라별 수수료·세금 표 + ½스프레드 추정 + 충격 `Y·σ^a3·(q/ADV)^a2`(기본 = 제곱근 충격, 5.6.8) [SC-11]. 표 커버리지 검사가 실패하면 `CostTableError`(오류 E23)로 막고 `provisional()`을 제안 |
-| `nx.costs.bps(buy: float, sell: float, *, by_market: Mapping[str, tuple[float, float]] | None = None)` | 고정 bp. `by_market={"KR": (5, 25)}`처럼 시장 키(스냅숏 `markets`)로 덮어씀 |
+| `nx.costs.none()` | 기본. 수수료·스프레드·충격 없음(#841, ADR 0057). 5.6.8의 법정 비용은 `[costs] statutory`(기본 `true`)가 이것을 포함한 모든 프로필에서 기록한다 |
+| `nx.costs.bps(buy: float | None = None, sell: float | None = None, *, by_market: Mapping[str, tuple[float, float]] | None = None, table: str | None = None)` | 사용자의 고정 bp, 구성요소 `bps`로 기록. `by_market={"KR": (5, 25)}`처럼 시장 키(스냅숏 `markets`)로 덮어쓰고, toml로는 `[costs.bps] <MARKET>`. 값이 없는 실행 시장은 E16. `table`(또는 toml `[costs] bps_table`)을 주면 사용자가 적은 **기간·유동성 구간 표**(4.7 스키마: `market, side, valid_from, valid_to, adv_from, adv_to, bps, source`)에서 그 체결 날짜·그 종목 판단 시점 ADV(통화 금액, t−20..t−1)의 행을 쓴다; 보고서 비용 줄에 "cost by liquidity tier" [V31-27]. 팩이 숫자를 들고 있던 `provisional`을 대신한다(#1085 결정 2, 8) |
+| `nx.costs.realistic(table: str = "default", *, impact_y: float = 0.5, impact_a2: float = 0.5, impact_a3: float = 1.0)` | 기간·나라별 수수료·세금 표 + ½스프레드 추정 + 충격 `Y·σ^a3·(q/ADV)^a2`(기본 = 제곱근 충격, 5.6.8) [SC-11]. 표 커버리지 검사가 실패하면 `CostTableError`(오류 E23)로 막고 `bps()`를 제안 |
 | `nx.costs.per_share(cost: float, min_trade_cost: float = 0.0)` | 주당 수수료(현지 통화) |
-| `nx.costs.none()` | 0 |
 
 ### 3.8 함수 서명과 반환
 
@@ -846,7 +845,7 @@ saved  runs/{run_id}/report.html
 return    CAGR {x} (benchmark {b}, excess {e}/yr geom) · max drawdown {m}
 trust     Sharpe {s} ± {se} (IID-based{: dependence visible}) · PSR(0) {p} · {n} candidates in the family
           luck: about {k} tries would give this · evaluation {label}
-costs     {own costs not set; statutory charges booked | profile …} · turnover {x}x/yr
+costs     {own costs not set | your {profile}} · statutory charges {…} · turnover {x}x/yr
           break-even {bp} bp one-way
 assumed   {order} at next {open|close} · {settlement} · {dividends} · {fill cap}
 data      {snapshot_id} · warnings {n} · rows dropped {n}{ · prices not positive {p}} · delisted {d} of {u} in the period{ · overridden {k}} · lines not built {n}
@@ -855,7 +854,7 @@ details   run.details() · nexusbt backtest … --full
 
 1. 아래 틀의 모든 줄은 그 순서대로 자세히 보기에 남는다: `run.details()`와 `nexusbt backtest … --full`이 그것을 찍는다. 머리글은 그 숫자 몇 개를 되풀이할 뿐, 그 줄들에 없는 숫자를 더하지 않는다. 예외는 규칙 3이 이름 대는 것, 규칙 4의 표준오차, 첫 줄의 실행 연수와 판단 수, 규칙 11의 폐지 수, 그리고 머리글과 자세히 보기를 합쳐 만들어지지 않은 꼴로 찍힌 자리의 수인 `lines not built`이다.
 2. `return`, `trust`, `assumed`는 늘 찍힌다. 원천이 아직 만들어지지 않은 숫자는 아래 "아직 만들어지지 않은 줄"의 꼴(#858)로 찍히고, 빠지지 않는다.
-3. 다른 결정이 맡은 줄은 그 결정에서 내용을 받고 여기서는 자리로만 이름 붙는다: 법정 비용을 포함한 `costs` 줄과 손익분기 비용(#841); 가족 전체의 셈과 `luck` 숫자(#860); 떨어진 행(#866). 각각이 들어오기 전에는 그 자리에 만들어지지 않은 꼴이 찍히고, 티켓이 아직 없으면 티켓 자리에 이슈 번호를 넣는다. 하나의 예외는 `costs` 자리다: #841이 들어오기 전에는 실행이 한 일, 곧 `execution` 줄의 `costs {profile}`을 말하고, 실행이 아무 비용도 기록하지 않았으면 `no costs and no statutory charges included`를 덧붙인다. M1b의 얇은 백테스트는 비용 코드가 없어(#858) 법정 비용까지 아무것도 기록하지 않으므로, 거기서는 이 자리가 그 말을 아직 만들어지지 않은 줄로 찍는다: `n/a (not built yet; available after ticket T3.8) · no costs and no statutory charges included`. `preset="zipline"` 실행은 모든 체결가에 5 bp가 들어 있으므로 그 자리가 대신 `slippage 5 bp · no commission and no statutory charges included`를 읽는다. 프리셋의 수수료가 만들어지면(T3.8) 그것도 말한다(5.6.15)(결정 2026-12-05, #923).
+3. 다른 결정이 맡은 줄은 그 결정에서 내용을 받고 여기서는 자리로만 이름 붙는다: 법정 비용을 포함한 `costs` 줄과 손익분기 비용(#841); 가족 전체의 셈과 `luck` 숫자(#860); 떨어진 행(#866). 각각이 들어오기 전에는 그 자리에 만들어지지 않은 꼴이 찍히고, 티켓이 아직 없으면 티켓 자리에 이슈 번호를 넣는다. 하나의 예외는 `costs` 자리로, 실행이 한 일을 말한다(#1085 결정 2): 프로필 `none`이면 `own costs not set`, 아니면 인자와 함께 `your {profile}`(`your bps(5, 25)`); 그다음 5.6.8의 법정 비용을 `statutory charges booked ({which})`(`booked (KR sale tax)`), 검증된 행이 실행의 일부만 덮으면 `statutory charges booked {first year}-{last year} only (rest unverified)`, `realistic`이면 `statutory charges from your table`, 아니면 `statutory charges not booked ({reason})`로 쓰고, 이유는 `no verified row` 또는 `[costs] statutory = false`다. 손익분기 비용은 #841이 들어올 때까지 아직 만들어지지 않은 꼴로 남는다. M1b의 얇은 백테스트는 비용 코드가 없어(#858) 법정 비용까지 아무것도 기록하지 않으므로, 거기서는 이 자리가 그 말을 아직 만들어지지 않은 줄로 찍는다: `n/a (not built yet; available after ticket T3.8) · no costs and no statutory charges included`. `preset="zipline"` 실행은 모든 체결가에 5 bp가 들어 있으므로 그 자리가 대신 `slippage 5 bp · no commission and no statutory charges included`를 읽는다. 프리셋의 수수료가 만들어지면(T3.8) 그것도 말한다(5.6.15)(결정 2026-12-05, #923).
 4. `Sharpe ± se`는 독립 수익률 가정 아래 5.7의 표준오차이며, Sharpe와 같은 방식으로 연율화한다. 표시는 `IID-based`이고, PSR 줄과 같은 Ljung–Box 조건에서는 `IID-based: dependence visible`이다.
 5. `assumed`는 `assumptions`·`execution` 줄의 가정 가운데 결과를 가장 많이 바꾸는 넷을 이름 댄다: 주문과 그 체결 시각, 결제, 배당, 체결 상한. `assumptions` 줄 전체는 자세히 보기에 남는다. T3.5b 전 M1b의 얇은 백테스트처럼 체결 상한이 없는 실행은 머리글 `assumed`와 자세히 보기 `assumptions`의 그 자리에 `no fill cap`이라고 쓴다(소유자, 2026-11-28, #901).
 6. Lo 보정 Sharpe는 머리글에 없다.
@@ -891,7 +890,7 @@ mom_kr · 2015-01-02 → 2024-12-30 (10.0 y, 120 decisions) · capital 1,000,000
 return    CAGR 9.4% (benchmark 5.1%, excess 4.1%/yr geom) · max drawdown −31.7%
 trust     Sharpe 0.62 ± 0.32 (IID-based) · PSR(0) 0.97 · candidates in the family: n/a (not built yet; available after ticket #860)
           luck: n/a (not built yet; available after ticket #860) · evaluation research data
-costs     none · no costs and no statutory charges included · turnover 3.8x/yr
+costs     own costs not set · statutory charges not booked (no verified row) · turnover 3.8x/yr
           break-even: n/a (not built yet; available after ticket #841)
 assumed   market at next open · immediate settlement · dividends pre-withholding · fill qty capped by realized session volume (ex-post)
 data      synth-small · warnings 2 · rows dropped: n/a (not built yet; available after ticket #866) · delisted 3 of 50 in the period · lines not built 4
@@ -910,7 +909,7 @@ costs     n/a (not built yet; available after ticket T3.8) · no costs and no st
 {name}   run {run_id}   study: {study}  candidate #{k} ({N} candidates in study)
 data {snapshot_id}{ · dropped bars: unknown instrument {a}, not a session {b}} · code {graph_hash6} (git {sha}, {clean|dirty}) · params {k=v, …}   (`dropped bars` 부분은 0이 아닐 때만, 4.4 5단계) [#866]
 period {start} → {end} · segment {segment} · base {base_ccy} · capital {amount} {base_ccy}{ (default)} · clock {clock} · sleeves KR {w}/US {w}
-execution {order} at next {open|close} · costs {profile}{ (provisional) } · markets {KR: rules KR@1 | ZZ: untested market rules}
+execution {order} at next {open|close} · costs {profile} · markets {KR: rules KR@1 | ZZ: untested market rules}
 benchmark {index} ({TR|PR}, {cap|equal|…}-weighted) · portfolio weighting {equal|value|inverse_vol}
 {shorting: on · borrow {bp}/yr KR {a} US {b} · collateral {m} · no borrow-availability data; uptick rule not modeled}   (공매도 켰을 때만)
 assumptions  {cash: series {name} ({first date}..{last date}) | cash earns {r}%} · dividends pre-withholding · immediate settlement · fill qty capped by {realized session volume (ex-post){; open fills by opening-auction volume} | past volume only (volume_cap = "prior")} · gross = zero-cost replay (includes path effects){ · calendar {market} inferred from bar dates ({n} sessions, {first}..{last}): not compared with an exchange calendar; a day with no bar for any instrument cannot be seen}   (현금 항목은 통화마다: 그 통화의 `[account] cash_rate` 시계열을 쓰면 시계열 꼴, `cash_rate_bps`를 쓰면 상수 꼴; #313, 결정 2026-11-10; 달력 항목은 달력에 추론한 행이 있는 시장마다, 4.4 5단계, #866)
@@ -929,8 +928,8 @@ max drawdown          …
 {under one year       return {p}% {start} → {end}, not annualised · CAGR n/a (under one year) · vol, Sharpe: under one year: {T} sessions}   (계열이 한 해 미만일 때만, 5.7) [#873]
 {end unknown          {n} held · NAV {v} {ccy} · delist_lo {lo} / delist_hi {hi} | n/a (scenarios off)}   (끝을 모르는 종목을 보유할 때만, 5.6.13) [#725 결정 245]
 turnover / year       {x:.1f}x{ | {x:.1f}x over the period (under one year, 5.7)}
-cost drag / year      {p}%  (direct {d}% · path {p2}%; commission · tax · spread · impact) · costs take {s}% of gross P&L   (회전율과 함께 늘 보임, #725 결정 244)
-cost sensitivity      0x {cagr} · 1x {cagr} · 2x {cagr}
+cost drag / year      {p}%  (direct {d}% · path {p2}%; commission · tax · spread · impact) · costs take {s}% of gross P&L | not shown: no costs of your own were set (statutory charges only)   (사용자가 비용을 정했으면 앞 꼴, #725 결정 244; 프로필 `none`이면 뒤 꼴, #841, #1085 결정 2)
+cost sensitivity      0x {cagr} · 1x {cagr} · 2x {cagr} | not shown: no costs of your own were set (statutory charges only)   (위 줄과 같음)
 holdings (median)     {n} (KR {a} / US {b}) · sleeve weight now KR {p}% / US {p}% (start 50/50)
 {shared issuer        selected names sharing an issuer: median {m} · max {x} (of {n})}   (패키지가 `issuer_id`를 줄 때만, 5.7) [#874]
 {exposure (median)    long {l}% · short {s}% · gross {g}% · net {n}%   borrow cost {c}%/yr · short dividends paid {d}}   (숏이 있을 때만)
@@ -1312,8 +1311,7 @@ benchmark_hint = "KOSPI" # [benchmarks] auto가 여럿일 때 이름 힌트
 [price_limits]
 table = "limits/kr_price_limits_v1.csv"   # 없으면 가격제한 규칙 없음 (US)
 open_tolerance = 0.005   # [execution] kr_limit_tolerance의 기본값 원천
-[costs]
-provisional_bps = {buy = 5, sell = 25}
+[costs]                      # 수수료·스프레드·충격 숫자 없음(#841, ADR 0057)
 min_half_spread_bps = 5
 table_market_groups = "costs/venue_groups_v1.csv"
 [tradability]
@@ -1342,7 +1340,7 @@ day_count = 365              # 대차·리베이트·현금 이자 발생식의 
 - `shorting/kr_short_bans_v1.csv`(`valid_from, valid_to, scope, except_universe_ids, source, verified`): 구간은 **반열림** `[valid_from, valid_to)`(끝 날짜 = 다시 허용되는 첫날). `scope` 문법 = `all` / `index:<id>[,<id>…]`(그 날짜에 하나라도 편입이면 해당) / `classification:<scheme>=<code>`. `except_universe_ids`(목록)는 그 날짜에 하나라도 편입인 종목(합집합)을 금지에서 뺀다. `classifications`와 지수 편입 정보가 표준에서 빠졌으므로(#752), `index:`, `classification:`, `except_universe_ids`의 이름은 사용자의 값 표 항목(5.3.5)으로 읽는다. 이름을 항목에 어떻게 맞대는지는 금지를 적용하는 T4.Gt(아직 적용하지 않음)에서 주인에게 묻는다 [#752, 2026-11-26]. KR 씨앗 — 금융위원회 보도자료 원문으로 모두 확인, `verified = true` (2026-10-29): [2008-10-01, 2009-06-01) `all`(source: [FSC 2008-09-30](https://www.fsc.go.kr/no010101/68952) 첨부 — 유가 10.1·코스닥 10.2부터, 그래서 KOSDAQ 2008-10-01 하루는 씨앗이 더 보수적; [FSC 2009-05-20](https://www.fsc.go.kr/no010101/69237) 비금융주 6.1 해지); [2009-06-01, 2013-11-14) `classification:is_financial=true`(금융주 = 유가·코스닥 금융업종, 은행·증권·보험 포함; source: [FSC 2013-11-13](https://www.fsc.go.kr/no010101/70903) '13.11.14일부터 해제'); [2011-08-10, 2011-11-10) `all`(source: [FSC 2011-08-09](https://www.fsc.go.kr/no010101/70024) 8.10~11.9, [FSC 2011-11-08](https://www.fsc.go.kr/no010101/70123) 11.10 비금융주 해제·금융주 유지); [2020-03-16, 2021-05-03) `all`; [2021-05-03, 2023-11-06) `all`이되 `except_universe_ids = [index:KOSPI200, index:KOSDAQ150]`(부분 재개; source: [FSC 2021-02-03](https://www.fsc.go.kr/no010101/75290), [FSC 2021-04-29](https://www.fsc.go.kr/no010101/75830)); [2023-11-06, 2025-03-31) `all`(코스피·코스닥·코넥스; source: [FSC 2023-11-05](https://www.fsc.go.kr/no010101/81013), [FSC 2024-06-13](https://www.fsc.go.kr/no010101/82454) '25.3.30까지 연장, [FSC 2025-03-21](https://www.fsc.go.kr/no010101/84216) 3.31 전면 재개). 금지 기간에도 시장조성자·유동성공급자의 차입공매도는 허용(2020·2023 원문)이나 엔진 대상이 아니다. 꾸러미에 그 항목이 없으면 전 종목 금지로 보고(예외 없음) E30.
 - **규칙 검증 관문**: 출시 증거(T6.15, R-70)는 실행에 적용된 규칙 행마다(호가 표·상하한·금지·끝수·`day_count`) 출처·효력 경계·`verified`를 나열하고 `verified = false` 행 수를 분자/분모로, 격자 밖 봉 `off_grid_bar`를 시장·연도별로 보인다. "KR/US 검증" 주장은 실제 적용된 행이 모두 `verified = true`일 때만 한다.
 - 팩이 정하는 것만 시장별로 다르고, 상태 기계·체결 규칙(5.6)은 모든 시장에 같다. 가격제한 규칙(5.6.5)은 팩에 `price_limits`가 있을 때만 켠다(v2의 `market == KR` 조건 대신).
-- 팩이 없는 시장은 E18(4.4). `[markets] allow_untested = true`면 `_generic.toml`(가격제한 없음, ½스프레드 하한 5 bp, `provisional_bps` 없음 → `[costs.provisional_bps] <MARKET>` 필수)을 쓰고 보고서 머리·매니페스트 `assumptions`에 "untested market rules: {market}".
+- 팩이 없는 시장은 E18(4.4). `[markets] allow_untested = true`면 `_generic.toml`(가격제한 없음, ½스프레드 하한 5 bp)을 쓰고 보고서 머리·매니페스트 `assumptions`에 "untested market rules: {market}".
 - 새 시장 팩은 공개 출처(거래소 규정)와 그 시장의 손계산 사례 하나 이상을 갖춘 PR로만 더한다(10장 v1.x "시장 규칙 팩 추가").
 
 `src/nexusbt/resources/costs/default_v1.csv`:
@@ -1360,6 +1358,7 @@ day_count = 365              # 대차·리베이트·현금 이자 발생식의 
 | verified | bool | 사람이 출처로 확인했는가 |
 
 - 커버리지 검사: `realistic`은 실행 기간 × 실행 시장 × side × (commission, tax)가 `verified = true` 행으로 빈틈없이 덮일 때만 쓸 수 있다. 아니면 오류 E23. 첫 판은 `verified = false` 씨앗값만 담는다(12장 OI-03) [9.0 기본값, R-61].
+- `tax`·`other` 행은 `[costs] statutory`가 다른 모든 프로필에서 기록하는 법정 비용이기도 하다(5.6.8). 각 행은 `verified = true`일 때만(#841, ADR 0057).
 - `src/nexusbt/resources/limits/kr_price_limits_v1.csv`(`valid_from, valid_to, market, limit_ratio, source, verified`): `tradability_daily.up_limit_price/down_limit_price`도 `price_limit_ratio`도 null일 때만 쓰는 대체 표. 씨앗값(2026-10-29 고침 — `market`별로): KOSPI [1995-04-01 0.06, 1996-11-25 0.08, 1998-03-02 0.12, 1998-12-07 0.15, 2015-06-15 0.30); KOSDAQ 0.12(시작일 [미확인]) → 2005-03-28 0.15 → 2015-06-15 0.30; KONEX 0.15(2015-06-15 확대에서 빠짐) [설계 5.4, 조사 2.4]. 근거는 모두 2차 출처라 `verified = false`를 유지하고 `source`만 채운다: 당시 신문(한국일보 [1996-11-25](https://www.hankookilbo.com/news/article/199611250055411462), [1998-02-12](https://www.hankookilbo.com/news/article/199802120060207540), [2005-03-10](https://www.hankookilbo.com/news/article/200503100043910652)), 2015 시행 공지 요약([Crowe 2015-05-29](https://www.crowe.com/kr/news/news20150529_kr)); KRX 업무규정 원문·연혁은 못 봄. 1995-04-01 전은 정률이 아닌 **정액제**(가격대별 금액)라 이 표로 나타낼 수 없다 → 그 기간은 `verified = false` 행 없이 '가격제한 정보 없음'. 패키지에 `market_rules` 데이터셋(TDS v1.2 5.27)이 있으면 그 `price_limit` 행을 이 표보다 먼저 쓴다(4.6, 5.6.5)(TDS-Q15). 둘째 표 `limits/kr_new_listing_band_v1.csv`(`valid_from, valid_to, market, low_multiple, high_multiple, source, verified`)는 신규 상장 첫 세션의 가격 범위를 담는다 — KOSPI·KOSDAQ 2023-06-26부터 공모가의 0.60~4.00배, `verified = false`, `source` = "press coverage, rule of 2023-06-26; KRX text not obtained"; v1은 읽지 않고(5.6.5, 적재기의 씨앗 목록에 없음), 켜는 티켓은 `instruments`의 공모가가 필요하다(결정 2026-11-06, #310).
 - 이 파일들은 공개 출처(법령·거래소·증권사 공지)에서 손으로 옮긴 작은 표이고 참조 생산자 자료가 아니다(2.7 위생 시험의 허용 목록).
 
@@ -1991,20 +1990,22 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 
 | 프로필 | 구성요소 |
 |---|---|
-| `provisional` (기본) | `provisional = κ·N·b_side/1e4`, `b` = toml `provisional_bps`[시장][쪽] |
-| `bps(buy, sell)` | `other = κ·N·b/1e4` |
+| `none` (기본) | 0: 수수료·스프레드·충격 없음 |
+| `bps(buy, sell)` | `bps = κ·N·b_side/1e4`, `b` = 그 시장·그 쪽의 사용자 값(`bps(…)`, `by_market`, `[costs.bps]`, 또는 아래 표의 행) |
 | `per_share(c, min)` | `commission = κ·max(min, q·c)` |
 | `realistic` | `commission = κ·max(min_amount, N·b_comm/1e4)` (표, 그 날짜·시장·쪽), `tax = κ·N·b_tax/1e4`(매도), `other = κ·N·b_other/1e4`, `spread = κ·N·hs/1e4`, `impact = κ·P·Y·σ_t^a3·(Q_after·(Q_after/ADV_t)^a2 − Q_before·(Q_before/ADV_t)^a2)` (아래; 기본 a2 = 0.5, a3 = 1 → 체결 하나면 제곱근 충격 `Y·σ·√(q/ADV)`) |
-| `none` | 0 |
+| 법정 비용, `realistic`을 뺀 모든 프로필(`[costs] statutory = true`) | `tax = κ·N·b_tax/1e4`, `other = κ·N·b_other/1e4`, `default_v1.csv`(4.7)에서 그 날짜·시장·쪽의 `verified = true` 행(아래) |
 
+- **법정 비용** (#841, ADR 0057; #1085 결정 5, 6): 법이 모두에게 정하는 비용으로 엔진이 `default_v1.csv`의 날짜별 행으로 들고 있는 것(4.7: KR 매도의 증권거래세, US 매도의 Section 31 수수료)은 그 행이 체결의 시장·날짜·쪽에 대해 `verified = true`이면 프로필의 구성요소 위에 더해 기록한다. 검증되지 않은 행은 기록하지 않고, 3.9의 `costs` 줄이 그렇다고 말한다. `[costs] statutory = false`면 끈다(`preset="zipline"`이 그렇게 둔다, 5.6.15). `realistic`에서는 표 자신의 `tax`·`other` 행이 그 비용이며 한 번만 기록한다. #841은 행을 종목 종류로도 나눈다; 그 열쇠와 행의 원천 확인은 #844와 #745의 일이고, 2026-12-08에 검증된 행은 없다(48개 중 0).
 - `hs`(½스프레드, bp) = `clip(½·S_t·1e4, min_half_spread_bps[시장], max_half_spread_bps)`. `S_t` = Abdi–Ranaldo(2017) 추정: t−21..t−1 연속 세션 쌍 j마다 `η_j = (ln H_j + ln L_j)/2`, `c_j = ln C_j`, `s²_j = 4(c_j − η_j)(c_j − η_{j+1})`; `S_t = sqrt(max(mean(s²), 0))` — 논문의 식 10, 월 보정형(이틀 항을 창 안에서 먼저 평균하고 제곱근은 한 번)이며, `test_abdi_ranaldo_known_value`(T3.8)와 `bench/` 비교가 이 식에 맞춰 쓰여 있어 유지한다; 논문이 권하는 이틀 보정형 식 11(각 `max(s²_j, 0)`의 제곱근을 낸 뒤 평균)은 `bench/`의 진단 대안이다(12.1 RS-06; 결정 2026-11-06, #310); 쌍이 10개 미만이거나 H·L이 없으면(그 행들이 null) `hs = min_half_spread_bps`이고 그 체결 수를 `spread_floor_fills`로 센다. Corwin–Schultz·Roll 추정은 엔진 비용에 쓰지 않고 `bench/`의 진단 비교에만 쓴다 [청사진 8장 4번].
-- **세션 누적 수량에 대한 충격** (#311, 결정 2026-11-10): 체결 하나는 그 종목·그 쪽의 세션 충격 가운데 한계 몫을 낸다. `Q_before` = 그 세션에 같은 종목·같은 쪽으로 이미 체결된 수량, `Q_after = Q_before + q`, `P`는 그 체결 자체의 가격이다(모든 비용은 체결 가격에서 따로 빼는 현금, 첫 문단). 체결이 하나면(`Q_before = 0`) 예전 `κ·N·Y·σ_t^a3·(q/ADV_t)^a2`와 그대로 같고, 주문을 나눠도 합계가 줄지 않는다: 같은 `P`·`σ_t`·`ADV_t`에서 500주 체결 두 번은 1,000주 체결 한 번과 같은 충격을 낸다(아래 체결마다의 최소 단위 반올림 전).
+- **세션 누적 수량에 대한 충격** (#311, 결정 2026-11-10): 체결 하나는 그 종목·그 쪽의 세션 충격 가운데 한계 몫을 낸다. `Q_before` = 그 세션에 같은 종목·같은 쪽으로 이미 체결된 수량, `Q_after = Q_before + q`, `P`는 그 체결 자체의 가격이다(모든 비용은 체결 가격에서 따로 빼는 현금, 첫 문단). 체결이 하나면(`Q_before = 0`) 예전 `κ·N·Y·σ_t^a3·(q/ADV_t)^a2`와 그대로 같고, 주문을 나눠도 합계가 줄지 않는다: 같은 `P`·`σ_t`·`ADV_t`에서 500주 체결 두 번은 1,000주 체결 한 번과 같은 충격을 낸다(아래 체결마다의 최소 단위 반올림 전). 세션마다 `Q_before = 0`에서 시작한다: 거래량 상한이 여러 세션에 나눈 주문은 같은 수량을 한 세션에 체결할 때보다 충격을 모두 합해 덜 낸다(#1085 결정 3). `realistic`이면 매니페스트 `assumptions`가 그렇다고 말한다: "impact restarts each session: an order spread over sessions by the volume cap pays less impact than one fill of the same size".
 - `σ_t` = t−20..t−1 일간 로그수익의 표준편차(ddof=1), `Y = impact_y`(0.5), `a2 = impact_a2`, `a3 = impact_a3`. 이 손잡이를 바꾸면 `settings_hash`가 바뀌어 새 후보(시도 수 +1, 6.2)다. 충격식은 Kissell I-Star의 특수형이고, 나중에 실거래 기록(`decision_price`·`arrival_price`)으로 보정하는 길을 남긴다 [SC-11]. 그때까지 기본값 `Y = 0.5`에는 적힌 근거가 없고, 식은 세션의 누적 수량을 `ADV_t`에 대어 한 번에 값을 매기며(위) 주문을 세션에 걸쳐 나눠 내는 항이 없다.
+- **가격 기준** (#1085 결정 4): `S_t`와 `σ_t`는 3.2의 `open`·`high`·`low`·`close`, 곧 분할·병합·주식배당에만 t로 맞춘 값을 읽는다. 그래서 창 안의 분할을 가격 움직임으로 읽지 않는다. 체결 가격은 원가격 그대로다.
 - 금액 반올림: 체결 대금과 비용 구성요소 한 건마다 통화 최소 단위 정수(`minor_unit`, KRW 1, USD 0.01)로 한 번, 시장 규칙 팩 `[rounding]`의 그 구성요소 규칙으로(기본 half-up, 5.6.1). 반올림 전 값도 사건에 남긴다. 현금 기입은 정수 합이라 순서와 무관하다 [11.4.4]. Nautilus는 "청산소·거래소마다 끝수 규칙이 다르다"를 문서화했고(CME·Eurex), 한국 세금·수수료의 절사 관례 [미확인]는 사용자가 덮어쓴다.
 - **실효가 진단**: 체결마다 `effective_price = P ± (½스프레드 + 충격)/q`(매수 +, 매도 −)를 사건에 남기고, 그 세션 [L, H] 밖인 건수·비율을 보고서 비용 줄에 낸다(가격은 바꾸지 않음; 주문 크기가 비현실적이라는 신호. backtrader는 슬리피지를 봉 범위 안으로 자름).
-- **임시 비용 표**(선택) [V31-27]: `provisional(table=…)`이면 `b_side`를 표의 (시장, 쪽, 체결 날짜 구간, 판단 시점 ADV 금액 구간) 행에서 찾는다; 행이 없으면 E23. 기본은 표 없음.
-- 보고서 머리에 프로필 이름을 쓰고, `provisional`이면 "(provisional costs)"를 붙인다 [R-61].
-- **기본 프로필** (사용자 결정 2026-11-25, #764, #311이 열어 둔 두 부분): `provisional`은 시장별 고정 bp로 남는다. ½스프레드 추정 `hs`와 충격은 사용자가 고르는 프로필 `realistic`에만 있다. `hs`에는 반 호가 단위 하한이 없다.
+- **`bps` 비용 표**(선택) [V31-27]: `bps(table=…)`이면 `b_side`를 표의 (시장, 쪽, 체결 날짜 구간, 판단 시점 ADV 금액 구간) 행에서 찾는다; 행이 없으면 E23. 기본은 표 없음.
+- 3.9의 `costs` 줄이 프로필 이름과 어떤 법정 비용을 기록했는지를 말한다 [R-61, #841].
+- **기본 프로필** (#841, ADR 0057; #764의 2026-11-25 결정 첫 부분을 대신한다): `none`, 수수료·스프레드·충격을 기록하지 않는다. 엔진은 어느 시장에도 그런 숫자를 들고 있지 않다. #764의 나머지는 그대로다: ½스프레드 추정 `hs`와 충격은 사용자가 고르는 프로필 `realistic`에만 있고, `hs`에는 반 호가 단위 하한이 없다.
 
 #### 5.6.9 슬리브, 통화, 평가 [R-62, 11.4.1, C5]
 - **처음 자금**: 시작 시각 `inception_ts` = 실행의 첫 판단 `decision_ts`(모든 슬리브 중 가장 이른 것). 기준 통화 자본 K를 `[sleeves] weights`로 나누고, 다른 통화 슬리브는 `ts_available <= inception_ts`인 마지막 환율로 한 번 바꿔 넣는다(최소 단위 반올림). 이후 슬리브 사이 현금 이동은 없다 [11.4.1].
@@ -2088,7 +2089,7 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 마지막 세션 종가 평가 뒤 멈춘다. 강제 청산 없음. 남은 주문(`final_open_orders`)과 미지급 미수금을 `metrics.json`에 적는다. 남은 것은 최상위에 `metrics`와 나란히 목록으로 적는다: `final_open_orders`; `unpaid_receivables`(아직 갚지 않은 지급 의무는 금액이 음수인 줄, 금액 0인 미수금도 한 줄); `pending_entitlements`(각 줄은 종목, 이벤트 종류, 수량, 빈 금액; `decision_value`는 이를 뺀다, 5.6.9): 금액을 모르는 권리(5.6.1)와, 조건을 아직 기다리는 이벤트(5.3.3a (4)) 가운데 효력 세션이 실행 안에 있고 그 세션이 시작할 때 그 종목을 보유했던 것. 적는 종류: `split`, `reverse_split`, `capital_reduction`, `stock_dividend`, `bonus_issue`, `spinoff`, `stock_merger`, `mixed_merger`, 그리고 무엇을 가져오는지 엔진이 모르는 `other`와 `exchange_offer`; 또 종료 금액이 아직 공표되지 않은 보유 종목의 상장폐지인 `delisting`(5.6.13; 주인, 2026-12-07, #1084). 여기에 적지 않는 것: 현금 분배(위의 줄이 따로 있다), `affects = none`인 이벤트, 기본값 `rights = "lapse"`에서 보유를 바꾸지 않고 아무것도 가져오지 않는 `rights_issue`(5.6.12). `cash_merger`, `name_change`, `par_change`를 비롯해 다른 종류는 적지 않는다. 그런 줄의 수량은 이벤트의 효력 세션이 시작할 때 계좌가 가진 수량이며, 같은 종목의 앞선 주식 이벤트가 늦게 반영된 경우에도 그렇다: 목록은 다시 환산하지 않는다. 지급일은 지급하는 세션의 날짜로 적고(세션이 아닌 지급일은 다음 세션에 지급한다, 5.6.11), 달력에 그런 세션이 없으면 비운다(주인, 2026-12-01, #919).
 
 #### 5.6.15 프리셋 `zipline` (시험 전용) [R-55, 8.1]
-`preset="zipline"`은 `tests/parity`와 `nx.backtest(..., preset="zipline")`에서만 쓰고 보고서 머리에 "parity preset (not a realistic model)"을 쓴다. toml에서 기본으로 둘 수 없다. 그 줄과 함께, 첫 화면의 `costs` 자리는 프리셋의 수수료가 만들어지기까지(T3.8) `slippage 5 bp · no commission and no statutory charges included`를 읽고, 상세의 `assumptions`가 "longs fully cash-funded; no margin loan"을 찍을 곳에는 실행이 `cash may go below 0 (parity preset)`를 찍는다(결정 2026-12-05, #923).
+`preset="zipline"`은 `tests/parity`와 `nx.backtest(..., preset="zipline")`에서만 쓰고 보고서 머리에 "parity preset (not a realistic model)"을 쓴다. toml에서 기본으로 둘 수 없다. 그 줄과 함께, 첫 화면의 `costs` 자리는 프리셋의 수수료가 만들어지기까지(T3.8) `slippage 5 bp · no commission and no statutory charges included`를 읽고, 상세의 `assumptions`가 "longs fully cash-funded; no margin loan"을 찍을 곳에는 실행이 `cash may go below 0 (parity preset)`를 찍는다(결정 2026-12-05, #923). 프리셋은 `[costs] statutory = false`로 둔다: zipline은 법정 비용을 기록하지 않는다(#1085 결정 5).
 
 | 손잡이 | zipline 프리셋 값 |
 |---|---|
@@ -2147,7 +2148,7 @@ v1은 이 절의 정의를 규범으로 고정하고(INV-08 문구, `DecisionCon
 | 낙폭 기간·회복 기간·최악 월 | 최대 낙폭 고점 → 저점 달력일, 저점 → 고점 회복 달력일(회복 못 하면 "not recovered"), 달력 월 수익(복리) 최솟값 [SC-09]. **회복 = NAV가 직전 고점 이상**(같음 포함, 최소 단위 정수 비교); 고점 날짜 = 저점 전 마지막으로 직전 고점 이상이었던 날(backtrader PR #528: "초과"만 회복으로 봐서 두 낙폭이 이어 붙음) |
 | 신호-비중 상관 `signal_weight_corr` | 판단·슬리브마다 `c_d = corr( zscore(점수_d), w_d − w̄_d )`, 유니버스 안 유한 점수 종목 전부(목표 0 포함), 평균 순위가 아닌 피어슨 상관, 5.3.10 순서로 합. 보고는 판단들의 중앙값과 건수. 위험 조정이 없으므로 Grinold–Kahn의 전이 계수(TC)라 부르지 않는다(v2 이름 "transfer coefficient" 바꿈) [SC-08] |
 | 통화 귀속 | 5.6.9 식의 연율 기여(현지·환율·교차) [SC-07] |
-| 용량("capacity" 시나리오) | 같은 목표를 자본 ×10, ×100으로 재생(집행만): CAGR, 상한에 걸린 주문 비율(`capacity_bound / 주문 수`), 평균 참여율(`fill_qty / ADV`). "cap binds at ≈ K" = 상한 걸린 비율이 처음 5%를 넘는 배수의 자본(×1, ×10, ×100 중; 없으면 "> x100") [SC-06]. 기본 프로필 `provisional`에서는 거래 단위당 비용(bp)이 주문 크기에 따라 늘지 않고 한계는 거래량 상한(5.6.6)으로만 드러난다고 결과가 밝힌다(사용자 결정 2026-11-25, #764) |
+| 용량("capacity" 시나리오) | 같은 목표를 자본 ×10, ×100으로 재생(집행만): CAGR, 상한에 걸린 주문 비율(`capacity_bound / 주문 수`), 평균 참여율(`fill_qty / ADV`). "cap binds at ≈ K" = 상한 걸린 비율이 처음 5%를 넘는 배수의 자본(×1, ×10, ×100 중; 없으면 "> x100") [SC-06]. 기본 프로필 `none`과 `bps`에서는 거래 단위당 비용(bp)이 주문 크기에 따라 늘지 않고 한계는 거래량 상한(5.6.6)으로만 드러난다고 결과가 밝힌다(사용자 결정 2026-11-25, #764) |
 | N_eff, DSR(N_eff) | v1.x [SC-10]: study 후보의 일간 순수익 상관행렬을 거리 `1 − ρ`, 평균 연결 계층 군집 + 실루엣 최대로 묶은 군집 수(방법 이름 기록). DSR 기본은 N 유지 [OQ-6]. 군집 수만 센다: 군집 수준 수익 시계열과 군집 사이 Sharpe 분산은 여기서 정의하지 않으며, ONC(OI-17)와 다른 방법이므로 둘을 같은 이름으로 부르지 않는다. T7.2를 만들기 전에 이 행이 군집 수준 수익 시계열, 군집 사이 Sharpe 분산 추정, 기간·빈도가 다른 후보의 정렬을 정의한다(#197) |
 | 로그 손실·Brier(ML 분류 팩터) [#197] | 분류 라벨을 쓰는 `nx.ml.factor`의 `evaluate`에서, 채점한 예측(판단이 그 fit의 학습 표본에 들지 않는 판단 × 종목; 나머지는 세기만 하고 채점하지 않음)에 대해: **로그 손실** `= −mean ln max(p(y), 1e-15)`, p(y) = 예측의 `probs`가 실현된 클래스 y에 준 확률, 라벨이 선언한 클래스 위에서(fit에 없던 선언 클래스의 확률은 0, 5.3.11); **Brier**는 고른 `score=` 위에서 `= mean (s − t)²`, t = `p_up`이면 1[y = +1], `p_down`이면 1[y = −1], `p_up_minus_down`이면 y, 두 클래스에 `score=None`이면 1[y = 큰 클래스]. `p_up_minus_down`에서 이것은 y ∈ {−1, 0, +1}에 대한 점수의 평균 제곱 오차이며 고전적 Brier 점수가 아니다. 줄 이름은 그대로 두고 이 문장이 독자에게 알린다. FactorReport 줄 `log-loss {x:.3f} · Brier ({score}) {y:.3f} · scored {a}/{b} (model fit out of sample)` |
 
@@ -3226,7 +3227,7 @@ v1 명세의 O1~O11, 청사진 OQ-1~OQ-15, TDS Q1~Q16을 하나로 모았고, v3
 |---|---|---|---|---|---|
 | OI-01 (O1) | 비공개 생산자의 TDS 내보내기가 아직 없음 | 엔진은 합성 패키지로 M0~M6을 진행, 실제 자료는 4.5 대체 동작으로 열림. 생산자 쪽 티켓은 **생산자 로드맵으로 옮김**. 엔진 쪽에서는 닫음 | 옮김 2026-10-28 |  | 생산자 로드맵 |
 | OI-02 (O2) | 벤치마크 KOSPI·S&P 500 배당 포함 지수 출처 | 스냅숏에 지수 종목이 없으면 "n/a", 엔진이 만들지 않음 | 옮김 2026-10-28 | | 생산자 로드맵 |
-| OI-03 (O3) | 비용 표 값의 출처 확인 | `provisional`(KR 5/25 bp, US 5/5 bp) + 표시. `default_v1.csv`는 `verified=false` 씨앗값 | 옮김 2026-10-28 | | 사용자는 설정 파일로 덮어씀(세금과 같은 원칙). 씨앗 표의 행별 출처 확인은 생산자 로드맵 |
+| OI-03 (O3) | 비용 표 값의 출처 확인 | 사용자가 정하지 않으면 수수료·스프레드·충격 없음; 법정 행은 `verified = true`일 때만 기록(#841, ADR 0057; 2026-12-08 `provisional` KR 5/25 bp, US 5/5 bp를 대신함). `default_v1.csv`는 `verified=false` 씨앗값 | 옮김 2026-10-28 | | 사용자는 설정 파일로 덮어씀(세금과 같은 원칙). 씨앗 표의 행별 출처 확인은 생산자 로드맵 |
 | OI-04 (O4, TDS-Q15) | 1998-12 전·KOSDAQ 가격제한폭 이력, 호가 단위 표 | `tradability_daily` 우선, 그다음 TDS v1.2 `market_rules`(선택 데이터셋, 가격제한폭·호가 단위), 그다음 엔진 대체 CSV(`limits/`·`ticks/`, 미검증 씨앗), 허용 0.5%. 호가 단위는 v3.1 가격 격자(5.6.4a) | 적용 | | 참조 생산자(`market_rules` 내보내기) |
 | OI-05 (O5, TDS-Q6) | 엔진 이름, 검사기 패키지 이름, TDS 스키마 URL | **엔진 이름 = NexusBT로 닫음(이름 결정 2026-10-28: Aion → NexusBT, PyPI `aion` 등록 거부·`import aion`을 쓰는 활성 패키지 두 개와 충돌; PyPI `nexusbt` 0.0.1 자리표시 등록, 저장소 `<owner>/nexusbt`).** 검사기·스키마 URL은 아래대로. 검사기 import 이름은 `nexusbt_tds`(배포 `nexusbt-tds`, 명령 `tds`)로 바꿈(Opus·Fable 권고, `tds`는 너무 흔함). **세 검토 모두 "공개 저장소를 만들기 전에 정함"**: 후보 중 PyPI·GitHub·명령 이름이 모두 비어 있는 것으로. `$schema`는 상대 경로 `tds/schemas/1.0/tds.schema.json`(실제 주소는 이름 뒤) | 결정됨 2026-10-28 | | 사용자 [9.0 N1] |
 | OI-06 (O6) | 배당 원천징수 기본값(세전 vs 세후) | 0(세전). `[dividends] withholding`으로 KR 0.154, US 0.15 설정 가능(세금은 사용자가 설정 파일에 적는다, OI-18) | 결정됨 2026-10-28 | | 사용자 |
@@ -3402,7 +3403,7 @@ v1 명세의 O1~O11, 청사진 OQ-1~OQ-15, TDS Q1~Q16을 하나로 모았고, v3
 | A-17 | 노트북 실행 위치: 노트북 PC(사용자) vs 맥미니(Codex) | 9.3 Q33, Q9 | 계산은 맥미니(자료 위치), 노트북 PC는 SSH Jupyter 커널로 붙음. 엔진은 원격 호출을 만들지 않음 | 사용자(둘 다 만족) |
 | A-18 | 기본 수치형 float32(R-33) vs float64(Codex) | 9.3 Q25, C7 | float64만. `precision="float32"`는 E18 | Codex (사용자 결정 없음) |
 | A-19 | 벤치마크: 시총 가중 투자 대상(원본) vs 없음(Codex) | 9.3 Q30 | 사용자 결정 9.0: KOSPI·S&P 500 배당 포함 지수, 스냅숏에 없으면 n/a(만들지 않음) | 사용자 |
-| A-20 | `realistic` 비용 즉시(원본 Q6) vs 표 완비 뒤(Codex) | 9.3 Q28 | 사용자 결정 9.0: 표 완성 전 단순 bp + "임시 비용" 표시 → `provisional` 기본, `realistic`은 검증된 커버리지가 있어야(E23) | 사용자 |
+| A-20 | `realistic` 비용 즉시(원본 Q6) vs 표 완비 뒤(Codex) | 9.3 Q28 | 사용자 결정 9.0: 표 완성 전 단순 bp + "임시 비용" 표시 → `provisional` 기본, `realistic`은 검증된 커버리지가 있어야(E23). 2026-12-08 대체: 기본은 사용자 비용 없음, 법정 행은 검증된 것만(#841, ADR 0057) | 사용자 |
 | A-21 | 자동 DSR(원본) vs 시도 모집단 전엔 계산 불가·M6(Codex) | 9.3 Q27, C10 | 매 backtest에 DSR 표시(사용자 9.0 "DSR 표시"), N = 서로 다른 후보 수, V[SR] = 후보 Sharpe 분산, N=1이면 PSR(0)로 표시, 입력 없으면 n/a. PBO는 sweep 후보에서만. 전체 구현은 M6, M3부터 PSR | 사용자 + Codex 조건 |
 | A-22 | 초소형주 하위 20%를 기본 제외로 볼지 | 9.3 Q31 | 사용자 9.0: 기본 포함, `exclude_microcap = true` 한 줄 | 사용자 |
 | A-23 | R-36 홀드아웃이 오늘 스크리닝을 막음 | 11.4.5 | 구간은 막지 않음(A-07). screen·live는 노출만 기록 | 사용자 + Codex |
@@ -3587,7 +3588,7 @@ v1 명세의 O1~O11, 청사진 OQ-1~OQ-15, TDS Q1~Q16을 하나로 모았고, v3
 | R-58 초소형주 | 3.6 | M2 | v1 | T2.4 |
 | R-59 벤치마크 | 4.6, 5.7 | M4 | v1 | T4.6 |
 | R-60 지급일 추정 | 5.6.11 | M3 | v1; 2026-11-24 바뀜(#752): 사용자의 선언 | T3.10 |
-| R-61 임시 비용 | 5.6.8 | M3 | v1 | T3.8 |
+| R-61 설정 없을 때의 비용 | 5.6.8 | M3 | v1 | T3.8 |
 | R-62 슬리브·시계 | 5.1.3, 5.6.9 | M4 | v1 | T4.1, T4.2 |
 | R-63 fundamentals_state | 4.6, 5.3.5 | M2 | v1; 2026-11-24 대체(#752) | – |
 | R-64 zipline은 oracle만 | 2.5, 8.1 | M0 | v1 | T0.2a |
@@ -3747,7 +3748,7 @@ v1 명세의 O1~O11, 청사진 OQ-1~OQ-15, TDS Q1~Q16을 하나로 모았고, v3
 | 24 내장 팩터 손계산·3.4/8.1 | P1 | 3.4, 8.1 | T1.Gb, T1.9, T1.10 |
 | 25 백분위 합성 | P1 | 3.3, 5.4.2 | T2.Gb, T2.20 |
 | 26 날짜 운·롤링 | P1 | 3.8, 5.7, 6.2 | T6.18 |
-| 27 임시 비용 표(선택) | P1 | 3.7, 5.6.8, 4.7 | T4.13 |
+| 27 기간·유동성 구간 `bps` 비용 표(선택) | P1 | 3.7, 5.6.8, 4.7 | T4.13 |
 | 28 X-Ray | P1 | 3.8, 3.9, 5.9.9 | T5.15 |
 | 29 동률 깨기 | P1 | 3.7, 5.5.3, 5.6.15 | T1.Gb, T1.11, T3.1 |
 | 30 `Trad`·제외 | P1 | 3.2, 3.6, 4.3 | T2.21 |
