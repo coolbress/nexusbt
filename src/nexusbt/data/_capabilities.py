@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import functools
 import math
 import warnings
@@ -23,6 +24,7 @@ from nexusbt.contracts import (
     FallbacksPolicy,
     SnapshotError,
 )
+from nexusbt.data import _f13
 from nexusbt.data._block import OHL, partition_values
 from nexusbt.data._block import gone as _gone
 from nexusbt.data._coverage import BarsExtent
@@ -49,6 +51,7 @@ READS = {f: needs + {"grid": ("market_rules",)}.get(f, ())
 SUPPORTED = frozenset({"tds:minimal-daily@1.0", "tds:equity-daily-core@1.0"})
 SAYS = {  # F-02 and F-03 retired with F-01 and F-18 (#705)
     "F-05": "ex_date used as it is, no repair",
+    "F-13": "an exit with no delistings row read as unobserved, with the engine's assumed range",
     "F-15": "price grid = currency minor unit",
     "F-16": "volume unit unverified (TDS-V011), no repair",
 }
@@ -124,6 +127,7 @@ def decide(
     if bars is not None and "obs_status" not in _columns(folder, bars):  # 4.3; F-03 retired
         lacking["backtest"].append("bars obs_status")  # a file holds what each does (C2)
     _fallbacks(folder, kinds, rules, found, extent, market_of, taken)
+    taken["backtest"] += _no_exit_rows(folder, kinds, market_of, data["markets"])
     twice = doubled(data)  # two or more left: off, never by a fallback (4.3, #547, #551)
     for f, reads in READS.items():
         lacking[f] += [k for k in twice if k in reads and k not in lacking[f]]
@@ -185,6 +189,27 @@ def _fallbacks(
     taken["backtest"] += _unverified_amounts(folder, kinds.get("corporate_actions"), found,
                                              market_of)  # fmt: skip
     taken["grid"] += _no_grid(folder, kinds, rules, extent, market_of)
+
+
+def _no_exit_rows(folder: Path, kinds: Mapping[str, Mapping[str, Any]],
+                  market_of: Mapping[str, str],
+                  markets: Mapping[str, Any]) -> list[FallbackRecord]:  # fmt: skip
+    """4.5 F-13: per market, the instruments that left (`delisted_on`, or a `last_session`
+    before the market's watermark) with no `delistings` row, which a run reads as built."""
+    instruments = kinds.get("instruments")
+    held = [c for c in ("delisted_on", "last_session") if c in _columns(folder, instruments)]
+    if instruments is None or not held:
+        return []
+    rows = [dict(zip((ID_COLUMN, *held), values, strict=True))
+            for values in _values(folder, instruments, ID_COLUMN, *held)]  # fmt: skip
+    exits = [{ID_COLUMN: i} for i in _values(folder, kinds.get("delistings"), ID_COLUMN)]
+    counts: Counter[str] = Counter()
+    for m in sorted({market_of.get(str(r[ID_COLUMN]), "-") for r in rows}):
+        mark = markets.get(m, {}).get("complete_through_session")
+        mine = [r for r in rows if market_of.get(str(r[ID_COLUMN]), "-") == m]
+        ends = None if mark is None else dt.date.fromisoformat(str(mark))
+        counts[m] = len(_f13.missing(mine, exits, (), ends))
+    return [FallbackRecord("F-13", "delistings", m, n) for m, n in counts.items() if n]
 
 
 def _unverified_amounts(
@@ -341,8 +366,12 @@ def said(records: Sequence[FallbackRecord]) -> list[str]:
         if i == "F-09":
             out += [unverified_said(r.market, r.count) for r in records if r.id == i]
             continue
-        markets = dict.fromkeys(r.market for r in records if r.id == i)
-        out.append(f"fallback {i} used: {SAYS[i]} for {', '.join(markets)}")
+        markets = ", ".join(dict.fromkeys(r.market for r in records if r.id == i))
+        if i == "F-13":  # the owner's words, 2026-12-07 (#1084)
+            named = "markets" if "," in markets else "market"
+            out.append(f"fallback {i} used: {SAYS[i]} ({named} {markets})")
+            continue
+        out.append(f"fallback {i} used: {SAYS[i]} for {markets}")
     return out
 
 
