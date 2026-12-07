@@ -5,12 +5,13 @@ of a share left is cash, and a mixed merger's cash per share is the holding's to
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import math
 from fractions import Fraction
 
 import numpy as np
 
-from nexusbt.accounting import _actions, _journal, _ratios, _state
+from nexusbt.accounting import _actions, _journal, _marks, _ratios, _state
 from nexusbt.accounting._delistings import merger_cash, not_built
 from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import AccountingDataError, DecimalRatioPolicy, Resolution, SessionInputs
@@ -21,7 +22,7 @@ SHARE_KINDS = ("stock_merger", "mixed_merger")
 
 def merge_for_shares(state: AccountState, inputs: SessionInputs, i: int, chain: str,
                      r: Resolution, policy: DecimalRatioPolicy,
-                     at: int | None = None) -> AccountState:  # fmt: skip
+                     late: dt.datetime | None = None) -> AccountState:  # fmt: skip
     """A holding `q` of `i` at the start of `r`'s effective session, `r` a stock or mixed
     merger: it leaves (a `share_change` row, or a mixed merger's `terminal_entitlement` row
     of its cash `q x cash_per_share`, #1084 Decisions, 14), the new instrument gains
@@ -29,9 +30,8 @@ def merge_for_shares(state: AccountState, inputs: SessionInputs, i: int, chain: 
     (Decisions, 13; a `share_change` row of the same chain), with the holding's total cost,
     and the fraction left is a `cash_in_lieu` row at the new instrument's previous close, or
     where it has none the old one's by the ratio (Decisions, 15), a short paying it; for a
-    merger first known late, the valuation prices of session `at`, the one before its
-    effective session (Decisions, 12). A new instrument not in the market's instruments is
-    E13 (5.6.12)."""
+    merger first known late, effective at `late`, the last price before that (Decisions,
+    12). A new instrument not in the market's instruments is E13 (5.6.12)."""
     effects, held = r.effects, int(state.qty[i])
     target = effects.new_instrument_id
     if target is None or target not in inputs.instruments:
@@ -54,9 +54,9 @@ def merge_for_shares(state: AccountState, inputs: SessionInputs, i: int, chain: 
     qty, fraction = _ratios.convert(held, ratio)
     paid = unrounded = 0.0
     if fraction:
-        price, by = _close(inputs, j, at), Fraction(1)
+        price, by = _close(inputs, j, late), Fraction(1)
         if not (math.isfinite(price) and price > 0):  # it lists today: the old one's, by ratio
-            price, by = _close(inputs, i, at), ratio
+            price, by = _close(inputs, i, late), ratio
         if not (math.isfinite(price) and price > 0):
             raise _no_target(inputs, i, chain, r, target, priced=False)
         unrounded = _ratios.cash_in_lieu(held, fraction, by, price, inputs.minor_unit)
@@ -103,13 +103,20 @@ def merge_for_shares(state: AccountState, inputs: SessionInputs, i: int, chain: 
     return state
 
 
-def _close(inputs: SessionInputs, k: int, at: int | None) -> float:
-    """Instrument `k`'s previous close (5.6.10), or with `at` the valuation price of session
-    `at` as the loop keeps it (`past_prices`), as a late event's fraction is paid (#969
-    Decisions, 2); NaN where the loop has none."""
-    if at is None:
+def _close(inputs: SessionInputs, k: int, late: dt.datetime | None) -> float:
+    """Instrument `k`'s previous close (5.6.10), or for an event effective at `late` the
+    last price before it, as a late event's fraction is paid (#969 Decisions, 2): the
+    valuation price of the session before, as the loop keeps it (`past_prices`), and before
+    the run the last valid raw close the loop was given (`last_close`), its session started
+    before `late` (#1084 Decisions, 16). NaN where the loop has none."""
+    if late is None:
         return _actions.previous_close(inputs, k)
-    return next((float(mark[k]) for n, mark, _ in inputs.past_prices if n == at), math.nan)
+    at = max((n for n, ts, _ in inputs.held_at_starts if ts < late), default=None)
+    found = next((float(mark[k]) for n, mark, _ in inputs.past_prices if n == at), math.nan)
+    last, opened = inputs.last_close, inputs.last_close_open_us
+    if not found > 0 and last is not None and opened is not None:
+        found = float(last[k]) if int(opened[k]) < _marks.micros(late) else math.nan
+    return found
 
 
 def _no_target(inputs: SessionInputs, i: int, chain: str, r: Resolution, target: str | None,

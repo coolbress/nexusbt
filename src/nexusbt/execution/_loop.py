@@ -196,30 +196,27 @@ def _stock_mergers(state: AccountState, session: SessionInputs, held: _state.I64
     `before` the resolver then and at the previous start: a holding becomes the new
     instrument's shares (`_mergers.merge_for_shares`), and the name's live orders are
     `CANCELLED(merged)`. One first known after its effective session books the holding at
-    that session's start, its fraction at the valuation price before it (5.3.3a (10); #1084
-    Decisions, 12); where the name was traded since, or the loop has no holding of that
-    start, it stops with E18, as a cash merger does (Decisions, 11). A mixed merger's cash
+    that session's start, the run's first holding where that is before the run, its fraction
+    at the last price before it (5.3.3a (10); #1084 Decisions, 12, 16); where the name was
+    traded since, it stops with E18, as a cash merger does (Decisions, 11). A mixed merger's cash
     owed by a short holding stops with E18, a short's obligation at an exit being M4's."""
     events: list[OrderEvent] = []
     for chain_id, r in _dividends.taking_effect(now, before, _mergers.SHARE_KINDS):
         i = session.instruments.index(r.instrument_id)  # in effect: in the block, dated
         effective = r.ts_effective or now.ts_open
-        at = None  # the session whose valuation price pays a fraction: None, the previous one
+        late = None  # on time: a fraction is paid at the previous session's price
         if effective <= before.ts_open:  # learned late: the holding at its start
-            first, then = _held_at(session, effective)
-            if then is None and _held_through(state, session, held, i, effective) is not False:
-                raise _delistings.not_built(
-                    session, "corporate_actions", f"{r.kind} {chain_id}", r.instrument_id,
-                    f"a held {r.kind} read after its effective session, without the holding"
-                    " at its start,", "5.3.3a (10) books the holding at its effective start,"
-                    " which the loop was not given", "5.6.12", ticket=None)  # fmt: skip
-            if then is not None and int(then[i]) != held[i]:
+            # before the run, its first holding (#1084 Decisions, 16; #1083 Decisions, 9)
+            then = _held_at_ex(session, effective)
+            if then is None:  # the `Feed` gives every start, and the one before the run
+                raise AssertionError(f"{chain_id}: no holding of its effective start given")
+            if int(then[i]) != held[i]:
                 raise _delistings.not_built(
                     session, "corporate_actions", f"{r.kind} {chain_id}", r.instrument_id,
                     f"a held {r.kind} read after its effective session, traded since,",
                     "5.3.3a (10) books the holding at its start, and the shares traded since"
                     " have no new shares to take", "5.6.12", ticket=None)  # fmt: skip
-            at = first - 1
+            late = effective
         if held[i] < 0 and r.kind == "mixed_merger":
             raise _delistings.not_built(
                 session, "corporate_actions", f"{r.kind} {chain_id}", r.instrument_id,
@@ -228,7 +225,7 @@ def _stock_mergers(state: AccountState, session: SessionInputs, held: _state.I64
                 ticket=None)  # fmt: skip
         if held[i]:
             state = _mergers.merge_for_shares(state, session, i, chain_id, r,
-                                              config.decimal_ratio, at)  # fmt: skip
+                                              config.decimal_ratio, late)  # fmt: skip
         state, cancelled = _cancel_orders(state, i, "merged")
         events += cancelled
     return state, events

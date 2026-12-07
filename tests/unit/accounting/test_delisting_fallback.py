@@ -210,6 +210,7 @@ def merge(
     b: int = 0,
     cash: int = 0,
     held_then: int | None = None,
+    before_run: bool = False,
     **terms: Any,
 ) -> StepResult:
     """Monday's start with `qty` shares of A, `b` of B and `cash`, A's stock merger into B,
@@ -233,15 +234,22 @@ def merge(
                                 avg_cost=np.array([800.0, 3_000.0 if b else np.nan]))  # fmt: skip
     bar = np.array([1_000.0, 3_000.0])
     # late: Friday's and Monday's starts (none with `held_then` -1), and Friday's prices,
-    # 950 and 2,800
+    # 950 and 2,800; `before_run`, a run from Tuesday, Friday's close the one before it
     then = np.array([qty if held_then is None else held_then, b])
     starts = ((0, opens[0], then), (1, opens[1], then)) if late and held_then != -1 else ()
     friday = np.array([950.0, 2_800.0])
+    past: tuple[Any, ...] = ((0, friday, friday),) if late else ()
+    last = None
+    if before_run:
+        starts, past = ((1, opens[1], then), (2, opens[2], then)), ()
+        epoch = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+        last = (friday, np.full(2, (opens[0] - epoch) // dt.timedelta(microseconds=1)))
     inputs = SessionInputs(day, bar, bar, bar, np.ones(2, np.int64), 0, actions=at(day),
                            before=at(day - 1), instruments=("A", "B"), prev_mark=np.array(prev),
                            calendar=tuple(d.date() for d in opens), currency="KRW",
-                           held_at_starts=starts,
-                           past_prices=((0, friday, friday),) if late else ())  # fmt: skip
+                           held_at_starts=starts, past_prices=past,
+                           last_close=None if last is None else last[0],
+                           last_close_open_us=None if last is None else last[1])  # fmt: skip
     return step_session(state, inputs, config or SimConfig())
 
 
@@ -300,7 +308,12 @@ def test_merger_first_known_late() -> None:
     mixed = merge(301, late=True, kind="mixed_merger", cash_per_share=500.0).state
     assert (mixed.qty.tolist(), mixed.cash_minor) == ([0, 100], 151_433)
     # Without the holding at Monday's start, the loop cannot book it (E18).
-    with pytest.raises(CapabilityError, match="without the holding at its start,"):
+    # Effective before a run from Tuesday: the run's first holding, priced at the close
+    # before the run (#1084 Decisions, 16).
+    before = merge(301, late=True, before_run=True).state
+    assert (before.qty.tolist(), before.cash_minor) == ([0, 100], 933)
+    # The loop's `Feed` gives every start; a caller that gives none breaks its contract.
+    with pytest.raises(AssertionError, match="no holding of its effective start"):
         merge(301, late=True, held_then=-1)
 
 
