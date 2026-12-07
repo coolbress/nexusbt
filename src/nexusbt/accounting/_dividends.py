@@ -184,7 +184,7 @@ def ex_session(r: Resolution, inputs: SessionInputs) -> int:
     since the session before, else the first start kept at or after it; -1 where neither
     says."""
     before, ex = inputs.before, r.ts_effective
-    if ex is None:
+    if ex is None:  # pragma: no cover - booked at its ex-date, so ts_effective is set
         return -1
     if before is not None and before.ts_open < ex:
         return inputs.session
