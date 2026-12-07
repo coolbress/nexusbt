@@ -43,6 +43,7 @@ from nexusbt.data import (
     paid_before_ex_warned,
     paid_dates_moved,
     table_value_hash,
+    unvalued_warned,
 )
 from nexusbt.data._capabilities import ex_is_record_said, unverified_said
 from nexusbt.data._capabilities import said as fallbacks_said
@@ -136,6 +137,7 @@ def run_backtest(
         result = simulate(found, view, got.knobs, start, None)
         paid_dates_moved(opened, int(result.state.booked_paid_moved.sum()), said_e30)
         paid_before_ex_warned(opened, paid_before_ex(result.state, view.calendar), said_e30)
+        unvalued_warned(opened, *result.unvalued, said_e30)  # 5.6.12, G-115
         estimated_pay_dates(opened, estimated_used(result.state), said_e30)  # 6.6 E28
         valued = _backtest.series(result, found, view)
         rate, days = got.sim["cash_rate_bps"], got.pack["shorting"]["day_count"]

@@ -87,8 +87,10 @@ def _money(state: AccountState) -> int:
 def value_minor(state: AccountState, session: SessionInputs) -> int:
     """Cash, each holding at the session's valuation price and the receivables, whose amounts
     the loop books known (5.6.9's `decision_value`): an entitlement of unknown amount is left
-    out."""
-    if not (session.mark[state.qty != 0] > 0).all():  # NaN is not above 0
+    out, and a holding with no close yet, a spun-off one before its first bar, at 0 (5.6.12)."""
+    unpriced = (state.qty != 0) & ~(session.mark > 0)  # NaN is not above 0
+    last = session.last_close
+    if unpriced.any() and (last is None or (last[unpriced] > 0).any()):  # one that had a close
         raise AssertionError(f"session {session.session}: a holding has no valuation price")
     held = _state.position_values(state.qty, session.mark, session.minor_unit)
     return state.cash_minor + int(held.sum()) + int(state.receivable_amount_minor.sum())
@@ -248,22 +250,35 @@ def _rights_issues(state: AccountState, session: SessionInputs, held: _state.I64
     (10)). A rights offering: under `rights = "lapse"` a `rights_lapsed` row each
     (`_rights.lapse`), under `"fail"` E12; a short holding stops with E18, a short's
     obligation for the rights being M4's. An `exchange_offer` or `other`: under
-    `unsupported = "fail"` E12, under `"cash_at_adjustment"` its cash (`_rights.approximate`)."""
-    for chain_id, r in _dividends.taking_effect(now, before, ("rights_issue", *_UNSUPPORTED)):
+    `unsupported = "fail"` E12, under `"cash_at_adjustment"` its cash (`_rights.approximate`),
+    as for a spin-off without `new_instrument_id` or `ratio_new_per_old`; one with both gives
+    the new instrument's shares (`_mergers.spin_off`; #1084 Decisions, 17 to 19)."""
+    kinds = ("rights_issue", "spinoff", *_UNSUPPORTED)
+    for chain_id, r in _dividends.taking_effect(now, before, kinds):
         i = session.instruments.index(r.instrument_id)  # in effect: in the block, dated
         effective = r.ts_effective or now.ts_open
         late = effective if effective <= before.ts_open else None
         then = held if late is None else _held_at_ex(session, effective)
         if then is None:  # the `Feed` gives every start, and the one before the run
             raise AssertionError(f"{chain_id}: no holding of its effective start given")
-        q = int(then[i])
-        if q and r.kind in _UNSUPPORTED:
+        q, effects = int(then[i]), r.effects
+        bare = r.kind == "spinoff" and None in (effects.new_instrument_id,
+                                                effects.ratio_new_per_old)  # fmt: skip
+        if q and (r.kind in _UNSUPPORTED or bare):
             if config.unsupported is UnsupportedPolicy.FAIL:
+                why = ("a spinoff without new_instrument_id or ratio_new_per_old gives no"
+                       " shares the engine can count" if bare else
+                       "the engine cannot tell what the holding becomes")  # fmt: skip
                 raise _rights.unsupported(
-                    session, i, chain_id, r, q, "the engine cannot tell what the holding"
-                    " becomes", "[corporate_actions] unsupported = 'cash_at_adjustment'"
-                    " (recorded), or exclude the security from the universe before it")  # fmt: skip
+                    session, i, chain_id, r, q, why, "[corporate_actions] unsupported ="
+                    " 'cash_at_adjustment' (recorded), or exclude the security from the"
+                    " universe before it")  # fmt: skip
             state = _rights.approximate(state, session, i, chain_id, r, q, late)
+            continue
+        if r.kind == "spinoff":
+            if q:
+                state = _mergers.spin_off(state, session, i, chain_id, r, q,
+                                          config.decimal_ratio)  # fmt: skip
             continue
         if q < 0:
             raise _delistings.not_built(
@@ -587,7 +602,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         state = _rights_issues(state, session, held, config, session.actions, session.before)
         # booked by `_dividends`, `_cash_mergers`, `_stock_mergers` and `_rights_issues`
         handled = {*_dividends.CASH_KINDS, "cash_merger", *_mergers.SHARE_KINDS, "rights_issue",
-                   *_UNSUPPORTED, *_NO_EFFECT}  # fmt: skip
+                   "spinoff", *_UNSUPPORTED, *_NO_EFFECT}  # fmt: skip
         others = [other for other in others if other[1] not in handled]
         if others:  # T3.10's and T3.11's
             raise NotImplementedError(f"a {others[0][1]} on a held name: T3.10a to T3.11")

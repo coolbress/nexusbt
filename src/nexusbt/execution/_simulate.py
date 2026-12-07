@@ -72,6 +72,19 @@ class SimResult:
                 for k in range(len(s.receivable_amount_minor))]  # fmt: skip
 
     @property
+    def unvalued(self) -> tuple[int, int]:
+        """5.6.12 `unvalued_holdings`: how many holdings were valued at 0 at a session's
+        close for want of a price, a spun-off one before its first bar, and over how many
+        holding-sessions."""
+        names: set[int] = set()
+        sessions = 0
+        for step in self.steps:
+            unpriced = np.flatnonzero((step.state.qty != 0) & ~(step.mark > 0))
+            names.update(unpriced.tolist())
+            sessions += len(unpriced)
+        return len(names), sessions
+
+    @property
     def pending_entitlements(self) -> list[dict[str, Any]]:
         """What still waits for its terms: the entitlements of unknown amount (5.6.1's
         table), then the events of `waiting`: instrument, the event's kind, shares and

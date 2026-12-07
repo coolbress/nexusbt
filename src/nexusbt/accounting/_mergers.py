@@ -103,6 +103,48 @@ def merge_for_shares(state: AccountState, inputs: SessionInputs, i: int, chain: 
     return state
 
 
+def spin_off(state: AccountState, inputs: SessionInputs, i: int, chain: str, r: Resolution,
+             held: int, policy: DecimalRatioPolicy) -> AccountState:  # fmt: skip
+    """5.6.12's spin-off on `held` shares of `i` at its effective start: the new instrument
+    gains `sign(q) x ((|q| x num) div den)` shares, a short one a short, the parent's holding
+    staying as it is. The new shares carry an average cost of 0, the parent keeping its whole
+    cost, and a fraction of a share is dropped with no cash, the new instrument having no
+    price yet (#1084 Decisions, 17, 18); a long holding's are tradable from this session.
+    One without `new_instrument_id` or `ratio_new_per_old` is an unsupported event, the
+    caller's (Decisions, 19); a new instrument not in the market is E13."""
+    target = r.effects.new_instrument_id
+    if target is None or target not in inputs.instruments:
+        raise _no_target(inputs, i, chain, r, target)
+    j, ratio = inputs.instruments.index(target), _actions.exact_ratio(r, policy)
+    if ratio is None:  # 5.6.1's removal of the instrument is T3.9b's
+        raise not_built(inputs, "corporate_actions", f"{r.kind} {chain}", inputs.instruments[i],
+                        f"a held {r.kind} without an exact ratio, under [corporate_actions]"
+                        " decimal_ratio = 'exclude_instrument',",
+                        "5.6.1 removes the instrument from the universe, which the loop does"
+                        " not do yet", "5.6.1", ticket="T3.9b")  # fmt: skip
+    had = int(state.qty[j])
+    if (had < 0 < held) or (held < 0 < had):
+        raise not_built(inputs, "corporate_actions", f"{r.kind} {chain}", inputs.instruments[i],
+                        f"a held {r.kind} into {target}, held {'short' if had < 0 else 'long'},",
+                        "a long and a short holding of one name would be one", "5.6.12",
+                        ticket=None)  # fmt: skip
+    qty = _ratios.convert(held, ratio)[0]
+    if not qty:
+        return state
+    columns = {name: getattr(state, name).copy() for name in (
+        "qty", "sellable_qty", "avg_cost", "opened_session")}  # fmt: skip
+    was = float(columns["avg_cost"][j]) * had if had else 0.0
+    columns["avg_cost"][j] = was / (had + qty)  # the new shares' cost is 0 (Decisions, 17)
+    if not had:
+        columns["opened_session"][j] = inputs.session
+    columns["qty"][j] = had + qty
+    columns["sellable_qty"][j] = int(columns["sellable_qty"][j]) + max(qty, 0)
+    state = dataclasses.replace(state, **columns)
+    state, _ = _journal.note(state, "share_change", chain, instrument_idx=j, qty_delta=qty,
+                             session=inputs.session)  # fmt: skip
+    return state
+
+
 def last_price(inputs: SessionInputs, k: int, late: dt.datetime | None) -> float:
     """Instrument `k`'s previous close (5.6.10), or for an event effective at `late` the
     last price before it, as a late event's fraction is paid (#969 Decisions, 2): the
@@ -133,10 +175,11 @@ def _no_target(inputs: SessionInputs, i: int, chain: str, r: Resolution, target:
         what = (f"{r.kind} {chain} of {name}: no previous close of {name} or {target} to pay"
                 " the fraction of a share at")  # fmt: skip
         fix, column = "ask the producer for a close before the effective session", "close"
+    gives = ("a held spin-off gives the new instrument's shares" if r.kind == "spinoff" else
+             "a held merger's holding becomes the new instrument's shares")  # fmt: skip
     return AccountingDataError(
         what=what, where=f"table corporate_actions, key event_id={r.event_id}, column {column}",
-        why="a held merger's holding becomes the new instrument's shares, which the engine"
-            " does not invent (5.6.12)",
+        why=f"{gives}, which the engine does not invent (5.6.12)",
         fix=fix, more="spec 5.6.12; 6.6 E13", layer=f"data — corporate_actions / column {column}",
         subject="corporate_actions",
     )  # fmt: skip

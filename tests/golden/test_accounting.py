@@ -50,7 +50,7 @@ from nexusbt.contracts import (
     ResolvedActions,
     SessionInputs,
 )
-from nexusbt.data import DataConfig, open_snapshot, pay_before_ex_lines
+from nexusbt.data import DataConfig, open_snapshot, pay_before_ex_lines, unvalued_lines
 from nexusbt.data._actions import declared_pay_dates, with_declared_pay_dates
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
@@ -1378,6 +1378,59 @@ def test_G25() -> None:  # noqa: N802 - plan T3.11's name
         " (1 - price_factor), and its price_factor is null",
         "  fix    ask the producer for price_factor, or exclude the security from the universe"
         " before it"]]  # fmt: skip
+
+
+def spun_off(given: dict[str, Any]) -> execution.SimResult:
+    """G-115's run: P held from the close of `holding_at_close_of`, its spinoff into S taking
+    effect at a session's start, each name's closes NaN where it has no bar, no decision."""
+    event, closes = given["event"], given["closes"]
+    days = tuple(dt.date.fromisoformat(row["session"]) for row in closes["P"])
+    bars = {name: {dt.date.fromisoformat(r["session"]): r["close"] for r in rows}
+            for name, rows in closes.items()}  # fmt: skip
+    prices = [[bars[name].get(day, math.nan) for name in ("P", "S")] for day in days]
+    start = dt.datetime.fromisoformat(event["effective"]).replace(tzinfo=dt.UTC)
+    known = start - dt.timedelta(days=30)
+    row = {"event_id": "SP", "instrument_id": event["instrument_id"], "kind": event["kind"],
+           "status": "effective", "ts_effective": start, "ts_announced": known,
+           "ts_terms_available": known, "revision_of": None,
+           "new_instrument_id": event["new_instrument_id"], "ratio_num": event["ratio_num"],
+           "ratio_den": event["ratio_den"],
+           "ratio_new_per_old": event["ratio_num"] / event["ratio_den"]}  # fmt: skip
+    last = dt.datetime.max.replace(tzinfo=dt.UTC)  # None: after the fact, all of it
+    view = dataclasses.replace(
+        week_view(days, ("P", "S"), prices, ()),
+        actions=lambda ts: actions_at([row], ts or last).actions,
+    )
+    held = np.array([given["holding"]["qty"], 0])
+    state = dataclasses.replace(AccountState.start(2, given["cash_minor"]), qty=held,
+                                sellable_qty=held, avg_cost=np.array([5_000.0, np.nan]),
+                                opened_session=np.array([0, -1]))  # fmt: skip
+    return execution.simulate(targets_of({}), view, SimConfig(), state, None)
+
+
+def test_G115() -> None:  # noqa: N802 - plan T3.11's name
+    """G-115 (5.6.12): 25 shares of S from 06-03, valued at 0 until S's first bar on 06-05,
+    nothing made from P's price; then 25 x 8.00, all of it S's `price_pnl` that day (S has
+    no flow, so its bridge line is its value's change); the run's one E30 counts 2 sessions."""
+    case = yaml.safe_load((CASES / "G-115.yaml").read_text(encoding="utf-8"))
+    result = spun_off(case["input"])
+    rows, was = [], 0
+    for day, step in list(zip(case["input"]["closes"]["P"], result.steps, strict=True))[1:]:
+        s_value = int(position_values(step.state.qty, step.mark, 2)[1])
+        rows.append({"session": day["session"], "s_qty": int(step.state.qty[1]),
+                     "s_value_minor": s_value, "s_unvalued": int(not step.mark[1] > 0),
+                     "s_price_pnl_minor": s_value - was,
+                     "nav_decision_minor": step.value_minor,
+                     "nav_economic_minor": step.value_minor})  # nothing after the fact # fmt: skip
+        was = s_value
+    holdings, sessions = result.unvalued
+    rows.append({"run": "counts", "unvalued_holdings": sessions,
+                 "e30": len(unvalued_lines(holdings, sessions))})  # fmt: skip
+    assert rows == case["expected"]
+    assert result.state.avg_cost[1] == 0.0  # S's shares carry no cost (#1084 Decisions, 17)
+    assert unvalued_lines(holdings, sessions) == [
+        "E30 1 spun-off holding was valued at 0 before its first bar, for 2 sessions"
+        " (unvalued_holdings 2)"]  # fmt: skip
 
 
 def test_G24() -> None:  # noqa: N802 - plan T3.11's name
