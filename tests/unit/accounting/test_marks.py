@@ -16,7 +16,6 @@ from nexusbt.accounting._delistings import held_path, settle
 from nexusbt.accounting._marks import MarkStatus, micros, valuation_prices
 from nexusbt.contracts import (
     ActionsAt,
-    CapabilityError,
     DecimalRatioPolicy,
     DelistingPolicy,
     ResolvedActions,
@@ -127,10 +126,13 @@ def test_a_stale_price_without_a_price_factor_stops_where_needed() -> None:
 
 
 def test_the_loops_own_stops_come_before_the_missing_factor() -> None:
-    # A cash merger has no price factor (4.6): held, it is #916's E18; not held, it is no stop.
+    # A cash merger has no price factor (4.6), and asks for none: held on a halted day, the 10
+    # shares become their 1,100 of cash (5.6.12, #1084), nothing left to mark; not held, it
+    # is no stop.
     rows = [event("M", "cash_merger", 1, None, cash_per_share=110.0)]
-    with pytest.raises(CapabilityError, match="a held cash merger"):
-        halted(holding(10), 1, rows, 100.0)
+    merged = halted(holding(10), 1, rows, 100.0)
+    assert (merged.state.qty.tolist(), merged.state.cash_minor, merged.value_minor) == (
+        [0], 1_100, 1_100)  # fmt: skip
     ordered = o.add(holding(0), instrument_idx=0, side=Side.BUY, requested_qty=5,
                     decision_price=100.0, eligible_from_session=1)  # fmt: skip
     result = halted(ordered, 1, rows, 100.0)

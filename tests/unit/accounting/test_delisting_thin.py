@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+from collections import Counter
 from typing import Any
 
 import numpy as np
@@ -402,24 +403,68 @@ def test_held_delisting_not_built_stops(qty: int, row: dict[str, Any], what: str
         step(qty, delistings=(row,))
 
 
-def test_cash_merger_held_E18() -> None:  # noqa: N802 - plan's name
-    with pytest.raises(CapabilityError) as raised:
-        step(100, actions=[merger()])
-    assert str(raised.value) == (
-        "CapabilityError [E18]\n"
-        "  layer  config — corporate_actions cash_merger M\n"
-        "  what   a held cash merger is not built yet\n"
-        "  where  corporate_actions, on cash_merger M of X, read at the session of 2024-04-01\n"
-        "  why    5.6.12 turns the holding into a receivable of q x cash_per_share, and going"
-        " on would keep it at its last price\n"
-        "  fix    end the run before 2024-04-01\n"
-        "  more   spec 5.6.12 and 6.6 E18; ticket T3.11")  # fmt: skip
-    # Its cash not yet published: it still takes effect, and is not passed over.
-    with pytest.raises(CapabilityError, match="a held cash merger"):
+def test_cash_merger_held_becomes_its_consideration() -> None:
+    # 5.6.12: 100 held at Monday's start, 11,000 won a share, no pay date: the holding leaves
+    # in one `terminal_entitlement` row, and its 1,100,000 is cash at (c) of Monday.
+    done = step(100, actions=[merger()]).state
+    assert (done.qty.tolist(), done.cash_minor) == ([0], 1_100_000)
+    kinds = [_journal.KINDS[k] for k in done.journal_kind.tolist()]
+    assert kinds == ["terminal_entitlement", "receivable_paid"]
+    assert (int(done.journal_qty_delta[0]), int(done.journal_amount_minor[0])) == (-100, 1_100_000)
+    assert done.journal_event_chain_id.to_pylist() == ["M", "M"]
+    # a merger's consideration takes no policy id: the manifest counts none (5.6.13)
+    rule = TerminalRule(DelistingPolicy.LO, UnknownInclusionPolicy.CONSERVATIVE)
+    assert _delistings.policy_sources(done, (), rule) == (Counter(), Counter())
+    # A pay date two sessions on: a receivable until then, out of cash, in the economic value.
+    owed = step(100, actions=[merger(pay_date=DAYS[MONDAY + 2])]).state
+    assert (owed.cash_minor, owed.receivable_amount_minor.tolist()) == (0, [1_100_000])
+    assert owed.receivable_pay_session.tolist() == [MONDAY + 2]
+
+
+def test_cash_merger_first_known_late_books_the_holding_then() -> None:
+    # #1084 Decisions, 8 (5.3.3a (10)): 100 held at Monday's start, a cash merger effective
+    # then and first known an hour later: at Tuesday's start the 100 leave and 1,100,000 is
+    # booked, paid at (c) of Tuesday with no pay date.
+    done = step(100, 3, actions=[late_merger()], held_at={1: 100, MONDAY: 100}).state
+    assert (done.qty.tolist(), done.cash_minor) == ([0], 1_100_000)
+    kinds = [_journal.KINDS[k] for k in done.journal_kind.tolist()]
+    assert (kinds, done.journal_session.tolist()) == (
+        ["terminal_entitlement", "receivable_paid"], [3, 3])  # fmt: skip
+
+
+def test_cash_merger_held_stops() -> None:
+    # No cash_per_share: E13, no amount assumed and no waiting state (Decisions, 9).
+    with pytest.raises(AccountingDataError) as missing:
         step(100, actions=[merger(ts_terms_available=OPEN[4], cash_per_share=None)])
-    # First known after its effective session: held then, sold since, E18 too.
-    with pytest.raises(CapabilityError, match="a held cash merger"):
+    assert str(missing.value).splitlines() == [
+        "AccountingDataError [E13] corporate_actions",
+        "  layer  data — corporate_actions / column cash_per_share",
+        "  what   cash_merger M of X: cash_per_share is null on a held name",
+        "  where  table corporate_actions, key event_id=M, column cash_per_share",
+        "  why    a held cash merger's consideration is q x cash_per_share, and the engine"
+        " assumes no amount for it (5.6.1, 5.6.12)",
+        "  fix    ask the producer for cash_per_share, or end the run before 2024-04-01",
+        "  more   spec 5.6.1 and 5.6.12; 6.6 E13"]  # fmt: skip
+    # First known after its effective session, held then and sold since: E18, not chosen.
+    with pytest.raises(CapabilityError) as late:
         step(0, 3, actions=[late_merger()], held_at={1: 100, MONDAY: 100})
+    assert str(late.value).splitlines()[2:7] == [
+        "  what   a held cash merger read after its effective session, traded since, is not"
+        " built yet",
+        "  where  corporate_actions, on cash_merger M of X, read at the session of 2024-04-02",
+        "  why    5.3.3a (10) books the holding at its start, and the shares traded since have"
+        " no consideration to take",
+        "  fix    end the run before 2024-04-02",
+        "  more   spec 5.6.12 and 6.6 E18"]  # fmt: skip
+    # Paid in another currency than the sleeve's: E18, naming no ticket (Decisions, 10).
+    with pytest.raises(CapabilityError) as other:
+        step(100, actions=[merger(currency="USD")])
+    assert str(other.value).splitlines()[2:7] == [
+        "  what   a held cash merger paid in USD, not KRW, is not built yet",
+        "  where  corporate_actions, on cash_merger M of X, read at the session of 2024-04-01",
+        "  why    its cash would be booked in the sleeve's currency without a rate",
+        "  fix    end the run before 2024-04-01",
+        "  more   spec 5.6.12 and 6.6 E18"]  # fmt: skip
 
 
 def test_cash_merger_not_held_does_not_stop() -> None:
