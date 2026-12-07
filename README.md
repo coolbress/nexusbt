@@ -69,8 +69,8 @@ universe a run may stop partway, usually with error `E13`: a stock you hold is
 delisted, its exit value is `unobserved`, and the default `[delisting] policy`
 has no value for it. Choose `policy = "lo"` (the low end of its range; with no
 range, the holding is lost) or `policy = "hi"` (the high end; with no range, it
-keeps its last price) under `[delisting]` in `nexusbt.toml` to run it. It can also stop with `E18` on a revised dividend,
-or with a Python traceback where an exit value is published late
+keeps its last price) under `[delisting]` in `nexusbt.toml` to run it. It can
+also stop with `E18` on a revised dividend, or with a Python traceback where an exit value is published late
 ([#1052](https://github.com/coolbress/nexusbt/issues/1052)).
 
 ### Next steps
