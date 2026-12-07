@@ -34,6 +34,7 @@ from nexusbt.accounting import (
 )
 from nexusbt.contracts import (
     AccountingDataError,
+    ActionsAt,
     BonusSharesTradablePolicy,
     OrderTypePolicy,
     Phase,
@@ -190,31 +191,30 @@ def _cancel_orders(state: AccountState, i: int, reason: str) -> Made:
 
 
 def _stock_mergers(state: AccountState, session: SessionInputs, held: _state.I64,
-                   config: SimConfig) -> Made:  # fmt: skip
-    """5.6.12's stock merger taking effect at this session's start: a long holding becomes the
-    new instrument's shares (`_mergers.merge_for_shares`), and the name's live orders are
-    `CANCELLED(merged)`. A short holding, and a merger first known after its effective
-    session on a name held then, stop with E18 until #1084 builds them (Decisions, 12)."""
-    now, before = session.actions, session.before
+                   config: SimConfig, now: ActionsAt, before: ActionsAt) -> Made:  # fmt: skip
+    """5.6.12's stock and mixed mergers taking effect at this session's start, `now` and
+    `before` the resolver then and at the previous start: a holding becomes the new
+    instrument's shares (`_mergers.merge_for_shares`), and the name's live orders are
+    `CANCELLED(merged)`. A merger first known after its effective session on a name held then
+    stops with E18 until #1084 builds it (Decisions, 12), and a mixed merger's cash owed by a
+    short holding with E18, a short's obligation at an exit being M4's."""
     events: list[OrderEvent] = []
-    if now is None or before is None:
-        return state, events
     for chain_id, r in _dividends.taking_effect(now, before, _mergers.SHARE_KINDS):
-        if r.instrument_id not in session.instruments or r.ts_effective is None:
-            raise AssertionError(f"{chain_id}: {r.instrument_id} is not in the market block")
-        i = session.instruments.index(r.instrument_id)
-        late = r.ts_effective <= before.ts_open
-        if late and _held_through(state, session, held, i, r.ts_effective) is not False:
-            what = "read after its effective session"
-        elif held[i] < 0:
-            what = "of a short holding"
-        else:
-            what = ""
-        if what:
+        i = session.instruments.index(r.instrument_id)  # in effect: in the block, dated
+        effective = r.ts_effective or now.ts_open
+        late = effective <= before.ts_open
+        if late and _held_through(state, session, held, i, effective) is not False:
             raise _delistings.not_built(
                 session, "corporate_actions", f"{r.kind} {chain_id}", r.instrument_id,
-                f"a held {r.kind} {what}", "5.6.12 turns the holding into the new instrument's"
-                " shares, and going on would keep it at its last price", "5.6.12")  # fmt: skip
+                f"a held {r.kind} read after its effective session", "5.6.12 turns the holding"
+                " into the new instrument's shares, and going on would keep it at its last"
+                " price", "5.6.12")  # fmt: skip
+        if held[i] < 0 and r.kind == "mixed_merger":
+            raise _delistings.not_built(
+                session, "corporate_actions", f"{r.kind} {chain_id}", r.instrument_id,
+                f"a held {r.kind} of a short holding", "a short owes the merger's cash per"
+                " share, an obligation at an exit the engine does not book yet", "5.6.12",
+                ticket=None)  # fmt: skip
         if held[i]:
             state = _mergers.merge_for_shares(state, session, i, chain_id, r,
                                               config.decimal_ratio)  # fmt: skip
@@ -525,7 +525,8 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
                   _dividends.taking_effect(session.actions, session.before)
                   if chain_id not in followed]  # fmt: skip
         state, events = _cash_mergers(state, session, held)
-        state, merged = _stock_mergers(state, session, held, config)
+        state, merged = _stock_mergers(state, session, held, config, session.actions,
+                                       session.before)  # fmt: skip
         events += merged
         # booked by `_dividends`, `_cash_mergers` and `_stock_mergers`
         handled = {*_dividends.CASH_KINDS, "cash_merger", *_mergers.SHARE_KINDS}

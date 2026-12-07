@@ -2253,7 +2253,7 @@ runs/<run_id>/
 | `dividend_short` | `distributions`, negative: the obligation's row in place of `dividend_entitlement` | 5.6.9, 5.6.11 |
 | `dividend_tax` | `taxes`, negative: the withholding of a `dividend_entitlement`, whose gross amount stays in `distributions` | #921 Decisions, 6 |
 | `cash_in_lieu` | `distributions` | 5.6.9, 5.6.10 |
-| `terminal_entitlement` | `distributions`: a delisting's terminal amount, and a `cash_merger`'s consideration (5.6.12), written as this kind and not as `receivable_booked`, as the holding leaves `price_pnl`; its `qty_delta` is the holding that leaves, negative, so that positions are rebuilt from the rows | #921 |
+| `terminal_entitlement` | `distributions`: a delisting's terminal amount, a `cash_merger`'s consideration and a `mixed_merger`'s cash (5.6.12; the new instrument's shares are a `share_change` of the same chain, #1084 Decisions, 14), written as this kind and not as `receivable_booked`, as the holding leaves `price_pnl`; its `qty_delta` is the holding that leaves, negative, so that positions are rebuilt from the rows | #921 |
 | `approximated` | `distributions`: the cash of `cash_at_adjustment` | #921 |
 | `action_correction` | `action_corrections` | 5.6.9, 5.3.3a (7) |
 | `borrow_fee`, `short_rebate`, `cash_interest`, `margin_interest` | `financing` | 5.6.3 (0), 5.6.7a |

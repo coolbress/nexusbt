@@ -87,8 +87,10 @@ def decimal_column(kind: str, share_factor: float | None,
     where the row has none, for a split-type kind, `ratio_new_per_old`, to which a stock
     dividend or a bonus issue adds the old share. Another kind's ratio is 5.6.12's. A cell
     the row leaves null is given as None, never as NaN, which would count as a decimal."""
-    if kind == "stock_merger":  # the new shares for one old (5.6.12); its share_factor ends
-        return ratio_new_per_old, False  # the old holding (5.6.10's q_e), no ratio
+    # A merger's: the new shares for one old (5.6.12); its share_factor ends the old holding
+    # (5.6.10's q_e) and is no ratio.
+    if kind in ("stock_merger", "mixed_merger"):
+        return ratio_new_per_old, False
     if kind not in SPLIT_TYPE:
         raise NotImplementedError(f"the decimal ratio of a {kind}: 5.6.12")
     if share_factor is not None:

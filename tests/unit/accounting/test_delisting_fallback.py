@@ -21,6 +21,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from nexusbt.accounting import AccountState
+from nexusbt.accounting._journal import KINDS
 from nexusbt.contracts import (
     AccountingDataError,
     ActionsAt,
@@ -206,10 +207,13 @@ def merge(
     prev: tuple[float, float] = (900.0, 3_000.0),
     config: SimConfig | None = None,
     late: bool = False,
+    b: int = 0,
+    cash: int = 0,
     **terms: Any,
 ) -> StepResult:
-    """Monday's start with `qty` shares of A, whose stock merger into B, 1 new share for 3
-    old, takes effect then (first known an hour after, with `late`, and read on Tuesday)."""
+    """Monday's start with `qty` shares of A, `b` of B and `cash`, A's stock merger into B,
+    1 new share for 3 old, taking effect then (first known an hour after, with `late`, and
+    read on Tuesday); `terms` the event row's other cells."""
     known = MONDAY + dt.timedelta(hours=1) if late else MONDAY - dt.timedelta(days=30)
     row = {"event_id": "M", "instrument_id": "A", "kind": "stock_merger", "status": "effective",
            "ts_effective": MONDAY, "ts_announced": known, "ts_terms_available": known,
@@ -222,9 +226,10 @@ def merge(
     def at(n: int) -> ActionsAt:
         return ActionsAt(opens[n], ResolvedActions(resolve(table, opens[n]).chains))
 
-    shares = np.array([qty, 0])
-    state = dataclasses.replace(AccountState.start(2, 0), qty=shares, sellable_qty=shares,
-                                avg_cost=np.array([800.0, np.nan]))  # fmt: skip
+    shares = np.array([qty, b])
+    state = dataclasses.replace(AccountState.start(2, cash), qty=shares,
+                                sellable_qty=np.maximum(shares, 0),
+                                avg_cost=np.array([800.0, 3_000.0 if b else np.nan]))  # fmt: skip
     bar = np.array([1_000.0, 3_000.0])
     starts = ((0, opens[0], shares), (1, opens[1], shares)) if late else ()
     inputs = SessionInputs(day, bar, bar, bar, np.ones(2, np.int64), 0, actions=at(day),
@@ -246,6 +251,39 @@ def test_merger_exact_ratio() -> None:
     assert read.cash_minor == round(Fraction(0.3333 * 300 - 99) * 3_000)  # 0.99 of a share
 
 
+def journal(state: AccountState) -> list[tuple[str, int, int, int]]:
+    """The journal's rows: kind, instrument, quantity change and amount."""
+    return list(zip([KINDS[k] for k in state.journal_kind.tolist()],
+                    state.journal_instrument_idx.tolist(), state.journal_qty_delta.tolist(),
+                    state.journal_amount_minor.tolist(), strict=True))  # fmt: skip
+
+
+def test_mixed_merger_cash_and_shares() -> None:
+    # 5.6.12 (#1084 Decisions, 14): 301 shares of A, 1 of B and 500 won for each share of A:
+    # the 150,500 won a `terminal_entitlement` carrying the 301 shares that leave, paid at
+    # this session's (c) with no later pay date; 100 of B; 1/3 of B at 3,000, 1,000 won.
+    s = merge(301, kind="mixed_merger", cash_per_share=500.0).state
+    assert (s.qty.tolist(), s.sellable_qty.tolist(), s.cash_minor) == ([0, 100], [0, 100],
+                                                                       151_500)  # fmt: skip
+    assert journal(s)[:3] == [
+        ("terminal_entitlement", 0, -301, 150_500),
+        ("share_change", 1, 100, 0),
+        ("cash_in_lieu", 1, 0, 1_000),
+    ]
+    assert s.avg_cost[1] * 100 == pytest.approx(301 * 800.0)  # the holding's whole cost
+
+
+def test_short_stock_merger() -> None:
+    # 5.6.12: a short holding becomes the new name's short, `sign(q) x ((|q| x num) div den)`,
+    # none of it sellable; the short pays its fraction, 1/3 of 3,000.
+    s = merge(-301, cash=10_000).state
+    assert (s.qty.tolist(), s.sellable_qty.tolist(), s.cash_minor) == ([0, -100], [0, 0],
+                                                                       9_000)  # fmt: skip
+    assert journal(s) == [("share_change", 0, 301, 0), ("share_change", 1, -100, 0),
+                          ("cash_in_lieu", 1, 0, -1_000)]  # fmt: skip
+    assert s.avg_cost[1] == pytest.approx(301 * 800.0 / 100)
+
+
 def test_merger_stops() -> None:
     # 5.6.12: a new instrument that is not one of the market's is E13, as is a fraction with
     # no previous close of either name to be paid at.
@@ -261,10 +299,40 @@ def test_merger_stops() -> None:
         "  more   spec 5.6.12; 6.6 E13"]  # fmt: skip
     with pytest.raises(AccountingDataError, match="no previous close of A or B to pay"):
         merge(301, prev=(math.nan, math.nan))
-    # A short holding, and a merger first known after it took effect, wait for the next
-    # pull request (#1084 Decisions, 12): E18.
-    with pytest.raises(CapabilityError, match="a held stock_merger of a short holding"):
-        merge(-300)
+    # Into a name held the other way: a long and a short of one name would be one (E18).
+    with pytest.raises(CapabilityError) as into:
+        merge(300, b=-10)
+    assert str(into.value).splitlines()[2:7:4] == [
+        "  what   a held stock_merger into B, held short, is not built yet",
+        "  more   spec 5.6.12 and 6.6 E18"]  # fmt: skip
+    with pytest.raises(CapabilityError, match="a held stock_merger into B, held long,"):
+        merge(-300, b=10)
+    # A short's fraction paid beyond the cash: 5.6.7 does not name it a mandatory obligation.
+    with pytest.raises(CapabilityError) as beyond:
+        merge(-301)
+    assert str(beyond.value).splitlines()[2:7:4] == [
+        "  what   a held stock_merger of a short holding whose fraction's cash is more than the"
+        " cash, is not built yet",
+        "  more   spec 5.6.7 and 6.6 E18"]  # fmt: skip
+    # A mixed merger's cash owed by a short: an obligation at an exit, not booked yet.
+    with pytest.raises(CapabilityError) as owed:
+        merge(-300, cash=10_000, kind="mixed_merger", cash_per_share=500.0)
+    assert str(owed.value).splitlines()[2:7:2] == [
+        "  what   a held mixed_merger of a short holding is not built yet",
+        "  why    a short owes the merger's cash per share, an obligation at an exit the"
+        " engine does not book yet",
+        "  more   spec 5.6.12 and 6.6 E18"]  # fmt: skip
+    # A mixed merger with no cash per share: E13, as a cash merger's (5.6.1).
+    with pytest.raises(AccountingDataError) as null:
+        merge(300, kind="mixed_merger", cash_per_share=None)
+    assert str(null.value).splitlines()[2:5:2] == [
+        "  what   mixed_merger M of A: cash_per_share is null on a held name",
+        "  why    a held mixed merger's cash is q x cash_per_share, and the engine assumes no"
+        " amount for it (5.6.1, 5.6.12)"]  # fmt: skip
+    # Into a name held long: its shares and cost are added to.
+    added = merge(300, b=10).state
+    assert added.qty.tolist() == [0, 110]
+    assert added.avg_cost[1] * 110 == pytest.approx(300 * 800.0 + 10 * 3_000.0)
     with pytest.raises(CapabilityError) as late:
         merge(300, late=True)
     assert str(late.value).splitlines()[2:7] == [

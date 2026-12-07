@@ -1,6 +1,6 @@
-"""Spec 5.6.12's stock merger: at the start of its effective session a holding of the old
-instrument becomes the new instrument's whole shares by the exact ratio, and the fraction of a
-share left is cash (#1084)."""
+"""Spec 5.6.12's stock and mixed mergers: at the start of the effective session a holding of
+the old instrument becomes the new instrument's whole shares by the exact ratio, the fraction
+of a share left is cash, and a mixed merger's cash per share is the holding's too (#1084)."""
 
 from __future__ import annotations
 
@@ -11,22 +11,24 @@ from fractions import Fraction
 import numpy as np
 
 from nexusbt.accounting import _actions, _journal, _ratios, _state
-from nexusbt.accounting._delistings import not_built
+from nexusbt.accounting._delistings import merger_cash, not_built
 from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import AccountingDataError, DecimalRatioPolicy, Resolution, SessionInputs
 
 #: The merger kinds whose consideration is the new instrument's shares (4.6).
-SHARE_KINDS = ("stock_merger",)
+SHARE_KINDS = ("stock_merger", "mixed_merger")
 
 
 def merge_for_shares(state: AccountState, inputs: SessionInputs, i: int, chain: str,
                      r: Resolution, policy: DecimalRatioPolicy) -> AccountState:  # fmt: skip
-    """A long holding of `i` at the start of `r`'s effective session, `r` a stock merger: it
-    leaves (a `share_change` row), the new instrument gains `(q x num) div den` shares,
-    tradable from this session (#1084 Decisions, 13; a `share_change` row of the same chain),
-    with the holding's total cost, and the fraction left is a `cash_in_lieu` row at the new
-    instrument's previous close, or where it has none the old one's by the ratio (Decisions,
-    15). A new instrument not in the market's instruments is E13 (5.6.12)."""
+    """A holding `q` of `i` at the start of `r`'s effective session, `r` a stock or mixed
+    merger: it leaves (a `share_change` row, or a mixed merger's `terminal_entitlement` row
+    of its cash `q x cash_per_share`, #1084 Decisions, 14), the new instrument gains
+    `sign(q) x ((|q| x num) div den)` shares, a long holding's tradable from this session
+    (Decisions, 13; a `share_change` row of the same chain), with the holding's total cost,
+    and the fraction left is a `cash_in_lieu` row at the new instrument's previous close, or
+    where it has none the old one's by the ratio (Decisions, 15), a short paying it. A new
+    instrument not in the market's instruments is E13 (5.6.12)."""
     effects, held = r.effects, int(state.qty[i])
     target = effects.new_instrument_id
     if target is None or target not in inputs.instruments:
@@ -40,9 +42,10 @@ def merge_for_shares(state: AccountState, inputs: SessionInputs, i: int, chain: 
                         " decimal_ratio = 'exclude_instrument',",
                         "5.6.1 removes the instrument from the universe, which the loop does"
                         " not do yet", "5.6.1", ticket="T3.9b")  # fmt: skip
-    if state.qty[j] < 0:
+    if (state.qty[j] < 0 < held) or (held < 0 < state.qty[j]):
+        side = "short" if state.qty[j] < 0 else "long"
         raise not_built(inputs, "corporate_actions", event, inputs.instruments[i],
-                        f"a held {r.kind} into {target}, held short,",
+                        f"a held {r.kind} into {target}, held {side},",
                         "a long and a short holding of one name would be one", "5.6.12",
                         ticket=None)  # fmt: skip
     qty, fraction = _ratios.convert(held, ratio)
@@ -55,6 +58,11 @@ def merge_for_shares(state: AccountState, inputs: SessionInputs, i: int, chain: 
             raise _no_target(inputs, i, chain, r, target, priced=False)
         unrounded = _ratios.cash_in_lieu(held, fraction, by, price, inputs.minor_unit)
         paid = float(_state.round_minor(np.array([unrounded]))[0])
+    if _state.book(state.cash_minor, int(paid))[1]:  # 5.6.7's obligations do not name it
+        raise not_built(inputs, "corporate_actions", event, inputs.instruments[i],
+                        f"a held {r.kind} of a short holding whose fraction's cash is more than"
+                        " the cash,", "5.6.7's list of mandatory obligations does not name a"
+                        " fraction's cash", "5.6.7", ticket=None)  # fmt: skip
     cost = float(state.avg_cost[i]) * held
     columns = {name: getattr(state, name).copy() for name in (
         "qty", "sellable_qty", "locked_until_session", "avg_cost", "high_water_close",
@@ -70,15 +78,18 @@ def merge_for_shares(state: AccountState, inputs: SessionInputs, i: int, chain: 
                 float(Fraction(high) / ratio) if math.isfinite(high) else np.nan
             )
         columns["qty"][j] = had + qty
-        columns["sellable_qty"][j] = int(columns["sellable_qty"][j]) + qty  # Decisions, 13
+        columns["sellable_qty"][j] = int(columns["sellable_qty"][j]) + max(qty, 0)  # Decisions, 13
     gone = {"qty": 0, "sellable_qty": 0, "locked_until_session": -1, "avg_cost": np.nan,
             "high_water_close": np.nan, "opened_session": -1}  # fmt: skip
     for name, value in gone.items():
         columns[name][i] = value
     state = dataclasses.replace(state, cash_minor=state.cash_minor + int(paid), **columns)
     at = {"session": inputs.session}
-    state, _ = _journal.note(state, "share_change", chain, instrument_idx=i, qty_delta=-held,
-                             **at)  # fmt: skip
+    if r.kind == "mixed_merger":  # its cash carries the holding that leaves (Decisions, 14)
+        state = merger_cash(state, inputs, i, chain, r, held)
+    else:
+        state, _ = _journal.note(state, "share_change", chain, instrument_idx=i,
+                                 qty_delta=-held, **at)  # fmt: skip
     if qty:
         state, _ = _journal.note(state, "share_change", chain, instrument_idx=j, qty_delta=qty,
                                  **at)  # fmt: skip

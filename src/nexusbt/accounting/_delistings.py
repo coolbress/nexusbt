@@ -260,33 +260,42 @@ def merge_for_cash(state: AccountState, inputs: SessionInputs, i: int, chain: st
     holding at its effective start: the holding removed and its consideration
     `q x cash_per_share` one `terminal_entitlement` row (5.9.1's table), a receivable paid at
     the later of this session and the pay date's, so at (c) of this one without a later pay
-    date, as a delisting's terminal amount is (5.6.13). No `cash_per_share`: E13, no amount
-    assumed (5.6.1; #1084 Decisions, 9); cash in another currency than the sleeve's: E18."""
-    held, effects, name = int(state.qty[i]), r.effects, inputs.instruments[i]
+    date, as a delisting's terminal amount is (5.6.13)."""
+    return merger_cash(_removed(state, i), inputs, i, chain, r, int(state.qty[i]))
+
+
+def merger_cash(state: AccountState, inputs: SessionInputs, i: int, chain: str,
+                r: Resolution, held: int) -> AccountState:  # fmt: skip
+    """Merger `r`'s cash `held x cash_per_share` on `held` shares of `i`, which leave: a
+    `terminal_entitlement` row whose `qty_delta` is `-held`, and its receivable (5.6.12,
+    5.9.1; #1084 Decisions, 14). No `cash_per_share`: E13, no amount assumed (5.6.1;
+    Decisions, 9); cash in another currency than the sleeve's: E18."""
+    effects, name, merger = r.effects, inputs.instruments[i], str(r.kind).replace("_", " ")
+    what = "consideration" if r.kind == "cash_merger" else "cash"
     if effects.cash_per_share is None:  # 5.6.1: a missing cash_per_share stays E13 (Decisions, 9)
         day = str(inputs.calendar[inputs.session]) if inputs.calendar else f"{inputs.session}"
         raise AccountingDataError(
-            what=f"cash_merger {chain} of {name}: cash_per_share is null on a held name",
+            what=f"{r.kind} {chain} of {name}: cash_per_share is null on a held name",
             where=f"table corporate_actions, key event_id={r.event_id}, column cash_per_share",
-            why="a held cash merger's consideration is q x cash_per_share, and the engine"
+            why=f"a held {merger}'s {what} is q x cash_per_share, and the engine"
                 " assumes no amount for it (5.6.1, 5.6.12)",
             fix=f"ask the producer for cash_per_share, or end the run before {day}",
             more="spec 5.6.1 and 5.6.12; 6.6 E13",
             layer="data — corporate_actions / column cash_per_share", subject="corporate_actions",
         )  # fmt: skip
     if effects.currency is not None and effects.currency != inputs.currency:
-        raise not_built(inputs, "corporate_actions", f"cash_merger {chain}", name,
-                        f"a held cash merger paid in {effects.currency}, not {inputs.currency},",
+        raise not_built(inputs, "corporate_actions", f"{r.kind} {chain}", name,
+                        f"a held {merger} paid in {effects.currency}, not {inputs.currency},",
                         "its cash would be booked in the sleeve's currency without a rate",
                         "5.6.12", ticket=None)  # fmt: skip
     unrounded = held * effects.cash_per_share * 10.0**inputs.minor_unit
     minor = int(_state.round_minor(np.array([unrounded]))[0])
     opened = inputs.actions.ts_open if inputs.actions is not None else None
     if opened is None:
-        raise AssertionError("a cash merger at a session without its start")
+        raise AssertionError("a merger at a session without its start")
     micros = (opened - _EPOCH) // dt.timedelta(microseconds=1)
     state, row_at = _journal.note(
-        _removed(state, i), "terminal_entitlement", chain, session=inputs.session,
+        state, "terminal_entitlement", chain, session=inputs.session,
         instrument_idx=i, amount_minor=minor, unrounded=unrounded, qty_delta=-held,
         ts_known=micros)  # fmt: skip
     row = {"pay_date": effects.pay_date}
