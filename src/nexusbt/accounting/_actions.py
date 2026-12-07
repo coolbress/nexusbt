@@ -82,7 +82,7 @@ def exact_ratio(r: Resolution, policy: DecimalRatioPolicy) -> Fraction | None:
     effects, kind = r.effects, r.kind or ""
     decimal, plus = _ratios.decimal_column(kind, r.share_factor_column, effects.ratio_new_per_old)
     if effects.ratio_num is None and decimal is None:  # no quantity to change, or none given
-        raise NotImplementedError(f"a {kind} without a ratio in the loop: T3.9b, T3.11")
+        raise NotImplementedError(f"a {kind} without a ratio in the loop: T3.9b")
     return _ratios.event_ratio(r.event_id or r.chain_id, effects.ratio_num, effects.ratio_den,
                                decimal, policy, plus_one=plus).ratio  # fmt: skip
 

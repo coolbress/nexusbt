@@ -204,7 +204,10 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
     if held == 0:
         return state
     if held < 0:
-        raise NotImplementedError("a delisting of a short holding: 5.6.13's obligation")
+        raise not_built(inputs, "delistings", f"delisting {row['delisting_id']}",
+                        inputs.instruments[i], "a held delisting of a short holding",
+                        "a short owes the terminal amount, an obligation at an exit the engine"
+                        " does not book yet", "5.6.13", ticket=None)  # fmt: skip
     if (event := row.get("handled_by_event_id")) is not None:  # TDS 5.13: no terminal value
         key, name = row.get("delisting_id"), inputs.instruments[i]  # its merger ended none
         raise AccountingDataError(
