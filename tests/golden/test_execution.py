@@ -404,9 +404,11 @@ def test_G31() -> None:  # noqa: N802 - plan T3.5a's name
 
 def test_G129_close_not_positive_blocks_the_close_sell() -> None:  # noqa: N802 - #901's name
     """G-129 (a): a market `at=close` sell due on a traded day whose close is 0.00 is
-    `blocked(close_not_positive)`, the holding is valued at the stale 10.00, and the sell fills
-    at day 4's close of 9.00. The 100 held are bought in this test at day 2's close of 10.00,
-    decided at day 1's; the case's other rows of (a) are the read's and the first screen's."""
+    `blocked(close_not_positive)` and the sell fills at day 4's close of 9.00. The 100 held are
+    bought in this test at day 2's close of 10.00, decided at day 1's. Day 3's valuation price
+    is given as the stale 10.00 (5.6.3 (6), which `_marks` computes and its own tests check), so
+    the value row checks only that the block leaves the holding; the case's other rows of (a)
+    are the read's and the first screen's."""
     case = yaml.safe_load((CASES / "G-129.yaml").read_text(encoding="utf-8"))
     part = case["input"]["a"]
     assert (part["holding"], part["order"]) == ({"qty": 100}, {
