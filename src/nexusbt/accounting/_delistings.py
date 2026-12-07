@@ -11,7 +11,7 @@ import math
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from fractions import Fraction
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pyarrow as pa
@@ -21,6 +21,7 @@ from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import (
     ID_COLUMN,
     AccountingDataError,
+    ActionsAt,
     CapabilityError,
     DecimalRatioPolicy,
     HeldPath,
@@ -204,8 +205,19 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
         return state
     if held < 0:
         raise NotImplementedError("a delisting of a short holding: 5.6.13's obligation")
-    if row.get("handled_by_event_id") is not None:  # TDS 5.13: no terminal value then
-        raise NotImplementedError("a held delisting that a corporate action handles: T3.11")
+    if (event := row.get("handled_by_event_id")) is not None:  # TDS 5.13: no terminal value
+        key, name = row.get("delisting_id"), inputs.instruments[i]  # its merger ended none
+        raise AccountingDataError(
+            what=f"delisting {key}: handled by corporate action {event}, but {name} is still"
+                 " held at its exit",
+            where=f"table delistings, key delisting_id={key}, column handled_by_event_id",
+            why="an exit a corporate action handles takes no terminal value, and that action"
+                " took no effect on the holding by then (5.6.12, TDS 5.13)",
+            fix=f"ask the producer for corporate action {event}, effective by the exit, or"
+                " for the row without handled_by_event_id",
+            more="spec 5.6.12; TDS 5.13; 6.6 E13",
+            layer="data — delistings / column handled_by_event_id", subject="delistings",
+        )  # fmt: skip
     # (c), a policy's value, reads no inclusion flag: `last_price`'s and an exit not observed
     reads_flag = row["exit_value_status"] == "observed" and rule.policy != "last_price"
     if not (math.isfinite(row["ref_price"]) and row["ref_price"] > 0):
@@ -290,9 +302,7 @@ def merger_cash(state: AccountState, inputs: SessionInputs, i: int, chain: str,
                         "5.6.12", ticket=None)  # fmt: skip
     unrounded = held * effects.cash_per_share * 10.0**inputs.minor_unit
     minor = int(_state.round_minor(np.array([unrounded]))[0])
-    opened = inputs.actions.ts_open if inputs.actions is not None else None
-    if opened is None:
-        raise AssertionError("a merger at a session without its start")
+    opened = cast("ActionsAt", inputs.actions).ts_open  # the merger is the resolver's
     micros = (opened - _EPOCH) // dt.timedelta(microseconds=1)
     state, row_at = _journal.note(
         state, "terminal_entitlement", chain, session=inputs.session,

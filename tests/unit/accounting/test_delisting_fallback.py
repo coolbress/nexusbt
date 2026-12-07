@@ -209,6 +209,7 @@ def merge(
     late: bool = False,
     b: int = 0,
     cash: int = 0,
+    held_then: int | None = None,
     **terms: Any,
 ) -> StepResult:
     """Monday's start with `qty` shares of A, `b` of B and `cash`, A's stock merger into B,
@@ -231,11 +232,16 @@ def merge(
                                 sellable_qty=np.maximum(shares, 0),
                                 avg_cost=np.array([800.0, 3_000.0 if b else np.nan]))  # fmt: skip
     bar = np.array([1_000.0, 3_000.0])
-    starts = ((0, opens[0], shares), (1, opens[1], shares)) if late else ()
+    # late: Friday's and Monday's starts (none with `held_then` -1), and Friday's prices,
+    # 950 and 2,800
+    then = np.array([qty if held_then is None else held_then, b])
+    starts = ((0, opens[0], then), (1, opens[1], then)) if late and held_then != -1 else ()
+    friday = np.array([950.0, 2_800.0])
     inputs = SessionInputs(day, bar, bar, bar, np.ones(2, np.int64), 0, actions=at(day),
                            before=at(day - 1), instruments=("A", "B"), prev_mark=np.array(prev),
                            calendar=tuple(d.date() for d in opens), currency="KRW",
-                           held_at_starts=starts)  # fmt: skip
+                           held_at_starts=starts,
+                           past_prices=((0, friday, friday),) if late else ())  # fmt: skip
     return step_session(state, inputs, config or SimConfig())
 
 
@@ -282,6 +288,20 @@ def test_short_stock_merger() -> None:
     assert journal(s) == [("share_change", 0, 301, 0), ("share_change", 1, -100, 0),
                           ("cash_in_lieu", 1, 0, -1_000)]  # fmt: skip
     assert s.avg_cost[1] == pytest.approx(301 * 800.0 / 100)
+
+
+def test_merger_first_known_late() -> None:
+    # 5.3.3a (10), #1084 Decisions, 12: first known on Monday after its start and read on
+    # Tuesday, the holding at Monday's start is converted, 301 shares into 100 of B, and the
+    # 1/3 of a share is paid at Friday's valuation price of B, 2,800: 933.33, 933 won.
+    s = merge(301, late=True).state
+    assert (s.qty.tolist(), s.cash_minor) == ([0, 100], 933)
+    # A mixed one too: its 500 won a share, 150,500, and the fraction.
+    mixed = merge(301, late=True, kind="mixed_merger", cash_per_share=500.0).state
+    assert (mixed.qty.tolist(), mixed.cash_minor) == ([0, 100], 151_433)
+    # Without the holding at Monday's start, the loop cannot book it (E18).
+    with pytest.raises(CapabilityError, match="without the holding at its start,"):
+        merge(301, late=True, held_then=-1)
 
 
 def test_merger_stops() -> None:
@@ -333,15 +353,17 @@ def test_merger_stops() -> None:
     added = merge(300, b=10).state
     assert added.qty.tolist() == [0, 110]
     assert added.avg_cost[1] * 110 == pytest.approx(300 * 800.0 + 10 * 3_000.0)
+    # First known late, the name traded since: the shares traded have no new shares (E18).
     with pytest.raises(CapabilityError) as late:
-        merge(300, late=True)
+        merge(300, late=True, held_then=200)
     assert str(late.value).splitlines()[2:7] == [
-        "  what   a held stock_merger read after its effective session is not built yet",
+        "  what   a held stock_merger read after its effective session, traded since, is not"
+        " built yet",
         "  where  corporate_actions, on stock_merger M of A, read at the session of 2024-04-02",
-        "  why    5.6.12 turns the holding into the new instrument's shares, and going on would"
-        " keep it at its last price",
+        "  why    5.3.3a (10) books the holding at its start, and the shares traded since have no"
+        " new shares to take",
         "  fix    end the run before 2024-04-02",
-        "  more   spec 5.6.12 and 6.6 E18; ticket T3.11"]  # fmt: skip
+        "  more   spec 5.6.12 and 6.6 E18"]  # fmt: skip
     # Under `exclude_instrument`, no exact ratio: 5.6.1's removal is T3.9b's.
     with pytest.raises(CapabilityError, match="without an exact ratio"):
         merge(300, ratio_num=None, ratio_den=None)

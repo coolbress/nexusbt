@@ -195,20 +195,31 @@ def _stock_mergers(state: AccountState, session: SessionInputs, held: _state.I64
     """5.6.12's stock and mixed mergers taking effect at this session's start, `now` and
     `before` the resolver then and at the previous start: a holding becomes the new
     instrument's shares (`_mergers.merge_for_shares`), and the name's live orders are
-    `CANCELLED(merged)`. A merger first known after its effective session on a name held then
-    stops with E18 until #1084 builds it (Decisions, 12), and a mixed merger's cash owed by a
-    short holding with E18, a short's obligation at an exit being M4's."""
+    `CANCELLED(merged)`. One first known after its effective session books the holding at
+    that session's start, its fraction at the valuation price before it (5.3.3a (10); #1084
+    Decisions, 12); where the name was traded since, or the loop has no holding of that
+    start, it stops with E18, as a cash merger does (Decisions, 11). A mixed merger's cash
+    owed by a short holding stops with E18, a short's obligation at an exit being M4's."""
     events: list[OrderEvent] = []
     for chain_id, r in _dividends.taking_effect(now, before, _mergers.SHARE_KINDS):
         i = session.instruments.index(r.instrument_id)  # in effect: in the block, dated
         effective = r.ts_effective or now.ts_open
-        late = effective <= before.ts_open
-        if late and _held_through(state, session, held, i, effective) is not False:
-            raise _delistings.not_built(
-                session, "corporate_actions", f"{r.kind} {chain_id}", r.instrument_id,
-                f"a held {r.kind} read after its effective session", "5.6.12 turns the holding"
-                " into the new instrument's shares, and going on would keep it at its last"
-                " price", "5.6.12")  # fmt: skip
+        at = None  # the session whose valuation price pays a fraction: None, the previous one
+        if effective <= before.ts_open:  # learned late: the holding at its start
+            first, then = _held_at(session, effective)
+            if then is None and _held_through(state, session, held, i, effective) is not False:
+                raise _delistings.not_built(
+                    session, "corporate_actions", f"{r.kind} {chain_id}", r.instrument_id,
+                    f"a held {r.kind} read after its effective session, without the holding"
+                    " at its start,", "5.3.3a (10) books the holding at its effective start,"
+                    " which the loop was not given", "5.6.12", ticket=None)  # fmt: skip
+            if then is not None and int(then[i]) != held[i]:
+                raise _delistings.not_built(
+                    session, "corporate_actions", f"{r.kind} {chain_id}", r.instrument_id,
+                    f"a held {r.kind} read after its effective session, traded since,",
+                    "5.3.3a (10) books the holding at its start, and the shares traded since"
+                    " have no new shares to take", "5.6.12", ticket=None)  # fmt: skip
+            at = first - 1
         if held[i] < 0 and r.kind == "mixed_merger":
             raise _delistings.not_built(
                 session, "corporate_actions", f"{r.kind} {chain_id}", r.instrument_id,
@@ -217,7 +228,7 @@ def _stock_mergers(state: AccountState, session: SessionInputs, held: _state.I64
                 ticket=None)  # fmt: skip
         if held[i]:
             state = _mergers.merge_for_shares(state, session, i, chain_id, r,
-                                              config.decimal_ratio)  # fmt: skip
+                                              config.decimal_ratio, at)  # fmt: skip
         state, cancelled = _cancel_orders(state, i, "merged")
         events += cancelled
     return state, events
@@ -484,11 +495,9 @@ def _leave(state: AccountState, session: SessionInputs, config: SimConfig) -> Ma
     rule = TerminalRule(config.delisting_policy, config.unknown_inclusion)
     events: list[OrderEvent] = []
     for i, row in _delistings.leaving(session):
-        live = state.order_remaining_qty[state.order_instrument_idx == i].any()
-        if live and row.get("handled_by_event_id") is not None:  # a merger's: `merged`
-            raise NotImplementedError("an order of a name whose exit a corporate action handles:"
-                                      " T3.11")  # fmt: skip
-        state, cancelled = _cancel_orders(state, i, "delisted")
+        # an exit a merger handles: its orders `merged`, as the merger's own pass cancels them
+        merged = row.get("handled_by_event_id") is not None
+        state, cancelled = _cancel_orders(state, i, "merged" if merged else "delisted")
         events += cancelled
         state = _delistings.settle(state, session, i, row, rule, config.decimal_ratio)
     return state, events
