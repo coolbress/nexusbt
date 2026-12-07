@@ -7,10 +7,13 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import math
 import shutil
 import warnings
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -18,13 +21,23 @@ import pyarrow.parquet as pq
 import pytest
 
 from nexusbt.accounting import AccountState
-from nexusbt.contracts import AccountingDataError, DelistingPolicy, TargetFrame
+from nexusbt.contracts import (
+    AccountingDataError,
+    ActionsAt,
+    CapabilityError,
+    DecimalRatioPolicy,
+    DelistingPolicy,
+    ResolvedActions,
+    SessionInputs,
+    TargetFrame,
+)
 from nexusbt.data import CapabilityRequest, DataConfig, Snapshot, open_snapshot
 from nexusbt.data._capabilities import said as said_of
 from nexusbt.data._f13 import exit_day
 from nexusbt.data._view import _built_exits, market_view
-from nexusbt.execution import SimConfig, simulate
+from nexusbt.execution import SimConfig, StepResult, simulate, step_session
 from nexusbt.testing.synth import make_snapshot
+from nexusbt_tds.actions import resolve
 from nexusbt_tds.hash import write_hashes
 
 pytestmark = pytest.mark.unit
@@ -183,3 +196,84 @@ def test_F13_with_no_instruments_or_no_close() -> None:  # noqa: N802 - plan T3.
     assert (row["ref_date"], np.isnan(row["ref_price"])) == (None, True)  # no close anywhere
     (row,) = _built_exits(left, (), SESSIONS, "2020-01-06", block, np.array([5.0]), np.array([0]))
     assert (row["ref_date"], row["ref_price"]) == (D(2020, 1, 2), 5.0)  # the close before
+
+
+MONDAY = dt.datetime(2024, 4, 1, tzinfo=dt.UTC)
+
+
+def merge(
+    qty: int,
+    prev: tuple[float, float] = (900.0, 3_000.0),
+    config: SimConfig | None = None,
+    late: bool = False,
+    **terms: Any,
+) -> StepResult:
+    """Monday's start with `qty` shares of A, whose stock merger into B, 1 new share for 3
+    old, takes effect then (first known an hour after, with `late`, and read on Tuesday)."""
+    known = MONDAY + dt.timedelta(hours=1) if late else MONDAY - dt.timedelta(days=30)
+    row = {"event_id": "M", "instrument_id": "A", "kind": "stock_merger", "status": "effective",
+           "ts_effective": MONDAY, "ts_announced": known, "ts_terms_available": known,
+           "revision_of": None, "new_instrument_id": "B", "ratio_num": 1, "ratio_den": 3,
+           "ratio_new_per_old": 1 / 3} | terms  # fmt: skip
+    table = pa.Table.from_pylist([row])
+    day = 2 if late else 1
+    opens = (MONDAY - dt.timedelta(days=3), MONDAY, MONDAY + dt.timedelta(days=1))
+
+    def at(n: int) -> ActionsAt:
+        return ActionsAt(opens[n], ResolvedActions(resolve(table, opens[n]).chains))
+
+    shares = np.array([qty, 0])
+    state = dataclasses.replace(AccountState.start(2, 0), qty=shares, sellable_qty=shares,
+                                avg_cost=np.array([800.0, np.nan]))  # fmt: skip
+    bar = np.array([1_000.0, 3_000.0])
+    starts = ((0, opens[0], shares), (1, opens[1], shares)) if late else ()
+    inputs = SessionInputs(day, bar, bar, bar, np.ones(2, np.int64), 0, actions=at(day),
+                           before=at(day - 1), instruments=("A", "B"), prev_mark=np.array(prev),
+                           calendar=tuple(d.date() for d in opens), currency="KRW",
+                           held_at_starts=starts)  # fmt: skip
+    return step_session(state, inputs, config or SimConfig())
+
+
+def test_merger_exact_ratio() -> None:
+    # 5.6.1 (1): 300 shares by 1/3 are 100 of B and no cash. Under `literal` with no exact
+    # ratio, the f64 column is what is read: 0.3333 makes 99 and 0.99 of a share.
+    exact = merge(300).state
+    assert (exact.qty.tolist(), exact.cash_minor) == ([0, 100], 0)
+    literal = SimConfig(decimal_ratio=DecimalRatioPolicy.LITERAL)
+    read = merge(300, config=literal, ratio_num=None, ratio_den=None,
+                 ratio_new_per_old=0.3333).state  # fmt: skip
+    assert read.qty.tolist() == [0, 99]
+    assert read.cash_minor == round(Fraction(0.3333 * 300 - 99) * 3_000)  # 0.99 of a share
+
+
+def test_merger_stops() -> None:
+    # 5.6.12: a new instrument that is not one of the market's is E13, as is a fraction with
+    # no previous close of either name to be paid at.
+    with pytest.raises(AccountingDataError) as missing:
+        merge(301, new_instrument_id="C")
+    assert str(missing.value).splitlines()[1:7] == [
+        "  layer  data — corporate_actions / column new_instrument_id",
+        "  what   stock_merger M of A: new instrument C is not an instrument of this market",
+        "  where  table corporate_actions, key event_id=M, column new_instrument_id",
+        "  why    a held merger's holding becomes the new instrument's shares, which the engine"
+        " does not invent (5.6.12)",
+        "  fix    ask the producer for the new instrument's row in instruments, in this market",
+        "  more   spec 5.6.12; 6.6 E13"]  # fmt: skip
+    with pytest.raises(AccountingDataError, match="no previous close of A or B to pay"):
+        merge(301, prev=(math.nan, math.nan))
+    # A short holding, and a merger first known after it took effect, wait for the next
+    # pull request (#1084 Decisions, 12): E18.
+    with pytest.raises(CapabilityError, match="a held stock_merger of a short holding"):
+        merge(-300)
+    with pytest.raises(CapabilityError) as late:
+        merge(300, late=True)
+    assert str(late.value).splitlines()[2:7] == [
+        "  what   a held stock_merger read after its effective session is not built yet",
+        "  where  corporate_actions, on stock_merger M of A, read at the session of 2024-04-02",
+        "  why    5.6.12 turns the holding into the new instrument's shares, and going on would"
+        " keep it at its last price",
+        "  fix    end the run before 2024-04-02",
+        "  more   spec 5.6.12 and 6.6 E18; ticket T3.11"]  # fmt: skip
+    # Under `exclude_instrument`, no exact ratio: 5.6.1's removal is T3.9b's.
+    with pytest.raises(CapabilityError, match="without an exact ratio"):
+        merge(300, ratio_num=None, ratio_den=None)

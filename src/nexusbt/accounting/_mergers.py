@@ -1,0 +1,111 @@
+"""Spec 5.6.12's stock merger: at the start of its effective session a holding of the old
+instrument becomes the new instrument's whole shares by the exact ratio, and the fraction of a
+share left is cash (#1084)."""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from fractions import Fraction
+
+import numpy as np
+
+from nexusbt.accounting import _actions, _journal, _ratios, _state
+from nexusbt.accounting._delistings import not_built
+from nexusbt.accounting._state import AccountState
+from nexusbt.contracts import AccountingDataError, DecimalRatioPolicy, Resolution, SessionInputs
+
+#: The merger kinds whose consideration is the new instrument's shares (4.6).
+SHARE_KINDS = ("stock_merger",)
+
+
+def merge_for_shares(state: AccountState, inputs: SessionInputs, i: int, chain: str,
+                     r: Resolution, policy: DecimalRatioPolicy) -> AccountState:  # fmt: skip
+    """A long holding of `i` at the start of `r`'s effective session, `r` a stock merger: it
+    leaves (a `share_change` row), the new instrument gains `(q x num) div den` shares,
+    tradable from this session (#1084 Decisions, 13; a `share_change` row of the same chain),
+    with the holding's total cost, and the fraction left is a `cash_in_lieu` row at the new
+    instrument's previous close, or where it has none the old one's by the ratio (Decisions,
+    15). A new instrument not in the market's instruments is E13 (5.6.12)."""
+    effects, held = r.effects, int(state.qty[i])
+    target = effects.new_instrument_id
+    if target is None or target not in inputs.instruments:
+        raise _no_target(inputs, i, chain, r, target)
+    j = inputs.instruments.index(target)
+    event = f"{r.kind} {chain}"
+    ratio = _actions.exact_ratio(r, policy)
+    if ratio is None:  # 5.6.1's removal of the instrument is T3.9b's
+        raise not_built(inputs, "corporate_actions", event, inputs.instruments[i],
+                        f"a held {r.kind} without an exact ratio, under [corporate_actions]"
+                        " decimal_ratio = 'exclude_instrument',",
+                        "5.6.1 removes the instrument from the universe, which the loop does"
+                        " not do yet", "5.6.1", ticket="T3.9b")  # fmt: skip
+    if state.qty[j] < 0:
+        raise not_built(inputs, "corporate_actions", event, inputs.instruments[i],
+                        f"a held {r.kind} into {target}, held short,",
+                        "a long and a short holding of one name would be one", "5.6.12",
+                        ticket=None)  # fmt: skip
+    qty, fraction = _ratios.convert(held, ratio)
+    paid = unrounded = 0.0
+    if fraction:
+        price, by = _actions.previous_close(inputs, j), Fraction(1)
+        if not (math.isfinite(price) and price > 0):  # it lists today: the old one's, by ratio
+            price, by = _actions.previous_close(inputs, i), ratio
+        if not (math.isfinite(price) and price > 0):
+            raise _no_target(inputs, i, chain, r, target, priced=False)
+        unrounded = _ratios.cash_in_lieu(held, fraction, by, price, inputs.minor_unit)
+        paid = float(_state.round_minor(np.array([unrounded]))[0])
+    cost = float(state.avg_cost[i]) * held
+    columns = {name: getattr(state, name).copy() for name in (
+        "qty", "sellable_qty", "locked_until_session", "avg_cost", "high_water_close",
+        "opened_session")}  # fmt: skip
+    had = int(columns["qty"][j])
+    if qty:
+        was = float(columns["avg_cost"][j]) * had if had else 0.0
+        columns["avg_cost"][j] = (was + cost) / (had + qty)  # the total cost carried (5.6.12)
+        if not had:  # the holding goes on, in the new name's terms
+            columns["opened_session"][j] = columns["opened_session"][i]
+            high = float(state.high_water_close[i])
+            columns["high_water_close"][j] = (
+                float(Fraction(high) / ratio) if math.isfinite(high) else np.nan
+            )
+        columns["qty"][j] = had + qty
+        columns["sellable_qty"][j] = int(columns["sellable_qty"][j]) + qty  # Decisions, 13
+    gone = {"qty": 0, "sellable_qty": 0, "locked_until_session": -1, "avg_cost": np.nan,
+            "high_water_close": np.nan, "opened_session": -1}  # fmt: skip
+    for name, value in gone.items():
+        columns[name][i] = value
+    state = dataclasses.replace(state, cash_minor=state.cash_minor + int(paid), **columns)
+    at = {"session": inputs.session}
+    state, _ = _journal.note(state, "share_change", chain, instrument_idx=i, qty_delta=-held,
+                             **at)  # fmt: skip
+    if qty:
+        state, _ = _journal.note(state, "share_change", chain, instrument_idx=j, qty_delta=qty,
+                                 **at)  # fmt: skip
+    if paid:
+        state, _ = _journal.note(state, "cash_in_lieu", chain, instrument_idx=j,
+                                 amount_minor=int(paid), unrounded=unrounded, **at)  # fmt: skip
+    return state
+
+
+def _no_target(inputs: SessionInputs, i: int, chain: str, r: Resolution, target: str | None,
+               priced: bool = True) -> AccountingDataError:  # fmt: skip
+    """E13 of a held stock merger whose new instrument is not among the market's, or, not
+    `priced`, whose fraction has no previous close to be paid at (5.6.12)."""
+    name, column = inputs.instruments[i], "new_instrument_id"
+    if priced:
+        what = (f"{r.kind} {chain} of {name}: new_instrument_id is null" if target is None else
+                f"{r.kind} {chain} of {name}: new instrument {target} is not an instrument of"
+                " this market")  # fmt: skip
+        fix = "ask the producer for the new instrument's row in instruments, in this market"
+    else:
+        what = (f"{r.kind} {chain} of {name}: no previous close of {name} or {target} to pay"
+                " the fraction of a share at")  # fmt: skip
+        fix, column = "ask the producer for a close before the effective session", "close"
+    return AccountingDataError(
+        what=what, where=f"table corporate_actions, key event_id={r.event_id}, column {column}",
+        why="a held merger's holding becomes the new instrument's shares, which the engine"
+            " does not invent (5.6.12)",
+        fix=fix, more="spec 5.6.12; 6.6 E13", layer=f"data — corporate_actions / column {column}",
+        subject="corporate_actions",
+    )  # fmt: skip
