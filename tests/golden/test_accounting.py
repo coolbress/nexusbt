@@ -30,11 +30,13 @@ from nexusbt.accounting._actions import convert_holding, due_events, unlock
 from nexusbt.accounting._delistings import TERMINAL_CASH
 from nexusbt.accounting._dividends import paid_before_ex
 from nexusbt.accounting._journal import KINDS
+from nexusbt.accounting._journal import lines as journal_lines
 from nexusbt.accounting._marks import micros
 from nexusbt.accounting._ratios import cash_in_lieu, convert, event_ratio
 from nexusbt.accounting._shares import floor_lot
 from nexusbt.accounting._state import position_values, round_minor
 from nexusbt.api import Run
+from nexusbt.api._record import rights_lapsed
 from nexusbt.config.packs import load_pack
 from nexusbt.contracts import (
     AccountingDataError,
@@ -1247,6 +1249,85 @@ def merged_into_b(qty: int, prev: list[float], **terms: Any) -> StepResult:
                            calendar=(dt.date(2024, 3, 29), dt.date(2024, 4, 1)),
                            currency="KRW")  # fmt: skip
     return step_session(state, inputs, SimConfig())
+
+
+def rights_at_monday(held: list[dict[str, Any]], closes: list[float],
+                     rights: str = "lapse") -> StepResult:  # fmt: skip
+    """Monday 2024-04-01's start with each of `held`'s quantities, a `rights_issue` of each
+    name with its `price_factor` effective then, Friday's closes `closes`, under `rights`."""
+    names = tuple(h["instrument_id"] for h in held)
+    known = MERGED - dt.timedelta(days=30)
+    rows = [{"event_id": f"R{k}", "instrument_id": h["instrument_id"], "kind": "rights_issue",
+             "status": "effective", "ts_effective": MERGED, "revision_of": None,
+             "ts_announced": known, "ts_terms_available": known,
+             "price_factor": h["price_factor"]} for k, h in enumerate(held)]  # fmt: skip
+    shares = np.array([h["qty"] for h in held])
+    state = dataclasses.replace(AccountState.start(len(names), 0), qty=shares,
+                                sellable_qty=shares)  # fmt: skip
+    bar, before = np.array(closes), MERGED - dt.timedelta(days=3)
+    inputs = SessionInputs(1, bar, bar, bar, np.ones(len(names), np.int64), 0,
+                           actions=actions_at(rows, MERGED), before=actions_at(rows, before),
+                           instruments=names, prev_mark=np.array(closes),
+                           calendar=(dt.date(2024, 3, 29), dt.date(2024, 4, 1)),
+                           currency="KRW")  # fmt: skip
+    return step_session(state, inputs, SimConfig(rights=c.RightsPolicy(rights)))
+
+
+def lapsed(state: AccountState) -> tuple[int, int]:
+    """The `rights_lapsed` rows: how many, and the sum of their estimated values."""
+    rows = [a for k, a in zip(state.journal_kind.tolist(), state.journal_amount_minor.tolist(),
+                              strict=True) if KINDS[k] == "rights_lapsed"]  # fmt: skip
+    return len(rows), sum(rows)
+
+
+def test_G47_rights_lapse_quantity_unchanged() -> None:  # noqa: N802 - plan T3.11's name
+    """G-47 (5.6.12): under `rights = "lapse"` the holding stays 100, nothing is booked, and
+    one `rights_lapsed` row records 100 x 10,000 x (1 - 0.95), not put into the account."""
+    case = yaml.safe_load((CASES / "G-47.yaml").read_text(encoding="utf-8"))["input"]
+    friday, monday = (row["close"] for row in case["closes"])
+    held = [case["holding"] | {"price_factor": case["event"]["price_factor"]}]
+    s = rights_at_monday(held, [friday]).state
+    worth = s.cash_minor + int(position_values(s.qty, np.array([monday]), 0).sum())
+    got = {"session": "2024-04-01", "qty": int(s.qty[0]), "cash_minor": s.cash_minor,
+           "receivable_minor": int(s.receivable_amount_minor.sum()),
+           "rights_lapsed": lapsed(s)[0], "rights_lapsed_value_minor": lapsed(s)[1],
+           "nav_minor": worth}  # fmt: skip
+    expected = yaml.safe_load((CASES / "G-47.yaml").read_text(encoding="utf-8"))["expected"]
+    assert got == expected[1]
+    assert journal_lines(s, 0) == {}  # no line of the bridge (5.9.1)
+
+
+def test_G26() -> None:  # noqa: N802 - plan T3.11's name
+    """G-26 (5.6.12): two held names' rights lapse, two rows of 50,000 and 60,000; under
+    `rights = "fail"` the same start stops with E12."""
+    case = yaml.safe_load((CASES / "G-26.yaml").read_text(encoding="utf-8"))
+    held, closes = case["input"]["holdings"], [h["close"] for h in case["input"]["holdings"]]
+    s = rights_at_monday(held, closes).state
+    count, value = lapsed(s)
+    got = {
+        "rights": "lapse",
+        "qty_T00261": int(s.qty[0]),
+        "qty_T00262": int(s.qty[1]),
+        "rights_lapsed": count,
+        "rights_lapsed_value_minor": value,
+        "error": None,
+    }
+    assert got == case["expected"][0]
+    # the report's count and sum: an `assumptions` sentence (#1084, decided by the owner)
+    assert rights_lapsed(s, "KRW", 0) == [
+        "rights of rights offerings lapsed ([corporate_actions] rights = 'lapse'): 2,"
+        " estimated value 110,000 KRW"]  # fmt: skip
+    with pytest.raises(c.UnsupportedCorporateActionError) as stop:
+        rights_at_monday(held, closes, "fail")
+    assert stop.value.code == case["expected"][1]["error"]
+    assert str(stop.value).splitlines()[2:7] == [
+        "  what   KR:T00261 has a rights_issue (R0) taking effect on 2024-04-01 while held"
+        " (100 shares)",
+        "  where  table corporate_actions, key event_id=R0, column kind",
+        "  why    [corporate_actions] rights = 'fail' stops on a held rights offering",
+        "  fix    [corporate_actions] rights = 'lapse' (recorded), or exclude the security"
+        " from the universe before it",
+        "  more   spec 5.6.12; 6.6 E12"]  # fmt: skip
 
 
 def test_G24() -> None:  # noqa: N802 - plan T3.11's name

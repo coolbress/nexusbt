@@ -16,8 +16,10 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pyarrow as pa
 
+from nexusbt.accounting import _journal
 from nexusbt.api._headline import CASH_BELOW_ZERO, is_parity, slippage_only, withholding_said
 from nexusbt.api._knobs import KNOBS
+from nexusbt.api._text import money
 from nexusbt.config import _manifest_settings
 from nexusbt.config._places import Place, _shared
 from nexusbt.contracts import ID_COLUMN, LOCAL, ConfigError
@@ -25,6 +27,7 @@ from nexusbt.contracts._machine import names_this_machine
 from nexusbt.research._metrics import ANNUAL
 
 if TYPE_CHECKING:
+    from nexusbt.accounting import AccountState
     from nexusbt.config import Config
     from nexusbt.execution import SimConfig, SimResult
     from nexusbt.research._metrics import Metrics
@@ -193,6 +196,21 @@ def delisting_policies(
             f" producer's: {n}" for end, n in sorted(ends.items())]  # fmt: skip
     used = masked_text({"policy_ids": dict(sorted(ids.items()))}) if ids else None
     return used, said
+
+
+def rights_lapsed(state: AccountState, currency: str, minor_unit: int) -> list[str]:
+    """The `assumptions` sentence of the rights that lapsed (5.6.12, A-15; #1084): how many
+    `rights_lapsed` rows the run has and the sum of their estimated values, and how many of
+    them have none, their price factor null; no sentence where none lapsed."""
+    rows = state.journal_kind == _journal.KINDS.index("rights_lapsed")
+    if not (n := int(rows.sum())):
+        return []
+    value = int(state.journal_amount_minor[rows].sum()) / 10**minor_unit
+    said = (f"rights of rights offerings lapsed ([corporate_actions] rights = 'lapse'): {n},"
+            f" estimated value {money(value, currency)} {currency}")  # fmt: skip
+    if unknown := int(np.isnan(state.journal_amount_unrounded[rows]).sum()):
+        said += f", estimated value unknown: {unknown}"
+    return [said]
 
 
 def masked_sources(sources: Sequence[str | None]) -> list[str | None]:

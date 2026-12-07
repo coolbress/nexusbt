@@ -30,6 +30,7 @@ from nexusbt.accounting import (
     _marks,
     _mergers,
     _ratios,
+    _rights,
     _state,
 )
 from nexusbt.contracts import (
@@ -39,6 +40,7 @@ from nexusbt.contracts import (
     OrderTypePolicy,
     Phase,
     Resolution,
+    RightsPolicy,
     SessionInputs,
     SnapshotError,
     TerminalRule,
@@ -229,6 +231,37 @@ def _stock_mergers(state: AccountState, session: SessionInputs, held: _state.I64
         state, cancelled = _cancel_orders(state, i, "merged")
         events += cancelled
     return state, events
+
+
+def _rights_issues(state: AccountState, session: SessionInputs, held: _state.I64,
+                   config: SimConfig, now: ActionsAt,
+                   before: ActionsAt) -> AccountState:  # fmt: skip
+    """5.6.12's rights offerings taking effect at this session's start on a holding, the one
+    of its effective start where it was first known after (5.3.3a (10)): under `rights =
+    "lapse"` a `rights_lapsed` row each (`_rights.lapse`), under `"fail"` E12. A short
+    holding stops with E18, a short's obligation for the rights being M4's."""
+    for chain_id, r in _dividends.taking_effect(now, before, ("rights_issue",)):
+        i = session.instruments.index(r.instrument_id)  # in effect: in the block, dated
+        effective = r.ts_effective or now.ts_open
+        late = effective if effective <= before.ts_open else None
+        then = held if late is None else _held_at_ex(session, effective)
+        if then is None:  # the `Feed` gives every start, and the one before the run
+            raise AssertionError(f"{chain_id}: no holding of its effective start given")
+        q = int(then[i])
+        if q < 0:
+            raise _delistings.not_built(
+                session, "corporate_actions", f"rights_issue {chain_id}", r.instrument_id,
+                "a held rights_issue of a short holding", "a short owes the rights to its"
+                " lender, an obligation the engine does not book yet", "5.6.12",
+                ticket=None)  # fmt: skip
+        if q and config.rights is RightsPolicy.FAIL:
+            raise _rights.unsupported(
+                session, i, chain_id, r, q, "[corporate_actions] rights = 'fail' stops on a"
+                " held rights offering", "[corporate_actions] rights = 'lapse' (recorded), or"
+                " exclude the security from the universe before it")  # fmt: skip
+        if q:
+            state = _rights.lapse(state, session, i, chain_id, r, q, late)
+    return state
 
 
 def _waited(state: AccountState, session: SessionInputs, held: _state.I64, i: int,
@@ -534,8 +567,9 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         state, merged = _stock_mergers(state, session, held, config, session.actions,
                                        session.before)  # fmt: skip
         events += merged
-        # booked by `_dividends`, `_cash_mergers` and `_stock_mergers`
-        handled = {*_dividends.CASH_KINDS, "cash_merger", *_mergers.SHARE_KINDS}
+        state = _rights_issues(state, session, held, config, session.actions, session.before)
+        # booked by `_dividends`, `_cash_mergers`, `_stock_mergers` and `_rights_issues`
+        handled = {*_dividends.CASH_KINDS, "cash_merger", *_mergers.SHARE_KINDS, "rights_issue"}
         others = [other for other in others if other[1] not in handled]
         if others:  # T3.10's and T3.11's
             raise NotImplementedError(f"a {others[0][1]} on a held name: T3.10a to T3.11")

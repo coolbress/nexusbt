@@ -54,9 +54,9 @@ def merge_for_shares(state: AccountState, inputs: SessionInputs, i: int, chain: 
     qty, fraction = _ratios.convert(held, ratio)
     paid = unrounded = 0.0
     if fraction:
-        price, by = _close(inputs, j, late), Fraction(1)
+        price, by = last_price(inputs, j, late), Fraction(1)
         if not (math.isfinite(price) and price > 0):  # it lists today: the old one's, by ratio
-            price, by = _close(inputs, i, late), ratio
+            price, by = last_price(inputs, i, late), ratio
         if not (math.isfinite(price) and price > 0):
             raise _no_target(inputs, i, chain, r, target, priced=False)
         unrounded = _ratios.cash_in_lieu(held, fraction, by, price, inputs.minor_unit)
@@ -103,7 +103,7 @@ def merge_for_shares(state: AccountState, inputs: SessionInputs, i: int, chain: 
     return state
 
 
-def _close(inputs: SessionInputs, k: int, late: dt.datetime | None) -> float:
+def last_price(inputs: SessionInputs, k: int, late: dt.datetime | None) -> float:
     """Instrument `k`'s previous close (5.6.10), or for an event effective at `late` the
     last price before it, as a late event's fraction is paid (#969 Decisions, 2): the
     valuation price of the session before, as the loop keeps it (`past_prices`), and before
