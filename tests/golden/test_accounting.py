@@ -27,7 +27,7 @@ import nexusbt.execution as execution
 import nexusbt.execution._loop as loop
 from nexusbt.accounting import AccountState, BridgeRows, FxView, Marks, bridge, bridge_of, value
 from nexusbt.accounting._actions import convert_holding, due_events, unlock
-from nexusbt.accounting._delistings import TERMINAL_CASH, held_path
+from nexusbt.accounting._delistings import TERMINAL_CASH
 from nexusbt.accounting._dividends import paid_before_ex
 from nexusbt.accounting._journal import KINDS
 from nexusbt.accounting._marks import micros
@@ -47,9 +47,6 @@ from nexusbt.contracts import (
     Phase,
     ResolvedActions,
     SessionInputs,
-    TerminalRule,
-    UnknownInclusionPolicy,
-    terminal_value,
 )
 from nexusbt.data import DataConfig, open_snapshot, pay_before_ex_lines
 from nexusbt.data._actions import declared_pay_dates, with_declared_pay_dates
@@ -1069,9 +1066,9 @@ def g55_run(given: dict[str, Any], part: dict[str, Any],
 def test_G55_distribution_counted_once() -> None:  # noqa: N802 - plan T3.22a's name
     """G-55 (a) to (e): the distribution booked at its ex-date, and with the terminal value
     151.30 in all. (a), and (e) which is (a) after a split, are `observed_only`'s 0, which the
-    default stops on for a null `ret_policy` (E13), and (c)'s amount is not public by x
-    (T3.11): its terminal value is `terminal_value` of the path the engine resolves. (e)'s
-    data also runs as (b). Not here:
+    default stops on for a null `ret_policy` (E13), and (c)'s amount is not public by x: at x
+    it is an entitlement of unknown amount, whose amount after the fact is read. (e)'s data
+    also runs as (b). Not here:
     (f) a short, (g) the label, (h) a null flag (T3.22). Printed beside the v3 formula, the
     distribution counted twice."""
     case = yaml.safe_load((CASES / "G-55.yaml").read_text(encoding="utf-8"))
@@ -1101,16 +1098,10 @@ def test_G55_distribution_counted_once() -> None:  # noqa: N802 - plan T3.22a's 
             amounts = dict(zip(kinds, done.state.receivable_amount_minor.tolist(), strict=True))
             assert (done.state.qty.tolist(), amounts[2]) == ([0], distribution)
             terminal = amounts[TERMINAL_CASH]
-        if name == "c":
-            with pytest.raises(NotImplementedError, match="published after the start"):
-                step_session(state, inputs, SimConfig())
-            (row,) = inputs.delistings
-            path, _ = held_path(inputs, 0, row, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)
-            rule = TerminalRule(DelistingPolicy.OBSERVED_ONLY, UnknownInclusionPolicy.CONSERVATIVE)
-            later = row.get("ts_value_available", path.ends)
-            amount = terminal_value(int(state.qty[0]), path, row, rule, later)[0]
-            assert amount is not None
-            terminal = int(round_minor(np.array([amount * 100]))[0])
+        if name == "c":  # an entitlement of unknown amount at x, its amount after the fact
+            done = step_session(state, inputs, SimConfig())
+            assert (done.state.qty.tolist(), owed(done.state)) == ([0], distribution)
+            (terminal,) = done.state.entitlement_amount_minor.tolist()
         if name in "bde":
             if name == "e":
                 state, inputs, stale = g55_run(given, part, observed)
@@ -1182,6 +1173,71 @@ def stepwise(targets: c.TargetFrame, view: c.MarketView, start: AccountState) ->
         out.append(result)
         state = result.state
     return out
+
+
+def held_into_exit(given: dict[str, Any], last: dt.date,
+                   pending: list[Any] | None = None) -> list[dict[str, Any]]:  # fmt: skip
+    """G-23's and G-42's run: one KR name held from the close of its last bar into its
+    delisting, the weekdays to `last` its sessions, through `simulate` with no decision. Per
+    session: the quantity, cash, receivables, the amount after the fact only `nav_economic`
+    holds, `decision_value` and `nav_economic` (5.6.9). Into `pending` go the run's
+    `pending_entitlements` (5.6.14)."""
+    first = dt.date.fromisoformat(given["holding_at_close_of"])
+    days = tuple(first + dt.timedelta(n) for n in range((last - first).days + 1)
+                 if (first + dt.timedelta(n)).weekday() < 5)  # fmt: skip
+    (bar,) = given["closes"]
+    closes = [[bar["close"]], *([[math.nan]] * (len(days) - 1))]
+    exit_ = dict(given["delisting"]) | {"delisting_id": "D", "instrument_id": "X",
+                                        "ref_date": first, "handled_by_event_id": None}  # fmt: skip
+    for key in ("last_trading_date", "exit_date", "pay_date"):
+        exit_[key] = None if exit_[key] is None else dt.date.fromisoformat(exit_[key])
+    exit_["ts_value_available"] = dt.datetime.fromisoformat(exit_["ts_value_available"])
+    view = dataclasses.replace(week_view(days, ("X",), closes, (exit_,)), market="KR",
+                               currency="KRW", minor_unit=0)  # fmt: skip
+    start = shares(given["holding"]["qty"], given["cash_minor"])
+    result = execution.simulate(targets_of({}), view, SimConfig(), start, None)
+    if pending is not None:
+        pending += result.pending_entitlements
+    rows = []
+    for day, step in zip(days, result.steps, strict=True):
+        s, later = step.state, int(step.state.entitlement_amount_minor.sum())
+        rows.append({"session": str(day), "qty": int(s.qty[0]), "cash_minor": s.cash_minor,
+                     "receivable_minor": owed(s), "entitlement_after_fact_minor": later,
+                     "decision_value_minor": step.value_minor,
+                     "nav_economic_minor": step.value_minor + later})  # fmt: skip
+    return rows
+
+
+def test_G23() -> None:  # noqa: N802 - plan T3.11's name
+    """G-23: three months on the stale close, then at the start of x, not a session later,
+    the holding leaves for 400,000 won, public before x and paid there."""
+    case = yaml.safe_load((CASES / "G-23.yaml").read_text(encoding="utf-8"))
+    rows = {r["session"]: r for r in held_into_exit(case["input"], dt.date(2024, 6, 3))}
+    for expected in case["expected"]:
+        got = rows[expected["session"]]
+        assert got["decision_value_minor"] == got["nav_economic_minor"]  # nothing unknown
+        held = got["decision_value_minor"] - got["cash_minor"] - got["receivable_minor"]
+        assert expected == {k: got[k] for k in ("session", "qty", "cash_minor")} | {
+            "holding_value_minor": held, "receivable_minor": got["receivable_minor"],
+            "nav_minor": got["nav_economic_minor"]}  # fmt: skip
+
+
+def test_G42_recovery_known_later() -> None:  # noqa: N802 - plan T3.11's name
+    """G-42: at x the holding leaves for an entitlement of unknown amount, out of
+    `decision_value` and in `nav_economic` after the fact, until the first session after its
+    publication on a Saturday, when it is a receivable in both; the pay date is after the run
+    (INV-01, #1048's stop A)."""
+    case = yaml.safe_load((CASES / "G-42.yaml").read_text(encoding="utf-8"))
+    rows = {r["session"]: r for r in held_into_exit(case["input"], dt.date(2024, 12, 30))}
+    for expected in case["expected"]:
+        got = rows[expected["session"]]
+        assert expected == {k: got[k] for k in expected}
+    assert len(case["expected"]) == 8
+    # A run that ends before the publication lists it, its amount empty (5.6.14).
+    pending: list[dict[str, Any]] = []
+    held_into_exit(case["input"], dt.date(2024, 12, 6), pending)
+    assert pending == [{"instrument_id": "X", "kind": "delisting", "qty": 100,
+                        "amount_minor": None}]  # fmt: skip
 
 
 def test_G121b_terminal_cash_funds_the_next_open() -> None:  # noqa: N802 - plan T3.12's name

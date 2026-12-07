@@ -16,7 +16,8 @@ from nexusbt.accounting._state import AccountState
 #: 5.9.1's kinds that a session's start books, by their code in `journal_kind`; a new kind
 #: goes at the end, so that a code keeps its kind.
 KINDS = ("dividend_entitlement", "receivable_booked", "receivable_paid", "cash_in_lieu",
-         "share_change", "terminal_entitlement", "dividend_tax", "action_correction")  # fmt: skip
+         "share_change", "terminal_entitlement", "dividend_tax", "action_correction",
+         "terminal_receivable")  # fmt: skip
 #: The kinds whose amount is a line of the bridge, by that line (5.9.1's table, `LINE`).
 LINES = {kind: LINE[kind] for kind in KINDS if kind in LINE}
 

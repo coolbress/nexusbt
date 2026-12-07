@@ -541,6 +541,7 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
     state = _book_dividends(state, session, held, ex_today, paying, config)
     waits = functools.partial(_waited, state, session, held)
     state = _dividends.publish(state, session, config.withholding, waits)  # (b)
+    state = _delistings.publish(state, session)  # (b), a terminal amount's
     booked, lines = _money(state) - money, _journal.lines(state, rows)
     if sum(lines.values()) != booked:  # each entry of (a) and (b) is a row
         raise AssertionError(f"session {session.session}: {booked} booked, not in its rows")

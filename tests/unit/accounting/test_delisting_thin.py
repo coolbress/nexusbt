@@ -283,12 +283,34 @@ def test_an_event_ref_price_already_has_is_not_applied_again() -> None:
     assert run(holding(20), MONDAY, row, [split(1)]).state.cash_minor == 600
 
 
+def test_an_amount_published_after_x_reaches_cash_once_when_known() -> None:
+    # #1048's stop A: 100 x 50 x (1 - 0.4) = 3,000, public on Tuesday after its start. Monday,
+    # x: the holding leaves for an entitlement of unknown amount, out of the decision value;
+    # Tuesday the same; Wednesday's start books it and, with no pay date, pays it, once.
+    row = observed(ts_value_available=OPEN[3] + dt.timedelta(hours=6))
+    monday = run(holding(100), MONDAY, row)
+    tuesday = run(monday.state, 3, row)
+    for day in (monday, tuesday):
+        assert (day.state.qty.tolist(), day.state.cash_minor, day.value_minor) == ([0], 0, 0)
+        assert day.state.entitlement_amount_minor.tolist() == [3_000]  # `nav_economic`'s
+        assert day.state.receivable_amount_minor.tolist() == []
+    wednesday = run(tuesday.state, 4, row).state
+    assert (wednesday.cash_minor, wednesday.entitlement_qty.tolist()) == (3_000, [])
+    assert wednesday.receivable_amount_minor.tolist() == []
+    kinds = [_journal.KINDS[k] for k in wednesday.journal_kind.tolist()]
+    assert list(zip(kinds, wednesday.journal_amount_minor.tolist(), strict=True)) == [
+        ("terminal_entitlement", 3_000), ("terminal_receivable", 3_000),
+        ("receivable_paid", 3_000)]  # fmt: skip
+    # A pay date after the publication: a receivable until then.
+    later = run(tuesday.state, 4, row | {"pay_date": dt.date(2024, 4, 4)}).state
+    assert (later.cash_minor, later.receivable_amount_minor.tolist()) == (0, [3_000])
+
+
 LATE = KNOWN.replace(month=4, day=3)
 CASH_BACK = {"kind": "capital_reduction", "cash_per_share": 1.0}
 
 
 @pytest.mark.parametrize(("row", "rows", "starts", "what"), [
-    (observed(ts_value_available=LATE), [], (), "published after the start"),
     (observed(ref_date=DAYS[0]), [split(MONDAY)], (0,), "takes effect in a terminal session"),
     (observed(), [split(ts_terms_available=LATE)], (), "waiting for its terms"),
     (observed(ref_date=DAYS[0]), [split()], (), "without the start of its reference session"),

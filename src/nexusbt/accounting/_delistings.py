@@ -13,6 +13,7 @@ from fractions import Fraction
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 
 from nexusbt.accounting import _actions, _dividends, _journal, _ratios, _state
 from nexusbt.accounting._state import AccountState
@@ -185,8 +186,9 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
     """Instrument `i` at the start of its terminal session, its orders cancelled. Held with an
     observed exit value: the holding is removed, and 5.6.13's `terminal_value` of it is a
     receivable, its pay session the later of this one and the pay date's; where that is this
-    one, it is paid here, in (d), and is cash (5.6.3 (1); #916 Decisions, 5). Its amount has
-    to be public by this start. The distributions after `last_trading_date` stay as booked at
+    one, it is paid here, in (d), and is cash (5.6.3 (1); #916 Decisions, 5). An amount not
+    public by this start is an entitlement of unknown amount, which `publish` books when it is
+    (G-42). The distributions after `last_trading_date` stay as booked at
     their ex-dates, and an inclusive amount, those subtracted, is not cut even below 0
     (basis (a)); with them and no inclusion flag it stops, (d) being T3.22's. A held exit
     that was not observed takes the value `[delisting] policy` gives, basis (c), known from
@@ -207,24 +209,75 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
     if distributed and row.get("ret_observed_includes_distributions") is None and reads_flag:
         raise NotImplementedError("a delisting with a distribution after its last trading date"
                                   " and no inclusion flag: T3.22")  # fmt: skip
-    amount, known, basis = terminal_value(held, path, row, rule, path.ends)
+    # an amount public after x's start is read as of then, for `nav_economic` alone (INV-01)
+    known = terminal_value(held, path, row, rule, path.ends)[1]
+    amount, _, basis = terminal_value(held, path, row, rule, max(known, path.ends))
     if amount is None:
-        raise NotImplementedError("a terminal amount published after the start of the terminal"
-                                  " session: T3.11")  # fmt: skip
+        raise AssertionError("a terminal amount not known at the instant it is public")
     # the observed total, before basis (a) subtracts what was booked, is not below 0
     total = amount + (path.booked if basis is TerminalBasis.OBSERVED_INCLUSIVE else 0.0)
     if not (math.isfinite(amount) and total >= 0):
         raise NotImplementedError(f"a long holding's terminal amount of {amount}")
-    pay_date = row.get("pay_date")
-    paid = 0 if pay_date is None else bisect.bisect_left(inputs.calendar, pay_date)
     minor = _state.round_minor(np.array([amount * 10.0**inputs.minor_unit]))
-    micros = (known - _EPOCH) // dt.timedelta(microseconds=1)
+    micros, chain = (known - _EPOCH) // dt.timedelta(microseconds=1), str(row["delisting_id"])
+    public = known <= path.ends
     # one `terminal_entitlement` row, the holding gone in its `qty_delta` (5.9.1's table)
     state, row_at = _journal.note(
-        _removed(state, i), "terminal_entitlement", str(row["delisting_id"]),
-        session=inputs.session, instrument_idx=i, amount_minor=int(minor[0]),
-        unrounded=amount * 10.0**inputs.minor_unit, qty_delta=-held, ts_known=micros)  # fmt: skip
-    state = _actions.add_row(state, "receivable", kind=TERMINAL_CASH, instrument_idx=i,
-                             amount_minor=minor[0], pay_session=max(paid, inputs.session),
-                             estimated=False, ts_known=micros, journal_row=row_at)  # fmt: skip
+        _removed(state, i), "terminal_entitlement", chain, session=inputs.session,
+        instrument_idx=i, amount_minor=int(minor[0]), unrounded=amount * 10.0**inputs.minor_unit,
+        qty_delta=-held, ts_known=micros if public else -1)  # fmt: skip
+    if not public:  # 5.6.13: an entitlement of unknown amount until `known` (G-42)
+        state = _actions.add_row(state, "entitlement", instrument_idx=i, qty=held,
+                                 ts_terms_expected=micros, amount_minor=minor[0])  # fmt: skip
+        ids = state.entitlement_event_chain_id
+        ids = pa.concat_arrays([ids, pa.array([chain], ids.type)])
+        return dataclasses.replace(state, entitlement_event_chain_id=ids)
+    state = _owed(state, inputs, i, row, int(minor[0]), micros, row_at)
     return _actions.pay(state, inputs.session)  # (c) has passed: nothing else is due
+
+
+def _owed(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str, Any],
+          minor: int, micros: int, row_at: int) -> AccountState:  # fmt: skip
+    """The terminal amount `minor` of row `row`, known at `micros`, a receivable from this
+    session, paid at the later of it and the pay date's session (5.6.13)."""
+    pay_date = row.get("pay_date")
+    paid = 0 if pay_date is None else bisect.bisect_left(inputs.calendar, pay_date)
+    return _actions.add_row(state, "receivable", kind=TERMINAL_CASH, instrument_idx=i,
+                            amount_minor=minor, pay_session=max(paid, inputs.session),
+                            estimated=False, ts_known=micros, journal_row=row_at)  # fmt: skip
+
+
+def terminal(state: AccountState) -> _state.Flags:
+    """Which entitlements are a delisting's terminal amount: those with the instant their
+    amount is public (`ts_terms_expected`), which a dividend's does not have (-1)."""
+    flags: _state.Flags = state.entitlement_ts_terms_expected >= 0
+    return flags
+
+
+def publish(state: AccountState, inputs: SessionInputs) -> AccountState:
+    """5.6.3 (1)(b) for the terminal amounts (5.6.13 "When the amount is known"): each whose
+    amount is public by this session's start, that instant included, becomes a receivable of
+    the amount `settle` read, a `terminal_receivable` row (5.9.1), paid at the later of this
+    session and its pay date's."""
+    due = terminal(state)
+    if not due.any():
+        return state
+    if inputs.actions is None:
+        raise AssertionError("a terminal entitlement without the session's start")
+    opened = (inputs.actions.ts_open - _EPOCH) // dt.timedelta(microseconds=1)
+    due &= state.entitlement_ts_terms_expected <= opened
+    rows = {str(r["delisting_id"]): r for r in inputs.delistings}
+    ids = state.entitlement_event_chain_id.to_pylist()
+    for k in np.flatnonzero(due).tolist():
+        i, minor = int(state.entitlement_instrument_idx[k]), int(state.entitlement_amount_minor[k])
+        micros = int(state.entitlement_ts_terms_expected[k])
+        state, row_at = _journal.note(state, "terminal_receivable", ids[k],
+                                      session=inputs.session, instrument_idx=i,
+                                      amount_minor=minor, unrounded=float(minor),
+                                      ts_known=micros)  # fmt: skip
+        state = _owed(state, inputs, i, rows[ids[k]], minor, micros, row_at)
+    kept = {f.name: getattr(state, f.name) for f in dataclasses.fields(state)
+            if f.name.startswith("entitlement_")}  # fmt: skip
+    kept = {name: column.filter(pa.array(~due)) if name.endswith("_id") else column[~due]
+            for name, column in kept.items()}  # fmt: skip
+    return dataclasses.replace(state, **kept)
