@@ -1,0 +1,63 @@
+# Golden case G-58 (spec 8.2): each cost component rounded once, by its own rule. Expected
+# values are literals; `check/G-58.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does not
+# change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket
+# ("spec deviation").
+id: G-58
+description: >-
+  A KR sleeve holding 1 share of KR:T00001 sells it with a market order at the open of session
+  1, at 10,250 won. The sell tax of 0.23% is 23.575 won: the KR pack rounds tax `down`, to 23
+  won; with `[rounding.KR] tax = half_up` it is 24 won. Each component is rounded once to the
+  won by its own rule, and the day's bridge closes: its `costs` line is the components' unrounded
+  sum rounded half up, and its `rounding` line holds what the components' own rules left (1 won
+  under the pack, 0 under half_up).
+spec: "8.2 G-58; 5.6.8 amount rounding (once per fill amount and per cost component, by the pack's [rounding]); 5.6.1 rounding; 4.7 KR pack [rounding]; 5.6.9 the bridge's `costs` and `rounding` lines (INV-06); 3.11 `[rounding.<MARKET>]`"
+
+# The sell, the price and the tax are 8.2's. This case's own: the commission of 0 (so that the
+# tax is the component that rounds differently), the flat bars (so the half-spread estimate is
+# 0 and the KR pack's 5 bp floor applies, and the impact, which scales with volatility, is 0),
+# and the prices around the sell (previous close and close equal to the open, so `price_pnl`
+# is 0).
+input:
+  instrument_id: "KR:T00001"
+  holding: {qty: 1}                  # at the end of session 0, valued at its close of 10,250
+  cash_minor: 1000000                # KRW, minor unit 1 won
+  # The order is given directly to test execution, not made by a decision (as G-41).
+  order: {side: sell, type: market, at: open, purpose: rebalance, requested_qty: 1, fill_session: 1}
+  sessions: {"1": "2024-06-03"}      # the 21 before it are the XKRX sessions just before
+  bars:
+    - {sessions: "-20 to 1", obs_status: traded, open: 10250, high: 10250, low: 10250, close: 10250, volume: 10000}
+  costs:
+    profile: realistic
+    sensitivity: 1                   # the kappa = 1 run
+    table:
+      - {country: KR, market: "*", side: buy, component: commission, bps: 0, min_amount: 0, valid_from: "2000-01-01", valid_to: "", source: "golden case G-58", verified: true}
+      - {country: KR, market: "*", side: buy, component: tax, bps: 0, min_amount: 0, valid_from: "2000-01-01", valid_to: "", source: "golden case G-58", verified: true}
+      - {country: KR, market: "*", side: sell, component: commission, bps: 0, min_amount: 0, valid_from: "2000-01-01", valid_to: "", source: "golden case G-58", verified: true}
+      - {country: KR, market: "*", side: sell, component: tax, bps: 23, min_amount: 0, valid_from: "2000-01-01", valid_to: "", source: "golden case G-58", verified: true}
+  settings: {max_participation: 1.0, max_bar_participation: 1.0, adv_min_obs: 10, cost_reserve_bps: 0}
+  # One run per row: the KR pack as it is (commission, tax down; spread and impact have no
+  # key, so 5.6.1's default, half up), and the same with the user's override of the tax.
+  runs:
+    pack: {}
+    tax_half_up: {"rounding.KR": {tax: {mode: half_up, unit: 1}}}
+
+# One row per run. `*_unrounded` is the value before rounding, kept in the event (5.6.8);
+# `*_minor` the booked won. `cash_change_minor` is the session's change of cash, `nav_change_minor`
+# of `nav_economic`; `price_pnl`, `costs` and `rounding` are the session's bridge lines (the
+# others are 0), and they sum to `nav_change_minor`.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   proceeds = 1 x 10,250 = 10,250 (whole, half up changes nothing)
+#   tax = 10,250 x 0.0023 = 23.575 -> pack `down` 23; override `half_up` 24
+#   spread = 10,250 x 5 / 10,000 = 5.125 -> half up 5 (both runs); commission 0; impact 0
+#   pack:  cash +10,250 - 0 - 23 - 5 = +10,222; the share's value 10,250 -> 0
+#          nav = 10,222 - 10,250 = -28
+#          price_pnl = (0 - 10,250) + 10,250 fill cash = 0
+#          costs = half up of -(0 + 23.575 + 5.125 + 0) = -28.7 -> -29
+#          rounding = sum of the rows' minor amounts - the lines = -28 - (-29) = +1
+#          0 - 29 + 1 = -28: the bridge closes
+#   tax_half_up: cash +10,250 - 24 - 5 = +10,221; nav -29; costs -29; rounding -29 - (-29) = 0
+expected:
+  - {run: pack, tax_mode: down, tax_unrounded: 23.575, tax_minor: 23, spread_unrounded: 5.125, spread_minor: 5, commission_minor: 0, impact_minor: 0, proceeds_minor: 10250, cash_change_minor: 10222, nav_change_minor: -28, price_pnl: 0, costs: -29, rounding: 1}
+  - {run: tax_half_up, tax_mode: half_up, tax_unrounded: 23.575, tax_minor: 24, spread_unrounded: 5.125, spread_minor: 5, commission_minor: 0, impact_minor: 0, proceeds_minor: 10250, cash_change_minor: 10221, nav_change_minor: -29, price_pnl: 0, costs: -29, rounding: 0}
