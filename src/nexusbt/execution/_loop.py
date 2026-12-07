@@ -28,6 +28,7 @@ from nexusbt.accounting import (
     _dividends,
     _journal,
     _marks,
+    _mergers,
     _ratios,
     _state,
 )
@@ -185,6 +186,40 @@ def _cancel_orders(state: AccountState, i: int, reason: str) -> Made:
     for order in np.flatnonzero(live & (state.order_instrument_idx == i)).tolist():
         state, event = o.cancel(state, order, reason)
         events.append(event)
+    return state, events
+
+
+def _stock_mergers(state: AccountState, session: SessionInputs, held: _state.I64,
+                   config: SimConfig) -> Made:  # fmt: skip
+    """5.6.12's stock merger taking effect at this session's start: a long holding becomes the
+    new instrument's shares (`_mergers.merge_for_shares`), and the name's live orders are
+    `CANCELLED(merged)`. A short holding, and a merger first known after its effective
+    session on a name held then, stop with E18 until #1084 builds them (Decisions, 12)."""
+    now, before = session.actions, session.before
+    events: list[OrderEvent] = []
+    if now is None or before is None:
+        return state, events
+    for chain_id, r in _dividends.taking_effect(now, before, _mergers.SHARE_KINDS):
+        if r.instrument_id not in session.instruments or r.ts_effective is None:
+            raise AssertionError(f"{chain_id}: {r.instrument_id} is not in the market block")
+        i = session.instruments.index(r.instrument_id)
+        late = r.ts_effective <= before.ts_open
+        if late and _held_through(state, session, held, i, r.ts_effective) is not False:
+            what = "read after its effective session"
+        elif held[i] < 0:
+            what = "of a short holding"
+        else:
+            what = ""
+        if what:
+            raise _delistings.not_built(
+                session, "corporate_actions", f"{r.kind} {chain_id}", r.instrument_id,
+                f"a held {r.kind} {what}", "5.6.12 turns the holding into the new instrument's"
+                " shares, and going on would keep it at its last price", "5.6.12")  # fmt: skip
+        if held[i]:
+            state = _mergers.merge_for_shares(state, session, i, chain_id, r,
+                                              config.decimal_ratio)  # fmt: skip
+        state, cancelled = _cancel_orders(state, i, "merged")
+        events += cancelled
     return state, events
 
 
@@ -490,8 +525,11 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
                   _dividends.taking_effect(session.actions, session.before)
                   if chain_id not in followed]  # fmt: skip
         state, events = _cash_mergers(state, session, held)
-        cash = {*_dividends.CASH_KINDS, "cash_merger"}  # `_dividends`' and `_cash_mergers`'
-        others = [other for other in others if other[1] not in cash]
+        state, merged = _stock_mergers(state, session, held, config)
+        events += merged
+        # booked by `_dividends`, `_cash_mergers` and `_stock_mergers`
+        handled = {*_dividends.CASH_KINDS, "cash_merger", *_mergers.SHARE_KINDS}
+        others = [other for other in others if other[1] not in handled]
         if others:  # T3.10's and T3.11's
             raise NotImplementedError(f"a {others[0][1]} on a held name: T3.10a to T3.11")
     for due in found:

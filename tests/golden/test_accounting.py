@@ -1222,6 +1222,62 @@ def test_G23() -> None:  # noqa: N802 - plan T3.11's name
             "nav_minor": got["nav_economic_minor"]}  # fmt: skip
 
 
+MERGED = dt.datetime(2024, 4, 1, 0, 0, tzinfo=dt.UTC)  # a Monday's start
+
+
+def merged_into_b(qty: int, prev: list[float], **terms: Any) -> StepResult:
+    """Monday's start with `qty` shares of A, a sell order of A live, and A's stock merger
+    into B effective then, 2 new shares for 3 old unless `terms` say; `prev` the two names'
+    previous prices, A's and B's (NaN: B lists today)."""
+    row = {"event_id": "M", "instrument_id": "A", "kind": "stock_merger", "status": "effective",
+           "ts_effective": MERGED, "ts_announced": MERGED - dt.timedelta(days=30),
+           "ts_terms_available": MERGED - dt.timedelta(days=30), "revision_of": None,
+           "new_instrument_id": "B", "ratio_num": 2, "ratio_den": 3,
+           "ratio_new_per_old": 2 / 3} | terms  # fmt: skip
+    shares = np.array([qty, 0])
+    state = dataclasses.replace(AccountState.start(2, 0), qty=shares, sellable_qty=shares,
+                                avg_cost=np.array([9_000.0, np.nan]),
+                                opened_session=np.array([0, -1]))  # fmt: skip
+    state = o.add(state, instrument_idx=0, side=Side.SELL, requested_qty=qty,
+                  decision_price=10_000.0, eligible_from_session=1)  # fmt: skip
+    bar, before = np.array([15_000.0, 15_000.0]), MERGED - dt.timedelta(days=3)
+    inputs = SessionInputs(1, bar, bar, bar, np.ones(2, np.int64), 0,
+                           actions=actions_at([row], MERGED), before=actions_at([row], before),
+                           instruments=("A", "B"), prev_mark=np.array(prev),
+                           calendar=(dt.date(2024, 3, 29), dt.date(2024, 4, 1)),
+                           currency="KRW")  # fmt: skip
+    return step_session(state, inputs, SimConfig())
+
+
+def test_G24() -> None:  # noqa: N802 - plan T3.11's name
+    """G-24, a stock merger's conversion and its fraction's cash (5.6.12): 101 shares of A at
+    an average 9,000, 2 new for 3 old, B's previous close 14,000: 67 shares of B, tradable at
+    once (#1084 Decisions, 13), carrying 909,000 of cost; the 1/3 of a share is 4,667 of cash
+    (4,666.67 rounded once); A's sell order is `CANCELLED(merged)`."""
+    done = merged_into_b(101, [10_000.0, 14_000.0])
+    s = done.state
+    assert (s.qty.tolist(), s.sellable_qty.tolist(), s.cash_minor) == ([0, 67], [0, 67], 4_667)
+    assert s.avg_cost[1] * 67 == pytest.approx(909_000.0)
+    assert math.isnan(s.avg_cost[0])
+    rows = list(
+        zip(
+            [KINDS[k] for k in s.journal_kind.tolist()],
+            s.journal_instrument_idx.tolist(),
+            s.journal_qty_delta.tolist(),
+            s.journal_amount_minor.tolist(),
+            strict=True,
+        )
+    )
+    assert rows == [("share_change", 0, -101, 0), ("share_change", 1, 67, 0),
+                    ("cash_in_lieu", 1, 0, 4_667)]  # fmt: skip
+    assert [(e.kind, e.reason) for _, e in done.events] == [("CANCELLED", "merged")]
+    # B lists today, with no close before: A's 10,000 by the ratio, 15,000 a new share, and
+    # the 1/3 of a share 5,000 (Decisions, 15).
+    assert merged_into_b(101, [10_000.0, math.nan]).state.cash_minor == 5_000
+    # A merger that is a whole number of new shares pays nothing.
+    assert merged_into_b(99, [10_000.0, 14_000.0]).state.cash_minor == 0
+
+
 def test_G42_recovery_known_later() -> None:  # noqa: N802 - plan T3.11's name
     """G-42: at x the holding leaves for an entitlement of unknown amount, out of
     `decision_value` and in `nav_economic` after the fact, until the first session after its
