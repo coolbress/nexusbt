@@ -51,7 +51,7 @@ READS = {f: needs + {"grid": ("market_rules",)}.get(f, ())
 SUPPORTED = frozenset({"tds:minimal-daily@1.0", "tds:equity-daily-core@1.0"})
 SAYS = {  # F-02 and F-03 retired with F-01 and F-18 (#705)
     "F-05": "ex_date used as it is, no repair",
-    "F-13": "an exit with no delistings row read as unobserved, its range the engine's",
+    "F-13": "an exit with no delistings row read as unobserved, with the engine's assumed range",
     "F-15": "price grid = currency minor unit",
     "F-16": "volume unit unverified (TDS-V011), no repair",
 }
@@ -366,8 +366,12 @@ def said(records: Sequence[FallbackRecord]) -> list[str]:
         if i == "F-09":
             out += [unverified_said(r.market, r.count) for r in records if r.id == i]
             continue
-        markets = dict.fromkeys(r.market for r in records if r.id == i)
-        out.append(f"fallback {i} used: {SAYS[i]} for {', '.join(markets)}")
+        markets = ", ".join(dict.fromkeys(r.market for r in records if r.id == i))
+        if i == "F-13":  # the owner's words, 2026-12-07 (#1084)
+            named = "markets" if "," in markets else "market"
+            out.append(f"fallback {i} used: {SAYS[i]} ({named} {markets})")
+            continue
+        out.append(f"fallback {i} used: {SAYS[i]} for {markets}")
     return out
 
 

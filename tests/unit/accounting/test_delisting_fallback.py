@@ -16,6 +16,7 @@ import pytest
 from nexusbt.accounting import AccountState
 from nexusbt.contracts import AccountingDataError, DelistingPolicy, TargetFrame
 from nexusbt.data import CapabilityRequest, DataConfig, open_snapshot
+from nexusbt.data._capabilities import said as said_of
 from nexusbt.data._view import market_view
 from nexusbt.execution import SimConfig, simulate
 from nexusbt.testing.synth import make_snapshot
@@ -48,6 +49,12 @@ def test_F13_unobserved_synthesized(package: Path) -> None:  # noqa: N802 - plan
     assert [(f.id, f.dataset, f.market, f.count) for f in snapshot.fallbacks] == [
         ("F-13", "delistings", "KR", 1), ("F-13", "delistings", "US", 3)]  # fmt: skip
     assert [str(w.message).splitlines()[0] for w in said] == ["DataProfileWarning [E30] F-13"]
+    sentence = ("fallback F-13 used: an exit with no delistings row read as unobserved, with the"
+                " engine's assumed range (markets KR, US)")  # the owner's, 2026-12-07  # fmt: skip
+    assert f"  what   {sentence}" in str(said[0].message).splitlines()
+    assert sentence in snapshot._recorded()["assumptions"]
+    one = [f for f in snapshot.fallbacks if f.market == "KR"]
+    assert said_of(one) == [sentence.replace("(markets KR, US)", "(market KR)")]
     view = market_view(snapshot, "KR", dt.date(2015, 11, 2), dt.date(2015, 11, 30))
     (row,) = view.delistings
     k = view.instruments.index(NAME)
