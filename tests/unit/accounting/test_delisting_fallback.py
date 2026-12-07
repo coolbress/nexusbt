@@ -206,10 +206,12 @@ def merge(
     prev: tuple[float, float] = (900.0, 3_000.0),
     config: SimConfig | None = None,
     late: bool = False,
+    b: int = 0,
     **terms: Any,
 ) -> StepResult:
-    """Monday's start with `qty` shares of A, whose stock merger into B, 1 new share for 3
-    old, takes effect then (first known an hour after, with `late`, and read on Tuesday)."""
+    """Monday's start with `qty` shares of A and `b` of B, A's stock merger into B, 1 new
+    share for 3 old, taking effect then (first known an hour after, with `late`, and read on
+    Tuesday)."""
     known = MONDAY + dt.timedelta(hours=1) if late else MONDAY - dt.timedelta(days=30)
     row = {"event_id": "M", "instrument_id": "A", "kind": "stock_merger", "status": "effective",
            "ts_effective": MONDAY, "ts_announced": known, "ts_terms_available": known,
@@ -222,9 +224,9 @@ def merge(
     def at(n: int) -> ActionsAt:
         return ActionsAt(opens[n], ResolvedActions(resolve(table, opens[n]).chains))
 
-    shares = np.array([qty, 0])
+    shares = np.array([qty, b])
     state = dataclasses.replace(AccountState.start(2, 0), qty=shares, sellable_qty=shares,
-                                avg_cost=np.array([800.0, np.nan]))  # fmt: skip
+                                avg_cost=np.array([800.0, 3_000.0 if b else np.nan]))  # fmt: skip
     bar = np.array([1_000.0, 3_000.0])
     starts = ((0, opens[0], shares), (1, opens[1], shares)) if late else ()
     inputs = SessionInputs(day, bar, bar, bar, np.ones(2, np.int64), 0, actions=at(day),
@@ -265,6 +267,16 @@ def test_merger_stops() -> None:
     # pull request (#1084 Decisions, 12): E18.
     with pytest.raises(CapabilityError, match="a held stock_merger of a short holding"):
         merge(-300)
+    # Into a name held short: a long and a short of one name would be one (E18, no ticket).
+    with pytest.raises(CapabilityError) as into:
+        merge(300, b=-10)
+    assert str(into.value).splitlines()[2:7:4] == [
+        "  what   a held stock_merger into B, held short, is not built yet",
+        "  more   spec 5.6.12 and 6.6 E18"]  # fmt: skip
+    # Into a name held long: its shares and cost are added to.
+    added = merge(300, b=10).state
+    assert added.qty.tolist() == [0, 110]
+    assert added.avg_cost[1] * 110 == pytest.approx(300 * 800.0 + 10 * 3_000.0)
     with pytest.raises(CapabilityError) as late:
         merge(300, late=True)
     assert str(late.value).splitlines()[2:7] == [
