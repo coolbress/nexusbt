@@ -14,7 +14,14 @@ import pytest
 from nexusbt.accounting import AccountState
 from nexusbt.accounting._journal import KINDS
 from nexusbt.api._record import rights_lapsed
-from nexusbt.contracts import ActionsAt, CapabilityError, ResolvedActions, SessionInputs
+from nexusbt.contracts import (
+    ActionsAt,
+    CapabilityError,
+    ResolvedActions,
+    SessionInputs,
+    UnsupportedCorporateActionError,
+    UnsupportedPolicy,
+)
 from nexusbt.execution import SimConfig, step_session
 from nexusbt_tds.actions import resolve
 
@@ -24,10 +31,12 @@ OPENS = (MONDAY - dt.timedelta(days=3), MONDAY, MONDAY + dt.timedelta(days=1))
 
 
 def lapse(qty: int, late: bool = False, held_then: int | None = None,
+          config: SimConfig | None = None, prev: float = 10_000.0, starts: bool = True,
           **terms: Any) -> AccountState:  # fmt: skip
     """Monday's start, `qty` shares of X and a rights offering of X effective then, price
-    factor 0.9, Friday's close 10,000 (first known an hour after, with `late`, read on
-    Tuesday at a close of 8,000, `held_then` held at Monday's start)."""
+    factor 0.9, Friday's close `prev` (first known an hour after, with `late`, read on
+    Tuesday at a close of 8,000, `held_then` held at Monday's start; no start given without
+    `starts`); `terms` the event row's other cells."""
     known = MONDAY + dt.timedelta(hours=1) if late else MONDAY - dt.timedelta(days=30)
     row = {"event_id": "R", "instrument_id": "X", "kind": "rights_issue", "status": "effective",
            "ts_effective": MONDAY, "ts_announced": known, "ts_terms_available": known,
@@ -39,15 +48,16 @@ def lapse(qty: int, late: bool = False, held_then: int | None = None,
 
     shares = np.array([qty])
     then = np.array([qty if held_then is None else held_then])
-    friday = np.array([10_000.0])
+    friday = np.array([prev])
     bar = np.array([8_000.0]) if late else friday
+    given = ((0, OPENS[0], then), (1, OPENS[1], then)) if starts else ()
     inputs = SessionInputs(day, bar, bar, bar, np.ones(1, np.int64), 0, actions=at(day),
                            before=at(day - 1), instruments=("X",), prev_mark=bar,
                            calendar=tuple(d.date() for d in OPENS), currency="KRW",
-                           held_at_starts=((0, OPENS[0], then), (1, OPENS[1], then)),
+                           held_at_starts=given,
                            past_prices=((0, friday, friday),))  # fmt: skip
     state = dataclasses.replace(AccountState.start(1, 0), qty=shares, sellable_qty=shares)
-    return step_session(state, inputs, SimConfig()).state
+    return step_session(state, inputs, config or SimConfig()).state
 
 
 def rows(state: AccountState) -> list[tuple[str, int, float]]:
@@ -80,3 +90,28 @@ def test_rights_of_a_short_holding_stop() -> None:
         "  why    a short owes the rights to its lender, an obligation the engine does not"
         " book yet",
         "  more   spec 5.6.12 and 6.6 E18"]  # fmt: skip
+    # The loop's `Feed` gives every start; a caller that gives none breaks its contract.
+    with pytest.raises(AssertionError, match="no holding of its effective start"):
+        lapse(100, late=True, starts=False)
+
+
+CASH = SimConfig(unsupported=UnsupportedPolicy.CASH_AT_ADJUSTMENT)
+
+
+def test_unsupported_events_cases() -> None:
+    # 4.6: a name change or a par change has no accounting effect, held or not.
+    for kind in ("name_change", "par_change"):
+        assert rows(lapse(100, kind=kind)) == []
+    # `other` under `cash_at_adjustment`, learned late: the holding at Monday's start, 50,
+    # at Friday's 10,000, x 0.1: 50,000 of cash, the holding unchanged.
+    s = lapse(80, late=True, held_then=50, config=CASH, kind="other")
+    assert (s.qty.tolist(), s.cash_minor) == ([80], 50_000)
+    assert [r[:2] for r in rows(s)] == [("approximated", 50_000)]
+    # A short pays it.
+    assert lapse(-100, config=CASH, kind="other").cash_minor == -100_000
+    # No price before it: the policy cannot be used (E12).
+    with pytest.raises(UnsupportedCorporateActionError, match="it has no price before it"):
+        lapse(100, prev=math.nan, config=CASH, kind="exchange_offer")
+    # `other` held under `fail`: its article.
+    with pytest.raises(UnsupportedCorporateActionError, match="X has an other \\(R\\)"):
+        lapse(100, kind="other")

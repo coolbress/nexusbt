@@ -1330,6 +1330,56 @@ def test_G26() -> None:  # noqa: N802 - plan T3.11's name
         "  more   spec 5.6.12; 6.6 E12"]  # fmt: skip
 
 
+def test_G25() -> None:  # noqa: N802 - plan T3.11's name
+    """G-25 (5.6.12): an `exchange_offer` on a held name is E12 under `unsupported = "fail"`,
+    no stop on a name not held, and under `"cash_at_adjustment"` 100 x 10,000 x (1 - 0.9) of
+    cash with one `approximated` row; without a price factor that policy is E12 too."""
+    case = yaml.safe_load((CASES / "G-25.yaml").read_text(encoding="utf-8"))
+    name, prev = case["input"]["event"]["instrument_id"], case["input"]["prev_close"]
+    errors = []
+    for (part, given), expected in zip(case["input"]["parts"].items(), case["expected"],
+                                       strict=True):  # fmt: skip
+        row = {"event_id": "X", "instrument_id": name, "kind": "exchange_offer",
+               "status": "effective", "ts_effective": MERGED, "revision_of": None,
+               "ts_announced": MERGED - dt.timedelta(days=30),
+               "ts_terms_available": MERGED - dt.timedelta(days=30),
+               "price_factor": given["price_factor"]}  # fmt: skip
+        shares, bar = np.array([given["held_qty"]]), np.array([float(prev)])
+        state = dataclasses.replace(AccountState.start(1, 0), qty=shares, sellable_qty=shares)
+        inputs = SessionInputs(1, bar, bar, bar, np.ones(1, np.int64), 0,
+                               actions=actions_at([row], MERGED),
+                               before=actions_at([row], MERGED - dt.timedelta(days=3)),
+                               instruments=(name,), prev_mark=bar,
+                               calendar=(dt.date(2024, 3, 29), dt.date(2024, 4, 1)),
+                               currency="KRW")  # fmt: skip
+        policy = c.UnsupportedPolicy(given["unsupported"])
+        try:
+            s = step_session(state, inputs, SimConfig(unsupported=policy)).state
+        except c.UnsupportedCorporateActionError as stop:
+            errors.append(str(stop))
+            got = {"part": part, "error": stop.code, "run_completed": False,
+                   "cash_minor": None, "approximated": 0}  # fmt: skip
+        else:
+            approximated = [KINDS[k] for k in s.journal_kind.tolist()].count("approximated")
+            got = {"part": part, "error": None, "run_completed": True,
+                   "cash_minor": s.cash_minor, "approximated": approximated}  # fmt: skip
+        assert got == expected
+    assert [e.splitlines()[2:6] for e in errors] == [[
+        "  what   KR:T00025 has an exchange_offer (X) taking effect on 2024-04-01 while held"
+        " (100 shares)",
+        "  where  table corporate_actions, key event_id=X, column kind",
+        "  why    the engine cannot tell what the holding becomes",
+        "  fix    [corporate_actions] unsupported = 'cash_at_adjustment' (recorded), or exclude"
+        " the security from the universe before it"], [
+        "  what   KR:T00025 has an exchange_offer (X) taking effect on 2024-04-01 while held"
+        " (100 shares)",
+        "  where  table corporate_actions, key event_id=X, column price_factor",
+        "  why    [corporate_actions] unsupported = 'cash_at_adjustment' pays q x prev_close x"
+        " (1 - price_factor), and its price_factor is null",
+        "  fix    ask the producer for price_factor, or exclude the security from the universe"
+        " before it"]]  # fmt: skip
+
+
 def test_G24() -> None:  # noqa: N802 - plan T3.11's name
     """G-24, a stock merger's conversion and its fraction's cash (5.6.12): 101 shares of A at
     an average 9,000, 2 new for 3 old, B's previous close 14,000: 67 shares of B, tradable at
