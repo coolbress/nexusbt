@@ -242,6 +242,23 @@ def test_cases_accounting_expected_present(case_id: str) -> None:
     assert nan_as_text(rows) == nan_as_text(case["expected"])
 
 
+#: The v3.1 cases of M3a (T3.Gd, spec 8.2), a tuple that grows with each pull request of the
+#: ticket until it holds G-56, G-58, G-59 and G-66. One case a line, so a later pull request
+#: only adds lines.
+V31_M3A = (
+    "G-58",  # each cost component rounded once by its own rule; the bridge's rounding line
+    "G-59",  # the small-trade threshold and the band on order intents; entries and exits exempt
+)
+
+
+@pytest.mark.parametrize("case_id", V31_M3A)
+def test_cases_v31_M3a_expected_present(case_id: str) -> None:  # noqa: N802 - spec 10.1's name
+    case, rows = _case(case_id)
+    assert case["id"] == case_id
+    assert case["expected"], f"{case_id} has no expected rows"
+    assert nan_as_text(rows) == nan_as_text(case["expected"])
+
+
 def test_nan_as_text_tells_nan_apart() -> None:
     assert nan_as_text([{"v": (1.0, math.nan)}]) == [{"v": [1.0, "NaN"]}]
     assert nan_as_text([math.nan]) != nan_as_text([0.0])

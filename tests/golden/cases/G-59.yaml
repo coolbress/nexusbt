@@ -1,0 +1,67 @@
+# Golden case G-59 (spec 8.2): the small-trade threshold and the rebalance band act on order
+# intents. Expected values are literals; `check/G-59.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does not
+# change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket
+# ("spec deviation").
+id: G-59
+description: >-
+  One KR sleeve decides with V = 10,000,000 won, every price 10,000 won, targets A and B 0.5
+  (500 shares each). With `rebalance_band = 0.05`, A 520 and B 480 lie inside the band and get
+  no order; A 560 and B 440 lie outside it and trade to the band's edge (525 and 475) under
+  `edge`, to the target (500 and 500) under `target`. With `min_trade_value = 300,000`, a
+  rebalance worth 200,000 won gets no order, while a new entry, a full exit and a sign change
+  worth less are ordered as they are. The targets are never changed (INV-08).
+spec: "8.2 G-59; 5.6.7 quantities fixed at the decision, filtering small orders (a) and (b), new entries, full exits and sign changes exempt, the split of a sign change; 5.6.2 `order_suppressed(small|band)`; 3.11 `[execution]` min_trade_value, rebalance_band, band_mode"
+
+# V, the prices, A's and B's targets and holdings, the band, the threshold and C's target are
+# 8.2's. This case's own, for (d) and (e): B's target 0.49 and holding 470 in (d) (so the
+# targets sum to 1 and B's rebalance is small too), the fully exited D, the cash that makes V
+# 10,000,000, and (e)'s held E whose target turns short. No costs and no cost reserve, so
+# w' = w (5.6.7).
+input:
+  decision_value_minor: 10000000     # V, KRW, minor unit 1 won
+  price: 10000                       # P_i of every instrument: the raw close of the decision row
+  settings: {cost_reserve_bps: 0}
+  parts:
+    a: {execution: {rebalance_band: 0.05, band_mode: edge}, cash_minor: 0,
+        holdings: {A: 520, B: 480}, targets: {A: 0.5, B: 0.5}}
+    b: {execution: {rebalance_band: 0.05, band_mode: edge}, cash_minor: 0,
+        holdings: {A: 560, B: 440}, targets: {A: 0.5, B: 0.5}}
+    c: {execution: {rebalance_band: 0.05, band_mode: target}, cash_minor: 0,
+        holdings: {A: 560, B: 440}, targets: {A: 0.5, B: 0.5}}
+    d: {execution: {min_trade_value: 300000}, cash_minor: 50000,
+        holdings: {A: 520, B: 470, D: 5}, targets: {A: 0.5, B: 0.49, C: 0.01}}
+    e: {execution: {min_trade_value: 300000}, shorting: {enabled: true}, cash_minor: 9950000,
+        holdings: {E: 5}, targets: {E: -0.005}}
+
+# One row per order intent, or per instrument that gets none. `target_qty` is T_i =
+# sign(w) x floor_lot(|w| x V / P); `order_qty` the signed quantity ordered (0: none); `side`
+# its side; `event` the suppression, null when ordered.
+#
+# Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
+#   T_A = T_B = 0.5 x 10,000,000 / 10,000 = 500; band edges 0.5 x (1 +- 0.05) = 0.525, 0.475
+#   (a) w_A = 520 x 10,000 / 10,000,000 = 0.52; |0.52 - 0.5| = 0.02 <= 0.05 x 0.5 = 0.025 ->
+#       no order, band; B: 0.48, the same -> band (2 entries)
+#   (b) w_A = 0.56; 0.06 > 0.025; edge, the nearer side 0.525 -> 525 shares: sell 35;
+#       B 0.44 -> 0.475 -> 475: buy 35
+#   (c) target mode: A 560 -> 500, sell 60; B 440 -> 500, buy 60
+#   (d) A: 520 -> 500, 20 x 10,000 = 200,000 < 300,000 -> small; B: T = 0.49 x 1,000 = 490,
+#       470 -> 490, 200,000 -> small; C new entry: T = 0.01 x 1,000 = 10, 100,000 < 300,000
+#       but exempt -> buy 10; D full exit: 5 -> 0, 50,000, exempt -> sell 5
+#       V = 520 x 10,000 + 470 x 10,000 + 5 x 10,000 + 50,000 = 10,000,000
+#   (e) T_E = -floor(0.005 x 1,000) = -5; Delta = -5 - 5 = -10 crosses 0 -> two orders, sell 5
+#       then sell_short 5, each 50,000 < 300,000 but a sign change is exempt
+#       V = 5 x 10,000 + 9,950,000 = 10,000,000
+expected:
+  - {part: a, instrument: A, held_qty: 520, target_weight: 0.5, target_qty: 500, order_qty: 0, side: null, event: order_suppressed(band)}
+  - {part: a, instrument: B, held_qty: 480, target_weight: 0.5, target_qty: 500, order_qty: 0, side: null, event: order_suppressed(band)}
+  - {part: b, instrument: A, held_qty: 560, target_weight: 0.5, target_qty: 500, order_qty: -35, side: sell, event: null}
+  - {part: b, instrument: B, held_qty: 440, target_weight: 0.5, target_qty: 500, order_qty: 35, side: buy, event: null}
+  - {part: c, instrument: A, held_qty: 560, target_weight: 0.5, target_qty: 500, order_qty: -60, side: sell, event: null}
+  - {part: c, instrument: B, held_qty: 440, target_weight: 0.5, target_qty: 500, order_qty: 60, side: buy, event: null}
+  - {part: d, instrument: A, held_qty: 520, target_weight: 0.5, target_qty: 500, order_qty: 0, side: null, event: order_suppressed(small)}
+  - {part: d, instrument: B, held_qty: 470, target_weight: 0.49, target_qty: 490, order_qty: 0, side: null, event: order_suppressed(small)}
+  - {part: d, instrument: C, held_qty: 0, target_weight: 0.01, target_qty: 10, order_qty: 10, side: buy, event: null}
+  - {part: d, instrument: D, held_qty: 5, target_weight: 0.0, target_qty: 0, order_qty: -5, side: sell, event: null}
+  - {part: e, instrument: E, held_qty: 5, target_weight: -0.005, target_qty: -5, order_qty: -5, side: sell, event: null}
+  - {part: e, instrument: E, held_qty: 5, target_weight: -0.005, target_qty: -5, order_qty: -5, side: sell_short, event: null}
