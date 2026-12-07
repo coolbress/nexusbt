@@ -153,8 +153,9 @@ def book(cash_minor: int, amount_minor: int) -> tuple[int, int]:
 
 def position_values(qty: I64, mark: F64, minor_unit: int) -> I64:
     """Each holding at its valuation price, in minor units: signed quantity x raw price. An
-    instrument that is not held is worth 0 whatever its price cell holds."""
-    held = qty != 0
+    instrument that is not held is worth 0 whatever its price cell holds, as is a holding
+    with no price, a spun-off one before its first bar (5.6.12)."""
+    held = (qty != 0) & (mark > 0)  # NaN is not above 0
     value = np.zeros(len(qty), np.int64)
     value[held] = round_minor(qty[held] * mark[held] * 10.0**minor_unit)
     return value

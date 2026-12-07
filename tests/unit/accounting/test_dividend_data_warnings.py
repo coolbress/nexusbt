@@ -24,6 +24,7 @@ from nexusbt.data import (
     paid_before_ex_warned,
     paid_dates_moved,
     pay_before_ex_lines,
+    unvalued_warned,
 )
 from nexusbt.data._capabilities import CapabilityRequest
 from nexusbt.testing.synth import make_snapshot
@@ -228,4 +229,20 @@ def test_pay_before_ex_counted(as_record: Path) -> None:
         paid_before_ex_warned(snapshot, 2, said)
     what = "2 dividends had a pay date before their ex-date and were paid at the ex-date's start"
     assert said == [f"E30 {what}"]
+    assert what in str(seen[0].message)
+
+
+def test_unvalued_holdings_counted(as_record: Path) -> None:
+    """5.6.12, G-115: spun-off holdings before their first bar are one E30 whose line has the
+    number of sessions (#1084 Decisions, 19); none, no line."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # F-05's own E30
+        snapshot = opened(as_record)
+    said: list[str] = []
+    unvalued_warned(snapshot, 0, 0, said)
+    assert said == []
+    with pytest.warns(UserWarning, match=r"\[E30\]") as seen:
+        unvalued_warned(snapshot, 1, 2, said)
+    what = "1 spun-off holding was valued at 0 before its first bar, for 2 sessions"
+    assert said == [f"E30 {what} (unvalued_holdings 2)"]
     assert what in str(seen[0].message)

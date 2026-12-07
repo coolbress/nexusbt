@@ -430,6 +430,39 @@ def paid_before_ex_warned(snapshot: Snapshot, count: int, said: list[str]) -> No
     )), stacklevel=3)  # fmt: skip
 
 
+def unvalued_lines(holdings: int, sessions: int) -> list[str]:
+    """5.6.12 `unvalued_holdings`: the run's warning line for `holdings` spun-off holdings
+    valued at 0 before their first bar, over `sessions` holding-sessions; none for 0 (#1084
+    Decisions, 19)."""
+    if not sessions:
+        return []
+    one = holdings == 1
+    what = (f"{holdings} spun-off holding{'' if one else 's'} {'was' if one else 'were'} valued"
+            f" at 0 before {'its' if one else 'their'} first bar, for {sessions} session"
+            f"{'' if sessions == 1 else 's'} (unvalued_holdings {sessions})")  # fmt: skip
+    return [f"E30 {what}"]
+
+
+def unvalued_warned(snapshot: Snapshot, holdings: int, sessions: int, said: list[str]) -> None:
+    """5.6.12, G-115: one E30 for the run when spun-off holdings were valued at 0 before
+    their first bar, its line, with the number of those sessions, added to `said` (#1081
+    Decisions, 1; #1084 Decisions, 19)."""
+    lines = unvalued_lines(holdings, sessions)
+    if not lines:
+        return
+    said += lines
+    warnings.warn(str(DataProfileWarning(
+        what=lines[0].removeprefix("E30 "), where="bars, the spun-off instrument before its"
+        " first bar",
+        why="a spun-off holding has no price before its first bar, and the engine makes none"
+            " from the parent's or the ratio (5.6.12)",
+        fix="nothing to fix; its first bar's close marks it, and that day's price_pnl carries"
+            " its whole value",
+        more="spec 5.6.12 and 6.6 E30", layer=_actions_layer(snapshot),
+        subject="spun-off holdings before their first bar",
+    )), stacklevel=3)  # fmt: skip
+
+
 def estimated_pay_dates(snapshot: Snapshot, count: int, said: list[str]) -> None:
     """6.6 E28: one warning when `count` dividends used a pay date marked `estimated`, its
     line `E28 {what}` added to `said`, the run's warnings; the words are 6.6's example's."""
