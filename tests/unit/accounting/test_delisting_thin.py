@@ -224,10 +224,27 @@ def test_orders_due_at_the_terminal_open_are_cancelled(side: Side) -> None:
     assert (bare.qty.tolist(), bare.receivable_amount_minor.tolist()) == ([0], [])
 
 
-def test_order_of_an_exit_a_corporate_action_handles_stops() -> None:
-    # `merged` or `delisted` for its order is not chosen.
-    with pytest.raises(NotImplementedError, match="an order of a name whose exit"):
-        run(holding(0, order=Side.BUY), MONDAY, exit_row(handled_by_event_id="M"))
+def test_order_of_an_exit_a_corporate_action_handles_is_merged() -> None:
+    # The exit is the merger's: its order is `CANCELLED(merged)`, as the merger's own pass
+    # cancels it, and nothing is valued.
+    done = run(holding(0, order=Side.BUY), MONDAY, exit_row(handled_by_event_id="M"))
+    assert [(e.kind, e.reason) for _, e in done.events] == [("CANCELLED", "merged")]
+    assert done.state.receivable_amount_minor.tolist() == []
+
+
+def test_held_exit_a_corporate_action_handles_stops() -> None:
+    # TDS 5.13: no terminal value; a holding left at the exit is the data's to explain (E13).
+    with pytest.raises(AccountingDataError) as left:
+        step(100, delistings=(exit_row(handled_by_event_id="M"),))
+    assert str(left.value).splitlines()[1:7] == [
+        "  layer  data — delistings / column handled_by_event_id",
+        "  what   delisting L: handled by corporate action M, but X is still held at its exit",
+        "  where  table delistings, key delisting_id=L, column handled_by_event_id",
+        "  why    an exit a corporate action handles takes no terminal value, and that action"
+        " took no effect on the holding by then (5.6.12, TDS 5.13)",
+        "  fix    ask the producer for corporate action M, effective by the exit, or for the"
+        " row without handled_by_event_id",
+        "  more   spec 5.6.12; TDS 5.13; 6.6 E13"]  # fmt: skip
 
 
 def test_exit_date_equal_to_the_last_trading_date() -> None:
@@ -394,13 +411,9 @@ def test_an_order_for_a_name_gone_is_rejected() -> None:
             ("REJECTED", "no_instrument")]  # fmt: skip
 
 
-@pytest.mark.parametrize(("qty", "row", "what"), [
-    (-100, exit_row(), "short holding"),
-    (100, exit_row(handled_by_event_id="M"), "a corporate action handles"),
-])  # fmt: skip
-def test_held_delisting_not_built_stops(qty: int, row: dict[str, Any], what: str) -> None:
-    with pytest.raises(NotImplementedError, match=what):
-        step(qty, delistings=(row,))
+def test_held_delisting_not_built_stops() -> None:
+    with pytest.raises(NotImplementedError, match="short holding"):
+        step(-100, delistings=(exit_row(),))
 
 
 def test_cash_merger_held_becomes_its_consideration() -> None:
