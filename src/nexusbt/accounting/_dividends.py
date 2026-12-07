@@ -372,6 +372,8 @@ def publish(state: AccountState, inputs: SessionInputs, withholding: object = No
         return state
     waiting = np.ones(len(ids), np.bool_)
     for k, chain_id in enumerate(ids):
+        if state.entitlement_ts_terms_expected[k] >= 0:  # a delisting's: `_delistings.publish`
+            continue
         i = int(state.entitlement_instrument_idx[k])
         r, was = now.actions.chains.get(chain_id), before.actions.chains.get(chain_id)
         same = r is not None and _in_effect(r, now) and r.kind in CASH_KINDS

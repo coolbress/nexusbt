@@ -157,6 +157,8 @@ def simulate(targets: TargetFrame, market: MarketView, config: SimConfig,
         steps.append(result)
         state = result.state
     chains = market.actions(market.ts_open[sessions[-1]]).chains  # as the last session read
+    # a terminal amount not yet public is an entitlement of its delisting (5.6.13)
+    exits = {str(row["delisting_id"]): "delisting" for row in market.delistings or ()}
     return SimResult(state, tuple(sessions), tuple(steps), market.instruments,
-                     kinds={chain: r.kind for chain, r in chains.items()},
+                     kinds={chain: r.kind for chain, r in chains.items()} | exits,
                      waiting=_waiting(market, chains, sessions, initial, steps))  # fmt: skip
