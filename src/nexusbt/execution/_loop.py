@@ -44,6 +44,7 @@ from nexusbt.contracts import (
     SessionInputs,
     SnapshotError,
     TerminalRule,
+    UnsupportedPolicy,
 )
 from nexusbt.execution import _orders as o
 from nexusbt.execution import _step
@@ -233,14 +234,22 @@ def _stock_mergers(state: AccountState, session: SessionInputs, held: _state.I64
     return state, events
 
 
+#: 4.6's unsupported events (5.6.12's policy `unsupported`).
+_UNSUPPORTED = ("exchange_offer", "other")
+#: 4.6's events of no accounting effect: only the event is recorded.
+_NO_EFFECT = ("name_change", "par_change")
+
+
 def _rights_issues(state: AccountState, session: SessionInputs, held: _state.I64,
                    config: SimConfig, now: ActionsAt,
                    before: ActionsAt) -> AccountState:  # fmt: skip
-    """5.6.12's rights offerings taking effect at this session's start on a holding, the one
-    of its effective start where it was first known after (5.3.3a (10)): under `rights =
-    "lapse"` a `rights_lapsed` row each (`_rights.lapse`), under `"fail"` E12. A short
-    holding stops with E18, a short's obligation for the rights being M4's."""
-    for chain_id, r in _dividends.taking_effect(now, before, ("rights_issue",)):
+    """5.6.12's rights offerings and unsupported events taking effect at this session's start
+    on a holding, the one of its effective start where it was first known after (5.3.3a
+    (10)). A rights offering: under `rights = "lapse"` a `rights_lapsed` row each
+    (`_rights.lapse`), under `"fail"` E12; a short holding stops with E18, a short's
+    obligation for the rights being M4's. An `exchange_offer` or `other`: under
+    `unsupported = "fail"` E12, under `"cash_at_adjustment"` its cash (`_rights.approximate`)."""
+    for chain_id, r in _dividends.taking_effect(now, before, ("rights_issue", *_UNSUPPORTED)):
         i = session.instruments.index(r.instrument_id)  # in effect: in the block, dated
         effective = r.ts_effective or now.ts_open
         late = effective if effective <= before.ts_open else None
@@ -248,6 +257,14 @@ def _rights_issues(state: AccountState, session: SessionInputs, held: _state.I64
         if then is None:  # the `Feed` gives every start, and the one before the run
             raise AssertionError(f"{chain_id}: no holding of its effective start given")
         q = int(then[i])
+        if q and r.kind in _UNSUPPORTED:
+            if config.unsupported is UnsupportedPolicy.FAIL:
+                raise _rights.unsupported(
+                    session, i, chain_id, r, q, "the engine cannot tell what the holding"
+                    " becomes", "[corporate_actions] unsupported = 'cash_at_adjustment'"
+                    " (recorded), or exclude the security from the universe before it")  # fmt: skip
+            state = _rights.approximate(state, session, i, chain_id, r, q, late)
+            continue
         if q < 0:
             raise _delistings.not_built(
                 session, "corporate_actions", f"rights_issue {chain_id}", r.instrument_id,
@@ -569,7 +586,8 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         events += merged
         state = _rights_issues(state, session, held, config, session.actions, session.before)
         # booked by `_dividends`, `_cash_mergers`, `_stock_mergers` and `_rights_issues`
-        handled = {*_dividends.CASH_KINDS, "cash_merger", *_mergers.SHARE_KINDS, "rights_issue"}
+        handled = {*_dividends.CASH_KINDS, "cash_merger", *_mergers.SHARE_KINDS, "rights_issue",
+                   *_UNSUPPORTED, *_NO_EFFECT}  # fmt: skip
         others = [other for other in others if other[1] not in handled]
         if others:  # T3.10's and T3.11's
             raise NotImplementedError(f"a {others[0][1]} on a held name: T3.10a to T3.11")
