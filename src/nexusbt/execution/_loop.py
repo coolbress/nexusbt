@@ -241,6 +241,8 @@ def _stock_mergers(state: AccountState, session: SessionInputs, held: _state.I64
 
 #: 4.6's unsupported events (5.6.12's policy `unsupported`).
 _UNSUPPORTED = ("exchange_offer", "other")
+#: 5.6.12's mergers: the old name does not exist after the effective session's start.
+_MERGERS = ("cash_merger", *_mergers.SHARE_KINDS)
 #: 4.6's events of no accounting effect: only the event is recorded.
 _NO_EFFECT = ("name_change", "par_change")
 
@@ -524,15 +526,15 @@ def _book_dividends(state: AccountState, session: SessionInputs, held: _state.I6
 
 def _gone(session: SessionInputs) -> set[int]:
     """The names that do not exist in this session (5.6.2): past their terminal session
-    (5.6.13), or cash-merged at an earlier session's start (5.6.12; this one's is
-    `_cash_mergers`')."""
+    (5.6.13), or merged, for cash, shares or both, at an earlier session's start (5.6.12;
+    this one's is the merger passes'), with or without a delisting row naming the merger."""
     gone = {i for i, x, _ in _delistings._exits(session) if x < session.session}
     now, before = session.actions, session.before
     if now is None or before is None:
         return gone
     for chain_id, r in now.actions.chains.items():
         was = before.actions.chains.get(chain_id)
-        if r.kind == "cash_merger" and _dividends._in_effect(r, now) and (
+        if r.kind in _MERGERS and _dividends._in_effect(r, now) and (
                 _dividends._in_effect(was, before)):  # fmt: skip
             if r.instrument_id not in session.instruments:
                 raise AssertionError(f"{chain_id}: {r.instrument_id} is not in the market block")

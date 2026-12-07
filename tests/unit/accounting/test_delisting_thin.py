@@ -324,6 +324,22 @@ def test_an_amount_published_after_x_reaches_cash_once_when_known() -> None:
     assert (later.cash_minor, later.receivable_amount_minor.tolist()) == (0, [3_000])
 
 
+def test_a_total_loss_published_late_ruins_when_known() -> None:
+    # G-134 (b) through the terminal path (#1012, #919: T3.11's): all in X, no cash, its
+    # exit's `ret_observed` -1 public on Tuesday after its start. Monday and Tuesday the
+    # entitlement of unknown amount is still owed: not ruined at a value of 0. Wednesday's
+    # start books 0, nothing is owed, and the sleeve is ruined there.
+    row = observed(-1.0, ts_value_available=OPEN[3] + dt.timedelta(hours=6))
+    monday = run(holding(100), MONDAY, row)
+    tuesday = run(monday.state, 3, row)
+    for day in (monday, tuesday):
+        assert (day.value_minor, day.state.ruined, day.state.entitlement_qty.tolist()) == (
+            0, False, [100])  # fmt: skip
+    wednesday = run(tuesday.state, 4, row).state
+    assert (wednesday.ruined, wednesday.ruined_session, wednesday.cash_minor) == (True, 4, 0)
+    assert wednesday.entitlement_qty.tolist() == []
+
+
 LATE = KNOWN.replace(month=4, day=3)
 CASH_BACK = {"kind": "capital_reduction", "cash_per_share": 1.0}
 
@@ -387,9 +403,14 @@ def test_a_name_left_before_the_session_stops_if_held_or_ordered() -> None:
 def test_an_order_for_a_name_gone_is_rejected() -> None:
     # #916's note: X cash-merged on Monday, a decision buys 100 of X due on Tuesday, and the
     # data still has a traded bar of X at 10,000: `REJECTED(no_instrument)`, not 1,000,000
-    # spent. The same for X delisted on Monday (an observed exit).
+    # spent. The same for X delisted on Monday (an observed exit), and for X merged into Y
+    # for shares, or shares and cash, with no delisting row naming the merger (5.6.2).
     bar = np.array([10_000.0])
-    for rows, exits in (([merger()], ()), ([], (observed(),))):
+    shares = {"kind": "stock_merger", "new_instrument_id": "Y", "ratio_num": 1, "ratio_den": 3,
+              "ratio_new_per_old": 1 / 3, "cash_per_share": None}  # fmt: skip
+    mixed = shares | {"kind": "mixed_merger", "cash_per_share": 500.0}
+    for rows, exits in (([merger()], ()), ([], (observed(),)), ([merger(**shares)], ()),
+                        ([merger(**mixed)], ())):  # fmt: skip
         inputs = SessionInputs(3, bar, bar, bar, np.ones(1, np.int64), 0,
                                actions=at(3, rows), before=at(2, rows), instruments=("X",),
                                prev_mark=bar, calendar=DAYS, currency="KRW",

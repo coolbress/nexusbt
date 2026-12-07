@@ -406,6 +406,47 @@ def rebuilt(orders: pa.Table, events: pa.Table) -> dict[str, int]:
     return {name: qty for name, qty in held.items() if qty}
 
 
+def saved_with_loop(package: Path, project: Path) -> tuple[Path, dict[str, int]]:
+    """`saved`'s run, and the names the loop holds at its end, with their quantities."""
+    ran: list[tuple[SimResult, c.MarketView]] = []
+    real = execution.simulate  # what `_run` calls
+
+    def kept(*args: Any, **kwargs: Any) -> SimResult:
+        ran.append((real(*args, **kwargs), args[1]))
+        return ran[-1][0]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_run, "simulate", kept)
+        folder = saved(package, project)
+    ((result, view),) = ran
+    return folder, {n: int(q) for n, q in zip(view.instruments, result.state.qty, strict=True)
+                    if q}  # fmt: skip
+
+
+def test_positions_rebuild_through_a_held_delisting(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """#1045: a saved run that holds KR:T00001 into its delisting on 2019-01-10 writes a
+    `terminal_entitlement` row whose `qty_delta` is the holding that leaves, and positions
+    rebuilt from the two files equal the loop's."""
+    gone = {"dataset": "delistings", "instrument_id": "KR:T00001", "exit_date": "2019-01-10",
+            "exit_value_status": "observed", "ret_observed": -0.5,
+            "ts_value_available": "2019-01-09T00:00:00+00:00"}  # fmt: skip
+    root = make_snapshot(tmp_path_factory.mktemp("exit") / "data", preset="small",
+                         markets=("KR",), n_kr=2, start=dt.date(2019, 1, 1),
+                         end=dt.date(2019, 3, 29), events=[gone])  # fmt: skip
+    folder, loop = saved_with_loop(root, tmp_path_factory.mktemp("project"))
+    orders = pq.read_table(folder / "orders.parquet")
+    events = pq.read_table(folder / "account_events.parquet")
+    left = [r for r in events.to_pylist() if r["kind"] == "terminal_entitlement"]
+    held = sum((1 if r["side"] == "buy" else -1) * r["fill_qty"] for r in orders.to_pylist()
+               if r["event_kind"] == "fill" and r[c.ID_COLUMN] == "KR:T00001")  # fmt: skip
+    assert [(r[c.ID_COLUMN], r["qty_delta"]) for r in left] == [("KR:T00001", -held)]
+    assert held > 0
+    assert "KR:T00001" not in loop
+    assert rebuilt(orders, events) == loop
+
+
 def test_positions_rebuild_from_orders_and_account_events(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
@@ -417,18 +458,7 @@ def test_positions_rebuild_from_orders_and_account_events(
     root = make_snapshot(tmp_path_factory.mktemp("split") / "data", preset="small",
                          markets=("KR",), n_kr=4, start=dt.date(2019, 1, 1),
                          end=dt.date(2019, 3, 29), events=split)  # fmt: skip
-    ran: list[tuple[SimResult, c.MarketView]] = []
-    real = execution.simulate  # what `_run` calls
-
-    def kept(*args: Any, **kwargs: Any) -> SimResult:
-        ran.append((real(*args, **kwargs), args[1]))
-        return ran[-1][0]
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(_run, "simulate", kept)
-        folder = saved(root, tmp_path_factory.mktemp("project"))
-    ((result, view),) = ran
-    loop = {n: int(q) for n, q in zip(view.instruments, result.state.qty, strict=True) if q}
+    folder, loop = saved_with_loop(root, tmp_path_factory.mktemp("project"))
     events = pq.read_table(folder / "account_events.parquet")
     got = rebuilt(pq.read_table(folder / "orders.parquet"), events)
     assert got == loop

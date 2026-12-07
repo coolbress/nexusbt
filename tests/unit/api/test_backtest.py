@@ -112,7 +112,8 @@ def test_series_holds_what_an_unknown_amount_turned_out_to_be() -> None:
 
 def test_series_of_a_run_that_is_ruined_when_an_unknown_amount_turns_out_0() -> None:
     """G-134 (b)'s shape through `simulate`, with a dividend's amount in the place of the
-    case's terminal amount, which the loop cannot wait for yet (T3.11): 100 X and no cash; a
+    case's terminal amount (which `tests/unit/accounting/test_delisting_thin.py` runs through
+    the terminal path; this one is the series through `simulate`): 100 X and no cash; a
     dividend of X, ex at session 1, whose amount is not out, and X leaves at session 2 worth
     nothing. At a value of 0 with that still owed the sleeve is not ruined; the amount, 0, is
     public by session 3's start, and then it is ruined. No turnover is taken at 0."""
