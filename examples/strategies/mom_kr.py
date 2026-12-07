@@ -10,9 +10,10 @@ and has delistings whose exit value is estimated or unobserved, which the engine
 `[delisting] policy` (spec 5.6.13). Under the default, `observed_then_policy`, a held unobserved
 delisting with no `ret_policy` still stops the run with E13: the engine does not make up its
 value. With these two values the run reaches the end of the snapshot; many other choices, 10
-names at this floor among them, hold such a delisting and stop. To run them, choose an end of
-the range the engine assumes: `policy = "lo"` (the holding is lost) or `policy = "hi"` (it
-keeps its last price) under `[delisting]` in `nexusbt.toml`. The floor is in KRW because the
+names at this floor among them, hold such a delisting and stop. To run them, choose
+`policy = "lo"` (the low end of its range; with no range, the holding is lost) or
+`policy = "hi"` (the high end; with no range, it keeps its last price) under `[delisting]` in
+`nexusbt.toml`. The floor is in KRW because the
 currency form, `AverageTradedValue(63, ccy="USD")`, is not built yet.
 """
 
