@@ -92,6 +92,26 @@ def terminal_value(
     return amount, known, basis
 
 
+#: The policy id a manifest records for a range the engine assumed (#1084 Decisions, 3).
+ENGINE_ASSUMPTION = "engine_assumption"
+
+
+def policy_source(row: Mapping[str, Any], policy: TerminalRule) -> tuple[str | None, str | None]:
+    """Whose rule gave the value `terminal_value` takes for `row` under `policy` (5.6.13):
+    the row's `policy_id`, or `ENGINE_ASSUMPTION` where the end read is a null one of an
+    `unobserved` row's range, and which end, `ret_lo` or `ret_hi`, the engine assumed for it
+    (#1084 Decisions, 2). None for an observed value and for `observed_only`'s and
+    `last_price`'s fixed 0, which read no rule's return."""
+    observed = row["exit_value_status"] == "observed" and policy.policy != "last_price"
+    if observed or policy.policy in ("observed_only", "last_price"):
+        return None, None
+    end = f"ret_{policy.policy}" if policy.policy in ("lo", "hi") else "ret_policy"
+    if row["exit_value_status"] == "unobserved" and end != "ret_policy" and row.get(end) is None:
+        return ENGINE_ASSUMPTION, end
+    named = row.get("policy_id")
+    return (None if named is None else str(named)), None
+
+
 def _policy_return(row: Mapping[str, Any], policy: TerminalRule) -> float:
     """The table's column for an exit that was not observed; an unobserved row's null end is
     `ret_lo = -1` or `ret_hi = 0` (5.6.13 "A null range"), the end given kept, and a range

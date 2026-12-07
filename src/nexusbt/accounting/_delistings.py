@@ -8,7 +8,8 @@ import bisect
 import dataclasses
 import datetime as dt
 import math
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from fractions import Fraction
 from typing import Any
 
@@ -28,6 +29,7 @@ from nexusbt.contracts import (
     TerminalRule,
     terminal_value,
 )
+from nexusbt.contracts._terminal import policy_source
 
 #: The receivables table's `kind` of a delisting's terminal amount (4.6's codes end at 4).
 TERMINAL_CASH = 5
@@ -281,3 +283,18 @@ def publish(state: AccountState, inputs: SessionInputs) -> AccountState:
     kept = {name: column.filter(pa.array(~due)) if name.endswith("_id") else column[~due]
             for name, column in kept.items()}  # fmt: skip
     return dataclasses.replace(state, **kept)
+
+
+def policy_sources(state: AccountState, rows: Iterable[Mapping[str, Any]],
+                   rule: TerminalRule) -> tuple[Counter[str], Counter[str]]:  # fmt: skip
+    """The held exits this run valued by a rule (5.6.13): how many by each policy id, the
+    engine's `engine_assumption` among them (#1084 Decisions, 3), and how many took each end
+    the engine assumed, `ret_lo` or `ret_hi` (Decisions, 2). One per `terminal_entitlement`."""
+    by_id = {str(r["delisting_id"]): r for r in rows}
+    settled = state.journal_kind == _journal.KINDS.index("terminal_entitlement")
+    ids, ends = Counter[str](), Counter[str]()
+    for chain in state.journal_event_chain_id.filter(pa.array(settled)).to_pylist():
+        named, end = policy_source(by_id[chain], rule)
+        ids.update([named] if named is not None else [])
+        ends.update([end] if end is not None else [])
+    return ids, ends
