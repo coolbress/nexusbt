@@ -433,8 +433,16 @@ def test_an_order_for_a_name_gone_is_rejected() -> None:
 
 
 def test_held_delisting_not_built_stops() -> None:
-    with pytest.raises(NotImplementedError, match="short holding"):
+    # A short's terminal obligation is M4's: E18, as a mixed merger's short (#1084).
+    with pytest.raises(CapabilityError) as short:
         step(-100, delistings=(exit_row(),))
+    assert str(short.value).splitlines()[2:7] == [
+        "  what   a held delisting of a short holding is not built yet",
+        "  where  delistings, on delisting L of X, read at the session of 2024-04-01",
+        "  why    a short owes the terminal amount, an obligation at an exit the engine does"
+        " not book yet",
+        "  fix    end the run before 2024-04-01",
+        "  more   spec 5.6.13 and 6.6 E18"]  # fmt: skip
 
 
 def test_cash_merger_held_becomes_its_consideration() -> None:
@@ -527,14 +535,21 @@ def test_cash_merger_not_held_cancels_its_orders() -> None:
 
 
 def test_cash_merger_not_built_stops() -> None:
-    with pytest.raises(NotImplementedError, match="cash merger of a short holding"):
+    with pytest.raises(CapabilityError) as short:
         step(-100, actions=[merger()])
-    # Read late, nothing held now, and the starts say the name was: E18 above. Where they do
-    # not say and the name has had an order, it stops without saying which.
+    assert str(short.value).splitlines()[2:7] == [
+        "  what   a held cash_merger of a short holding is not built yet",
+        "  where  corporate_actions, on cash_merger M of X, read at the session of 2024-04-01",
+        "  why    a short owes the merger's cash per share, an obligation at an exit the"
+        " engine does not book yet",
+        "  fix    end the run before 2024-04-01",
+        "  more   spec 5.6.12 and 6.6 E18"]  # fmt: skip
+    # Read late with no start given, the name having had an order: the loop's `Feed` gives
+    # every start, so a caller that gives none breaks its contract (#1084 Decisions, 16).
     state = o.add(AccountState.start(1, 0), instrument_idx=0, side=Side.SELL, requested_qty=100,
                   decision_price=10_000.0, eligible_from_session=4)  # fmt: skip
     bar, rows = np.array([10_000.0]), [late_merger()]
     inputs = SessionInputs(3, bar, bar, bar, np.ones(1, np.int64), 0, actions=at(3, rows),
                            before=at(MONDAY, rows), instruments=("X",), calendar=DAYS)  # fmt: skip
-    with pytest.raises(NotImplementedError, match="without the holding then"):
+    with pytest.raises(AssertionError, match="no holding of its effective start given"):
         step_session(state, inputs, SimConfig())

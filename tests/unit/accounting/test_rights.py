@@ -112,6 +112,9 @@ def test_unsupported_events_cases() -> None:
     # No price before it: the policy cannot be used (E12).
     with pytest.raises(UnsupportedCorporateActionError, match="it has no price before it"):
         lapse(100, prev=math.nan, config=CASH, kind="exchange_offer")
+    # A kind outside TDS 5.6's list, which the checker refuses: no pass books it.
+    with pytest.raises(AssertionError, match="R: a bogus that no pass books"):
+        lapse(100, kind="bogus")
     # `other` held under `fail`: its article.
     with pytest.raises(UnsupportedCorporateActionError, match="X has an other \\(R\\)"):
         lapse(100, kind="other")

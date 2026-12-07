@@ -163,15 +163,18 @@ def _cash_mergers(state: AccountState, session: SessionInputs, held: _state.I64)
             raise AssertionError(f"{chain_id}: {r.instrument_id} is not in the market block")
         i = session.instruments.index(r.instrument_id)
         if held[i] < 0:
-            raise NotImplementedError("a cash merger of a short holding: 5.6.12's")
+            raise _delistings.not_built(
+                session, "corporate_actions", f"cash_merger {chain_id}", r.instrument_id,
+                "a held cash_merger of a short holding", "a short owes the merger's cash per"
+                " share, an obligation at an exit the engine does not book yet", "5.6.12",
+                ticket=None)  # fmt: skip
         q: int | None = int(held[i])
         if r.ts_effective <= before.ts_open:  # learned late: the holding at its start
             then = _held_at_ex(session, r.ts_effective)
             known = then is not None or not (held[i] or (state.order_instrument_idx == i).any())
             q = None if not known else 0 if then is None else int(then[i])
-        if q is None:
-            raise NotImplementedError("a cash merger read after its effective session, without"
-                                      " the holding then: T3.11")  # fmt: skip
+        if q is None:  # the `Feed` gives every start, and the one before the run
+            raise AssertionError(f"{chain_id}: no holding of its effective start given")
         if q and q != held[i]:
             raise _delistings.not_built(
                 session, "corporate_actions", f"cash_merger {chain_id}", r.instrument_id,
@@ -606,8 +609,8 @@ def _session_start(state: AccountState, session: SessionInputs, config: SimConfi
         handled = {*_dividends.CASH_KINDS, "cash_merger", *_mergers.SHARE_KINDS, "rights_issue",
                    "spinoff", *_UNSUPPORTED, *_NO_EFFECT}  # fmt: skip
         others = [other for other in others if other[1] not in handled]
-        if others:  # T3.10's and T3.11's
-            raise NotImplementedError(f"a {others[0][1]} on a held name: T3.10a to T3.11")
+        if others:  # every kind of TDS 5.6 is booked by one of the passes above
+            raise AssertionError(f"{others[0][0]}: a {others[0][1]} that no pass books")
     for due in found:
         i = due.instrument_idx
         live = np.isin(state.order_status, (Status.NEW, *_WAITING))
