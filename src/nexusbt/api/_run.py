@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from nexusbt import api
 from nexusbt.accounting import AccountState
+from nexusbt.accounting._delistings import policy_sources
 from nexusbt.accounting._dividends import estimated_used, paid_before_ex
 from nexusbt.api import _backtest, _inputs, _orders, _record, _rerun
 from nexusbt.api._daily import daily_table
@@ -27,7 +28,7 @@ from nexusbt.api._prepare import prepare
 from nexusbt.api._tables import account_events_table, decisions_table, orders_table
 from nexusbt.artifacts._tables import ACCOUNT_EVENTS_KEY, DAILY_KEY, DECISIONS_KEY, ORDERS_KEY
 from nexusbt.config._places import Place
-from nexusbt.contracts import ID_COLUMN, CollateralWarning, PinsPolicy
+from nexusbt.contracts import ID_COLUMN, CollateralWarning, PinsPolicy, TerminalRule
 from nexusbt.data import (
     DataConfig,
     _snapshot_folder,
@@ -143,6 +144,10 @@ def run_backtest(
         calendar = opened.calendar(market)
         said = _record.assumptions(got.sim, _lines(opened, market, calendar, view.assumptions),
                                    market=market, user_functions=got.user_functions)  # fmt: skip
+        exits = TerminalRule(got.knobs.delisting_policy, got.knobs.unknown_inclusion)
+        used = policy_sources(result.state, view.delistings or (), exits)
+        ruled, ends = _record.delisting_policies(*used)
+        said += ends
         policy = _record.availability_policy(opened._manifest.data.get("policies"))
         decided = decisions_table(grid, opened.id, opened.semantic_hash, policy)
         decided_hash = table_value_hash(decided, DECISIONS_KEY)
@@ -182,6 +187,7 @@ def run_backtest(
         kept["orders"] = _orders.counts(result)  # the details' `orders` line (3.9, #920)
         info = opened.markets[market]
         txn.set_manifest(dict(got.fields) | {
+            "policies": got.fields["policies"] | {"delisting": ruled},
             "kind": "backtest", "snapshot_id": opened.id,
             "snapshot_semantic_hash": opened.semantic_hash,
             "snapshot_value_hash": opened.value_hash,

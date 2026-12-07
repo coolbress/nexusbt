@@ -181,6 +181,20 @@ def masked_text(value: Any) -> Any:
     return _line(value) if isinstance(value, str) else value
 
 
+def delisting_policies(
+    ids: Mapping[str, int], ends: Mapping[str, int]
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """The manifest's `policies.delisting`, each policy id the run's held exits took with its
+    usage count, `engine_assumption` the engine's (5.6.13, #1084 Decisions, 3; None where none
+    took one), masked as the package's words are; and one `assumptions` sentence for each end
+    of a range the engine assumed (Decisions, 2)."""
+    assumed = {"ret_lo": -1, "ret_hi": 0}
+    said = [f"held exits valued at the engine's assumed {end} = {assumed[end]}, not a"
+            f" producer's: {n}" for end, n in sorted(ends.items())]  # fmt: skip
+    used = masked_text({"policy_ids": dict(sorted(ids.items()))}) if ids else None
+    return used, said
+
+
 def masked_sources(sources: Sequence[str | None]) -> list[str | None]:
     """A calendar's `source` values as `markets.<market>.calendar_sources` keeps them: each
     masked as `masked_text` does, then distinct and sorted again, since two masked values can
