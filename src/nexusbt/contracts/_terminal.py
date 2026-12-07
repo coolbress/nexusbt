@@ -93,18 +93,27 @@ def terminal_value(
 
 
 def _policy_return(row: Mapping[str, Any], policy: TerminalRule) -> float:
-    """The table's column for an exit that was not observed; an unobserved row's null range
-    is `ret_lo = -1`, `ret_hi = 0` (5.6.13 "A null range"), an estimated row's is E13."""
+    """The table's column for an exit that was not observed; an unobserved row's null end is
+    `ret_lo = -1` or `ret_hi = 0` (5.6.13 "A null range"), the end given kept, and a range
+    that assumption inverts is E13 (#1084 Decisions, 2); an estimated row's null end is E13."""
     if policy.policy in ("observed_only", "last_price"):
         return 0.0
-    for name, assumed in (("lo", -1.0), ("hi", 0.0)):
-        if policy.policy == name:
-            if row.get(f"ret_{name}") is not None:
-                return float(row[f"ret_{name}"])
-            if row["exit_value_status"] == "estimated":  # the producer owed it (#907)
-                under = f"is null on an estimated row under [delisting] policy = '{name}'"
-                raise _stopped(row, f"ret_{name}", under)
-            return assumed
+    if policy.policy in ("lo", "hi"):
+        given = {name: row.get(f"ret_{name}") for name in ("lo", "hi")}
+        if row["exit_value_status"] == "estimated":  # nothing assumed: the producer owes it
+            if (read := given[policy.policy]) is None:  # (#907)
+                under = f"is null on an estimated row under [delisting] policy = '{policy.policy}'"
+                raise _stopped(row, f"ret_{policy.policy}", under)
+            return float(read)
+        assumed = zip(given.values(), (-1.0, 0.0), strict=True)
+        lo, hi = (float(v) if v is not None else a for v, a in assumed)
+        if lo > hi and None in given.values():  # the end given beyond the one assumed
+            null, other = ("lo", "hi") if given["lo"] is None else ("hi", "lo")
+            side, end = ("above", lo) if null == "lo" else ("below", hi)
+            inverted = (f"is null, and the {end:g} the engine assumes for it is {side}"
+                        f" ret_{other} = {given[other]:g}: no ordered range")  # fmt: skip
+            raise _stopped(row, f"ret_{null}", inverted)
+        return lo if policy.policy == "lo" else hi
     if row.get("ret_policy") is None:
         under = "is null under [delisting] policy = 'observed_then_policy'"
         raise _stopped(row, "ret_policy", under)

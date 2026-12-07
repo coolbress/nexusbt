@@ -893,24 +893,26 @@ def actions_at_none(day: dt.date) -> ActionsAt:
     return ActionsAt(dt.datetime(day.year, day.month, day.day, tzinfo=dt.UTC), ResolvedActions({}))
 
 
-def test_G22_observed() -> None:  # noqa: N802 - plan T3.11a's name
-    """G-22's four observed rows, through the session loop: under every policy the terminal
-    amount of 100 shares is by `ret_observed`. The estimated rows are T3.11's."""
+def test_G22() -> None:  # noqa: N802 - plan T3.11's name
+    """G-22's eight rows, through the session loop: under every policy an observed row's
+    terminal amount of 100 shares is by `ret_observed`, an estimated row's by the column
+    5.6.13's table gives (#1084; T3.11a held the observed rows alone)."""
     case = yaml.safe_load((CASES / "G-22.yaml").read_text(encoding="utf-8"))
     given = case["input"]
     days = (dt.date(2024, 3, 7), dt.date(2024, 3, 8))
-    read = [r for r in case["expected"] if r["row"] == "observed"]
-    for expected in read:
-        row = given["rows"]["observed"] | {
+    for expected in case["expected"]:
+        row = given["rows"][expected["row"]] | {
             "delisting_id": "G22", "instrument_id": "X", "exit_date": days[1],
             "ref_date": days[0], "ref_price": given["ref_price"]}  # fmt: skip
         config = SimConfig(delisting_policy=DelistingPolicy(expected["policy"]))
         result = leaving_session(shares(given["qty"]), 1, days, given["ref_price"], row, config)
-        got = {"row": "observed", "policy": expected["policy"], "r": row["ret_observed"]}
+        # r as the account shows it: the terminal amount over q x ref, less 1
+        r = round(result.state.cash_minor / (given["qty"] * given["ref_price"] * 100) - 1, 6)
+        got = {"row": expected["row"], "policy": expected["policy"], "r": r + 0.0}
         # no pay date: cash at x (#916 Decisions, 5)
         assert expected == got | {"terminal_minor": result.state.cash_minor}
         assert result.state.qty.tolist() == [0]
-    assert len(read) == 4
+    assert len(case["expected"]) == 8
 
 
 def test_G121a_removal_at_the_terminal_session() -> None:  # noqa: N802 - plan T3.11a's name
@@ -1066,9 +1068,10 @@ def g55_run(given: dict[str, Any], part: dict[str, Any],
 
 def test_G55_distribution_counted_once() -> None:  # noqa: N802 - plan T3.22a's name
     """G-55 (a) to (e): the distribution booked at its ex-date, and with the terminal value
-    151.30 in all. (a), and (e) which is (a) after a split, are a policy's, which a run stops
-    on (E18, #916), and (c)'s amount is not public by x (T3.11): their terminal values are
-    `terminal_value` of the path the engine resolves. (e)'s data also runs as (b). Not here:
+    151.30 in all. (a), and (e) which is (a) after a split, are `observed_only`'s 0, which the
+    default stops on for a null `ret_policy` (E13), and (c)'s amount is not public by x
+    (T3.11): its terminal value is `terminal_value` of the path the engine resolves. (e)'s
+    data also runs as (b). Not here:
     (f) a short, (g) the label, (h) a null flag (T3.22). Printed beside the v3 formula, the
     distribution counted twice."""
     case = yaml.safe_load((CASES / "G-55.yaml").read_text(encoding="utf-8"))
@@ -1089,10 +1092,17 @@ def test_G55_distribution_counted_once() -> None:  # noqa: N802 - plan T3.22a's 
                 "ret_observed_includes_distributions": part["includes_distributions"]}  # fmt: skip
         state, inputs, stale = g55_run(given, part, exit_value)
         distribution = owed(state)
-        if name in "ace":
-            what = "published after the start" if name == "c" else "exit value is unobserved"
-            error = NotImplementedError if name == "c" else CapabilityError
-            with pytest.raises(error, match=what):
+        if name in "ae":  # unobserved, no `ret_policy`: E13 by default (#1084 Decisions, 1)
+            with pytest.raises(AccountingDataError, match="ret_policy is null"):
+                step_session(state, inputs, SimConfig())
+            only = SimConfig(delisting_policy=DelistingPolicy.OBSERVED_ONLY)
+            done = step_session(state, inputs, only)
+            kinds = done.state.receivable_kind.tolist()
+            amounts = dict(zip(kinds, done.state.receivable_amount_minor.tolist(), strict=True))
+            assert (done.state.qty.tolist(), amounts[2]) == ([0], distribution)
+            terminal = amounts[TERMINAL_CASH]
+        if name == "c":
+            with pytest.raises(NotImplementedError, match="published after the start"):
                 step_session(state, inputs, SimConfig())
             (row,) = inputs.delistings
             path, _ = held_path(inputs, 0, row, DecimalRatioPolicy.EXCLUDE_INSTRUMENT)

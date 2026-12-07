@@ -12,7 +12,7 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from nexusbt.accounting import AccountState, _delistings
+from nexusbt.accounting import AccountState, _delistings, _journal
 from nexusbt.contracts import (
     AccountingDataError,
     ActionsAt,
@@ -78,30 +78,42 @@ def step(qty: int, day: int = MONDAY, delistings: tuple[dict[str, Any], ...] = (
     return step_session(state, inputs, config or SimConfig())
 
 
-def test_unobserved_delisting_held_E18() -> None:  # noqa: N802 - plan's name
-    with pytest.raises(CapabilityError) as raised:
-        step(100, delistings=(exit_row(),))
-    assert str(raised.value) == (
-        "CapabilityError [E18]\n"
-        "  layer  config — delistings delisting L\n"
-        "  what   a held delisting whose exit value is unobserved is not built yet\n"
-        "  where  delistings, on delisting L of X, read at the session of 2024-04-01\n"
-        "  why    5.6.13 values it by [delisting] policy, and going on would keep the holding"
-        " at its last price\n"
-        "  fix    end the run before 2024-04-01\n"
-        "  more   spec 5.6.13 and 6.6 E18; ticket T3.11")  # fmt: skip
-    # An exit date that is no session: the first session after it is the terminal one.
-    with pytest.raises(CapabilityError, match="read at the session of 2024-04-01"):
-        step(100, delistings=(exit_row(exit_date=dt.date(2024, 3, 30)),))
+def by_policy(row: dict[str, Any], policy: str, **more: Any) -> StepResult:
+    """100 shares of X held into Monday, its terminal session, under `[delisting] policy`."""
+    config = SimConfig(delisting_policy=DelistingPolicy(policy))
+    return step(100, delistings=(row,), config=config, **more)
 
 
-def test_estimated_delisting_held_E18() -> None:  # noqa: N802 - beside the plan's
-    # #916 Decisions, 1: under every policy, `observed_only` and a given range included.
-    # The zipline preset's `last_price` is the one that settles it (#924 Decisions, 3).
+def test_unobserved_delisting_held_takes_its_policy_value() -> None:
+    # #1084, replacing #916's E18: 100 x 10,000 won and an unobserved exit with no range, so
+    # the engine's -1 and 0 (5.6.13): `lo` loses it all, `hi` and `observed_only` keep it.
+    # The amount is known at x and paid there, with no pay date (#916 Decisions, 5).
+    for policy, cash in (("lo", 0), ("hi", 1_000_000), ("observed_only", 1_000_000)):
+        state = by_policy(exit_row(), policy).state
+        assert (state.qty.tolist(), state.cash_minor, policy) == ([0], cash, policy)
+        # A total loss closes the position with a terminal amount of 0; it does not vanish.
+        note = state.journal_kind.tolist().index(_journal.KINDS.index("terminal_entitlement"))
+        assert (int(state.journal_amount_minor[note]), int(state.journal_qty_delta[note])) == (
+            cash, -100)  # fmt: skip
+    # The default reads `ret_policy`, null here: E13, not the last price kept (#1084
+    # Decisions, 1); an exit date that is no session makes the next session x.
+    for exit_date in (DAYS[MONDAY], dt.date(2024, 3, 30)):
+        with pytest.raises(AccountingDataError, match="ret_policy is null under"):
+            by_policy(exit_row(exit_date=exit_date), "observed_then_policy")
+    assert by_policy(exit_row(ret_policy=-0.3), "observed_then_policy").state.cash_minor == (
+        700_000)  # fmt: skip
+
+
+def test_estimated_delisting_held_takes_its_policy_value() -> None:
+    # #1084, replacing #916's E18: the four columns of 5.6.13's table on 1,000,000 won.
     row = exit_row("estimated", ret_policy=-0.3, ret_lo=-0.8, ret_hi=-0.1)
-    for policy in (p for p in DelistingPolicy if p is not DelistingPolicy.LAST_PRICE):
-        with pytest.raises(CapabilityError, match="exit value is estimated is not built"):
-            step(100, delistings=(row,), config=SimConfig(delisting_policy=policy))
+    table = {"observed_then_policy": 700_000, "observed_only": 1_000_000, "lo": 200_000,
+             "hi": 900_000}  # fmt: skip
+    for policy, cash in table.items():
+        assert by_policy(row, policy).state.cash_minor == cash
+    # A pay date after x: a receivable of that amount until its session.
+    later = by_policy(row | {"pay_date": DAYS[4]}, "lo").state
+    assert (later.cash_minor, later.receivable_amount_minor.tolist()) == (0, [200_000])
 
 
 LAST_PRICE = SimConfig(delisting_policy=DelistingPolicy.LAST_PRICE)

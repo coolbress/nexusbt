@@ -118,6 +118,21 @@ def test_policy_table() -> None:
         assert value(10, PLAIN, gap, "observed_only") == (151.30, X, C)  # reads no range
     assert value(10, PLAIN, row("estimated", ret_lo=None), "hi") == (136.17, X, C)  # its own
     assert value(10, PLAIN, row("estimated", ret_hi=None), "lo") == (60.52, X, C)  # column only
+    # An unobserved row with one end null keeps the end given and assumes the other (#1084
+    # Decisions, 2): -0.6 given, 0 assumed.
+    half = row("unobserved", ret_hi=None)
+    assert value(10, PLAIN, half, "lo") == (60.52, X, C)
+    assert value(10, PLAIN, half, "hi") == (151.30, X, C)
+    for inverted, null in ((row("unobserved", ret_lo=0.5, ret_hi=None), "hi"),
+                           (row("unobserved", ret_lo=None, ret_hi=-1.5), "lo")):  # fmt: skip
+        for policy in ("lo", "hi"):  # both read the range, and there is none in order
+            with pytest.raises(AccountingDataError) as stopped:
+                value(10, PLAIN, inverted, policy)
+            lines = str(stopped.value).splitlines()
+            assert lines[5].startswith(f"  fix    ask the producer for ret_{null}, or set")
+        assert value(10, PLAIN, inverted) == (105.91, X, C)  # `ret_policy`'s -0.3: no range
+    assert lines[2] == ("  what   delisting D1: ret_lo is null, and the -1 the engine assumes "
+                        "for it is above ret_hi = -1.5: no ordered range")  # fmt: skip
     for policy in table:  # an observed row without its return: E13 under every policy (#907)
         with pytest.raises(AccountingDataError) as stopped:
             value(10, PLAIN, row(ret_observed=None), policy)
