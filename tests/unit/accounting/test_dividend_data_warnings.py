@@ -16,7 +16,7 @@ import pytest
 import nexusbt as nx
 from nexusbt.api._record import run_warnings
 from nexusbt.api._run import run_backtest
-from nexusbt.contracts import FallbacksPolicy, SnapshotError
+from nexusbt.contracts import ID_COLUMN, FallbacksPolicy, SnapshotError
 from nexusbt.data import (
     DataConfig,
     estimated_pay_dates,
@@ -29,6 +29,7 @@ from nexusbt.data._capabilities import CapabilityRequest
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.hash import write_hashes
 
+ID = ID_COLUMN
 #: F-05's E30 for the one KR dividend of the package below (spec 4.5).
 SAID = "dividend ex_date may equal record date for 1 KR events; entitlement may be one session late"
 
@@ -61,6 +62,13 @@ def changed(root: Path, at: Path, *, column: str | None = None, hint: str | None
     (copy / "tds.json").write_text(json.dumps(data), encoding="utf-8")
     write_hashes(copy)
     return copy
+
+
+def rows_of(package: Path, kind: str) -> list[dict[str, Any]]:
+    """Every row of the package's dataset of `kind`, from the files tds.json lists."""
+    data = json.loads((package / "tds.json").read_text(encoding="utf-8"))
+    (entry,) = (d for d in data["datasets"] if d["kind"] == kind)
+    return [r for f in entry["files"] for r in pq.read_table(package / f["path"]).to_pylist()]
 
 
 def opened(root: Path, policy: FallbacksPolicy = FallbacksPolicy.WARN) -> Any:
@@ -160,6 +168,52 @@ def test_E28_counted(as_record: Path) -> None:  # noqa: N802 - the warning's cod
     assert "check the dates marked estimated in pay_date_status" in message
     counts, lines = run_warnings({}, [*said, "E30 x"])
     assert (counts, lines) == ({"E28": 1, "E30": 1}, [*said, "E30 x"])
+
+
+def test_F09_assumption(  # noqa: N802 - the fallback's id
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """4.5 F-09: a US package of split-adjusted dividend amounts without dates, a dividend
+    injected before a split (`EventSpec`), declared pay dates (5.6.11), read at `verify =
+    "full"`: its A004 rows of the market are counted, the assumption line in the manifest and
+    one warning line in the run's."""
+    short: dict[str, Any] = {"start": dt.date(2019, 1, 2), "n_kr": 20, "n_us": 20}
+    plain = make_snapshot(tmp_path / "plain", **short)
+    events = rows_of(plain, "corporate_actions")
+    split = next(r for r in events if r[ID].startswith("US:") and r["kind"] == "split")
+    days = sorted(r["session_date"] for r in rows_of(plain, "bars") if r[ID] == split[ID])
+    injected = {"dataset": "corporate_actions", "kind": "cash_dividend", ID: split[ID],
+                "ex_date": days[days.index(split["ex_date"]) - 5].isoformat(),
+                "cash_per_share": 0.5}  # fmt: skip
+    package = make_snapshot(tmp_path / "f09", **short, events=[injected],
+                            degrade=["us_div_split_adjusted_no_dates"])  # fmt: skip
+    data = json.loads((package / "tds.json").read_text(encoding="utf-8"))
+    actions = next(d for d in data["datasets"] if d["kind"] == "corporate_actions")
+    actions.setdefault("params", {})["pay_date_when_missing"] = {"rule": "ex_date"}
+    (package / "tds.json").write_text(json.dumps(data), encoding="utf-8")
+    write_hashes(package)
+    family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
+    (tmp_path / "nexusbt.toml").write_text(family, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NEXUSBT_DATA_ROOT", raising=False)
+    strategy = nx.Strategy(
+        universe=nx.universe("US"), signal=nx.Price.close.latest,
+        rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
+    )  # fmt: skip
+    given = {"defaults": {"start": "2019-01-07", "end": "2019-01-11", "base_ccy": "USD"},
+             "data": {"path": str(package), "verify": "full"}}  # fmt: skip
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        done = run_backtest(strategy, given, {"n": 3})
+    manifest = done.manifest
+    assert manifest is not None
+    (record,) = [f for f in manifest["data"]["fallbacks"] if f["id"] == "F-09"]
+    assert record["market"] == "US"
+    assert record["count"] >= 1
+    line = f"US dividend amounts unverified (A004 {record['count']})"
+    assert line in manifest["assumptions"]
+    said = [w for w in done.warnings if w.startswith("E30 ") and "A004" in w]
+    assert said == [f"E30 {line}"]  # one line, beside the check's own TDS-A004 count line
 
 
 def test_pay_before_ex_counted(as_record: Path) -> None:
