@@ -37,7 +37,9 @@ input:
 # One row per fill session. `adv` is ADV_t, `cap` q_max,t, `smaller_term` which of its two
 # terms is smaller (adv: 0.05 x ADV_t, bar_volume: 0.10 x volume_t), as in G-10.
 # `capacity_bound_reason` is the fill event's (5.6.6), given where the cap held the order back
-# (sessions 1 and 2), null where what remained was within the cap. `event` the order's blocked
+# (sessions 1 and 2; 8.2 names `bar_volume` for session 1). Null where what remained was within
+# the cap, or equal to it (session 3, the contrast) is this case's own reading, as G-10's: 5.6.6
+# does not say whether a cap that equals the remainder "bound" it. `event` the order's blocked
 # event of that session.
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):

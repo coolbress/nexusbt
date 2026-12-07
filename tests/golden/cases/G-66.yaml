@@ -23,7 +23,8 @@ input:
     b: {capital_minor: 10000000, names: 30, weight_each: 1/30, prices: {"5 names": 400000, "25 names": 10000}}
 
 # One row per part (one decision each). `rounding_gap` = sum |w'_i| - sum |T_i| P_i / V;
-# `zero_lot_share` its part from the names with T_i = 0; `target_gap` the weight gap after
+# `zero_lot_share` its part from the names with T_i = 0 (this case's own column, the split the
+# owner's 17.5% names; not a `coverage.parquet` column); `target_gap` the weight gap after
 # rounding, 1/2 sum |w_i - T_i P_i / V| (the `coverage.parquet` columns, 5.6.7), rounded to 6
 # decimals; `warning` E37 when `rounding_gap > 0.05`.
 #
