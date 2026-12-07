@@ -20,6 +20,7 @@ from nexusbt.accounting import _actions, _dividends, _journal, _ratios, _state
 from nexusbt.accounting._state import AccountState
 from nexusbt.contracts import (
     ID_COLUMN,
+    AccountingDataError,
     CapabilityError,
     DecimalRatioPolicy,
     HeldPath,
@@ -66,15 +67,17 @@ def stop_left(state: AccountState, inputs: SessionInputs) -> None:
 
 
 def not_built(inputs: SessionInputs, table: str, event: str, instrument_id: str, what: str,
-              why: str, clause: str) -> CapabilityError:  # fmt: skip
-    """M1b's E18 for what T3.11 builds on a held name, `event` a row or a chain of `table`."""
+              why: str, clause: str, ticket: str | None = "T3.11") -> CapabilityError:  # fmt: skip
+    """M1b's E18 for what is not built on a held name, `event` a row or a chain of `table`;
+    `ticket` the one that builds it, None for a stop that may outlive this one (#1084
+    Decisions, 10)."""
     day = str(inputs.calendar[inputs.session]) if inputs.calendar else f"{inputs.session}"
     return CapabilityError(
         what=f"{what} is not built yet",
         where=f"{table}, on {event} of {instrument_id}, read at the session of {day}",
         why=why,
         fix=f"end the run before {day}",
-        more=f"spec {clause} and 6.6 E18; ticket T3.11",
+        more=f"spec {clause} and 6.6 E18" + (f"; ticket {ticket}" if ticket else ""),
         layer=f"config — {table} {event}",
     )
 
@@ -239,14 +242,56 @@ def settle(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str,
 
 
 def _owed(state: AccountState, inputs: SessionInputs, i: int, row: Mapping[str, Any],
-          minor: int, micros: int, row_at: int) -> AccountState:  # fmt: skip
+          minor: int, micros: int, row_at: int,
+          estimated: bool = False) -> AccountState:  # fmt: skip
     """The terminal amount `minor` of row `row`, known at `micros`, a receivable from this
-    session, paid at the later of it and the pay date's session (5.6.13)."""
+    session, paid at the later of it and the pay date's session (5.6.13); `estimated` where
+    that date is (6.6 E28)."""
     pay_date = row.get("pay_date")
     paid = 0 if pay_date is None else bisect.bisect_left(inputs.calendar, pay_date)
     return _actions.add_row(state, "receivable", kind=TERMINAL_CASH, instrument_idx=i,
                             amount_minor=minor, pay_session=max(paid, inputs.session),
-                            estimated=False, ts_known=micros, journal_row=row_at)  # fmt: skip
+                            estimated=estimated, ts_known=micros, journal_row=row_at)  # fmt: skip
+
+
+def merge_for_cash(state: AccountState, inputs: SessionInputs, i: int, chain: str,
+                   r: Resolution) -> AccountState:  # fmt: skip
+    """5.6.12, a `cash_merger` booked at this session's start on a long holding of `i`, the
+    holding at its effective start: the holding removed and its consideration
+    `q x cash_per_share` one `terminal_entitlement` row (5.9.1's table), a receivable paid at
+    the later of this session and the pay date's, so at (c) of this one without a later pay
+    date, as a delisting's terminal amount is (5.6.13). No `cash_per_share`: E13, no amount
+    assumed (5.6.1; #1084 Decisions, 9); cash in another currency than the sleeve's: E18."""
+    held, effects, name = int(state.qty[i]), r.effects, inputs.instruments[i]
+    if effects.cash_per_share is None:  # 5.6.1: a missing cash_per_share stays E13 (Decisions, 9)
+        day = str(inputs.calendar[inputs.session]) if inputs.calendar else f"{inputs.session}"
+        raise AccountingDataError(
+            what=f"cash_merger {chain} of {name}: cash_per_share is null on a held name",
+            where=f"table corporate_actions, key event_id={r.event_id}, column cash_per_share",
+            why="a held cash merger's consideration is q x cash_per_share, and the engine"
+                " assumes no amount for it (5.6.1, 5.6.12)",
+            fix=f"ask the producer for cash_per_share, or end the run before {day}",
+            more="spec 5.6.1 and 5.6.12; 6.6 E13",
+            layer="data — corporate_actions / column cash_per_share", subject="corporate_actions",
+        )  # fmt: skip
+    if effects.currency is not None and effects.currency != inputs.currency:
+        raise not_built(inputs, "corporate_actions", f"cash_merger {chain}", name,
+                        f"a held cash merger paid in {effects.currency}, not {inputs.currency},",
+                        "its cash would be booked in the sleeve's currency without a rate",
+                        "5.6.12", ticket=None)  # fmt: skip
+    unrounded = held * effects.cash_per_share * 10.0**inputs.minor_unit
+    minor = int(_state.round_minor(np.array([unrounded]))[0])
+    opened = inputs.actions.ts_open if inputs.actions is not None else None
+    if opened is None:
+        raise AssertionError("a cash merger at a session without its start")
+    micros = (opened - _EPOCH) // dt.timedelta(microseconds=1)
+    state, row_at = _journal.note(
+        _removed(state, i), "terminal_entitlement", chain, session=inputs.session,
+        instrument_idx=i, amount_minor=minor, unrounded=unrounded, qty_delta=-held,
+        ts_known=micros)  # fmt: skip
+    row = {"pay_date": effects.pay_date}
+    return _owed(state, inputs, i, row, minor, micros, row_at,
+                 estimated=effects.pay_date_status == "estimated")  # fmt: skip
 
 
 def terminal(state: AccountState) -> _state.Flags:
@@ -294,6 +339,8 @@ def policy_sources(state: AccountState, rows: Iterable[Mapping[str, Any]],
     settled = state.journal_kind == _journal.KINDS.index("terminal_entitlement")
     ids, ends = Counter[str](), Counter[str]()
     for chain in state.journal_event_chain_id.filter(pa.array(settled)).to_pylist():
+        if chain not in by_id:  # a cash merger's consideration (5.6.12): no rule's value
+            continue
         named, end = policy_source(by_id[chain], rule)
         ids.update([named] if named is not None else [])
         ends.update([end] if end is not None else [])
