@@ -44,7 +44,7 @@ permissions:
 
 jobs:
   ci:
-    uses: coolbress/plinth/.github/workflows/python-ci.yml@05cd5d63e4f2e31698e307531a3313bf63b56c9e
+    uses: coolbress/plinth/.github/workflows/python-ci.yml@b27fdb1eef0b4444be78d072bff7f1dbdd3b2a1f
     with:
       # pyproject declares `requires-python = ">=3.13"` and `.python-version` is
       # 3.13, so there is no other version to test: a value here would run the
