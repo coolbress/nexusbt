@@ -102,8 +102,30 @@ def test_halted_or_missing_bar_does_not_fill() -> None:
     assert caught.value.parts["what"] == (
         "a bar an order is due on has no obs_status: instrument KR:T00001, session 2020-01-08"
     )
-    # No bar at all, and a traded bar without a close for an order at the close: later tickets.
-    for config_, inputs in ((config, bar(2, NAN, NAN, 50.0, NO_BAR)),
-                            (at_close, bar(2, 50.0, NAN, 50.0))):  # fmt: skip
-        with pytest.raises(NotImplementedError, match="an order due without a bar, or at a close"):
-            step_session(due(50.0, config_), inputs, config_)
+
+
+def test_no_price_at_the_close_or_no_instrument() -> None:
+    """5.6.2 (#1086 Decisions, 1 and 2): a traded bar with no close blocks a close-phase order,
+    `blocked(close_not_positive)`, and it carries over; a state's reason comes first. An order
+    due in a session where its instrument has no bar, before its listing or after it left, is
+    `REJECTED(no_instrument)` at `session_start`, before it is accepted, in either phase."""
+    config, at_close = SimConfig(), SimConfig(at=ExecutionAtPolicy.CLOSE)
+    accepted = ("SESSION_START", "ACCEPTED", None, 0)
+    for close in (NAN, 0.0, -1.0):
+        result = step_session(due(50.0, at_close), bar(2, 50.0, close, 50.0), at_close)
+        assert told(result) == [accepted, ("CLOSE_FILL", "blocked", "close_not_positive", 100)]
+        assert result.state.order_remaining_qty.tolist() == [100]
+        assert result.state.cash_minor == 1_000_000
+    quiet = bar(2, NAN, 0.0, 50.0, NO_TRADE)  # both: the bar's state is the reason
+    assert told(step_session(due(50.0, at_close), quiet, at_close))[-1][2] == "no_trade"
+    for config_ in (config, at_close):
+        result = step_session(due(50.0, config_), bar(2, NAN, NAN, 50.0, NO_BAR), config_)
+        assert told(result) == [("SESSION_START", "REJECTED", "no_instrument", 100)]
+        state = result.state
+        quantities = [int(getattr(state, f"order_{k}_qty")[0])
+                      for k in ("requested", "filled", "cancelled", "remaining")]  # fmt: skip
+        assert (quantities, state.cash_minor) == ([100, 0, 100, 0], 1_000_000)
+    # Accepted, then no bar and no delisting row that cancels it (5.6.13): not built.
+    halted = step_session(due(50.0, config), bar(2, NAN, NAN, 50.0, HALTED), config).state
+    with pytest.raises(NotImplementedError, match="an accepted order of a name with no bar"):
+        step_session(halted, bar(3, NAN, NAN, 50.0, NO_BAR), config)
