@@ -317,3 +317,125 @@ def test_G30() -> None:  # noqa: N802 - plan T3.12's name
     last = [(p.name, e.kind, e.reason, e.qty) for p, e in run.steps[-1].events]
     assert ("OPEN", "blocked", "halted", 48) in last  # carried over, the order's remainder
     assert view.calendar[owed["pay_session"]] == dividend["pay_date"]  # after the run
+
+
+def _sessions(bars: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """A case's bar rows by session: `sessions: "1 to 20"` or `"1, 2, 3"` or `"0"`."""
+    out: dict[int, dict[str, Any]] = {}
+    for row in bars:
+        given = str(row["sessions"])
+        if " to " in given:
+            low, high = map(int, given.split(" to "))
+            numbers = list(range(low, high + 1))
+        else:
+            numbers = [int(n) for n in given.split(",")]
+        out |= dict.fromkeys(numbers, row)
+    return out
+
+
+def _one_order_run(name: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """G-14 or G-31: a market buy decided at session 0's close, then the case's sessions. Per
+    session: its `blocked` event, its end event, the order's age once `close_mark` is done, its
+    four quantities and status, the cash. The case's settings other than the age are the
+    volume cap's, which the loop does not apply (#1087), and are all 1.0 or 1 so as not to bind."""
+    case = yaml.safe_load((CASES / f"{name}.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    placed, capital = given["order"], given["capital_minor"]
+    assert (placed["decision_session"], placed["side"], placed["type"], placed["at"],
+            placed["tif"], given["costs"]) == (0, "buy", "market", "open", "gtc",
+                                               {"profile": "none"})  # fmt: skip
+    settings = given["settings"]
+    assert (settings["max_participation"], settings["adv_min_obs"]) == (1.0, 1)
+    config = SimConfig(max_age_sessions=settings.get("max_order_age_sessions", 20))
+    bars = _sessions(given["bars"])
+    state, last = AccountState.start(1, capital), math.nan
+    rows = []
+    for n in sorted(bars):
+        bar = bars[n]
+        price = {k: np.array([math.nan if bar.get(k) is None else float(bar[k])])
+                 for k in ("open", "close")}  # fmt: skip
+        last = last if math.isnan(price["close"][0]) else price["close"][0]
+        weight = None
+        if n == 0:  # the requested quantity at the decision's close
+            weight = np.array([placed["requested_qty"] * last / capital])
+        inputs = SessionInputs(n, price["open"], price["close"], np.array([last]),
+                               np.ones(1, np.int64), 0, weight,
+                               np.array([OBS[bar["obs_status"]]], np.int8))  # fmt: skip
+        result = step_session(state, inputs, config)
+        state = result.state
+        said = [(e.kind, e.reason) for _, e in result.events]
+        fills = [e for _, e in result.events if e.kind == "fill"]
+        rows.append({
+            "session": n,
+            "event": next((f"blocked({r})" for k, r in said if k == "blocked"), None),
+            "end": next((f"{k}({r})" for k, r in said if k in ("EXPIRED", "CANCELLED",
+                                                                 "REJECTED")), None),
+            "age_sessions": int(state.order_age_sessions[0]),
+            "fill_qty": fills[0].qty if fills else (0 if n else None),
+            "fill_price": fills[0].price if fills else None,
+            **{f"{k}_qty": int(getattr(state, f"order_{k}_qty")[0])
+               for k in ("filled", "cancelled", "remaining")},
+            "status": Status(state.order_status[0]).name,
+            "cash_minor": state.cash_minor,
+        })  # fmt: skip
+    assert int(state.order_requested_qty[0]) == placed["requested_qty"]
+    return case, rows
+
+
+def test_G14() -> None:  # noqa: N802 - plan T3.5a's name
+    """G-14: an order through a 20-session halt is `blocked(halted)` in each, its age counted
+    through the halt, and `EXPIRED(max_age)` at the 20th `close_mark`, after that session's
+    `blocked` event; nothing of it fills when the name trades again (5.6.2, 5.6.3 (6))."""
+    case, rows = _one_order_run("G-14")
+    columns = ("session", "event", "end", "age_sessions", "filled_qty", "cancelled_qty",
+               "remaining_qty", "status")  # fmt: skip
+    assert [{k: row[k] for k in columns} for row in rows] == case["expected"]
+    assert rows[-1]["cash_minor"] == case["input"]["capital_minor"]  # nothing filled
+
+
+def test_G31() -> None:  # noqa: N802 - plan T3.5a's name
+    """G-31: a traded bar whose open is null blocks the open buy, `blocked(no_open)`, not a
+    fill at the previous close, and the order fills at the next session's open (5.6.4)."""
+    case, rows = _one_order_run("G-31")
+    columns = ("session", "event", "fill_qty", "fill_price", "filled_qty", "cancelled_qty",
+               "remaining_qty", "status", "cash_minor")  # fmt: skip
+    assert [{k: row[k] for k in columns} for row in rows] == case["expected"]
+
+
+def test_G129_close_not_positive_blocks_the_close_sell() -> None:  # noqa: N802 - #901's name
+    """G-129 (a): a market `at=close` sell due on a traded day whose close is 0.00 is
+    `blocked(close_not_positive)` and the sell fills at day 4's close of 9.00. The 100 held are
+    bought in this test at day 2's close of 10.00, decided at day 1's. Day 3's valuation price
+    is given as the stale 10.00 (5.6.3 (6), which `_marks` computes and its own tests check), so
+    the value row checks only that the block leaves the holding; the case's other rows of (a)
+    are the read's and the first screen's."""
+    case = yaml.safe_load((CASES / "G-129.yaml").read_text(encoding="utf-8"))
+    part = case["input"]["a"]
+    assert (part["holding"], part["order"]) == ({"qty": 100}, {
+        "side": "sell", "type": "market", "at": "close", "tif": "gtc", "qty": 100,
+        "due": "day 3"})  # fmt: skip
+    closes = {b["day"]: b["close"] for b in part["bars"]}
+    assert (closes, part["bars"][1]["obs_status"]) == ({2: 10.0, 3: 0.0, 4: 9.0}, "traded")
+    config, one, traded = SimConfig(at=ExecutionAtPolicy.CLOSE), np.ones(1, np.int64), \
+        np.zeros(1, np.int8)  # fmt: skip
+
+    def day(n: int, close: float, mark: float, weight: float | None) -> SessionInputs:
+        return SessionInputs(n, np.array([close]), np.array([close]), np.array([mark]), one, 2,
+                             None if weight is None else np.array([weight]), traded)  # fmt: skip
+
+    state = step_session(AccountState.start(1, 100_000), day(1, 10.0, 10.0, 1.0), config).state
+    bought = step_session(state, day(2, closes[2], closes[2], 0.0), config)
+    assert (bought.state.qty.tolist(), bought.state.cash_minor) == ([100], 0)
+    assert bought.state.order_requested_qty.tolist()[-1] == part["order"]["qty"]
+    blocked = step_session(bought.state, day(3, closes[3], closes[2], None), config)
+    facts = {r["fact"]: r["value"] for r in case["expected"] if r["part"] == "a"}
+    [event] = [e for p, e in blocked.events if p is Phase.CLOSE_FILL]
+    assert f"{event.kind}({event.reason})" == facts["day_3_close_sell"]
+    assert (event.qty, blocked.state.qty.tolist()) == (100, [100])  # carried over
+    assert blocked.value_minor == facts["day_3_holding_value_minor"]  # the stale 10.00
+    sold = step_session(blocked.state, day(4, closes[4], closes[4], None), config)
+    [fill] = [e for p, e in sold.events if p is Phase.CLOSE_FILL]
+    assert (fill.kind, fill.qty, fill.cash_minor) == (
+        "fill", facts["day_4_close_sell_fill_qty"], facts["day_4_close_sell_proceeds_minor"],
+    )  # fmt: skip
+    assert (sold.state.qty.tolist(), sold.state.cash_minor) == ([0], 90_000)

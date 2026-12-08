@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-28
+- Amended by: [ADR 0057](0057-a-run-books-no-cost-of-its-own-unless-the-user-sets-one.md) (2026-12-08)
 - Spec: §5.6.8
 
 ## Context

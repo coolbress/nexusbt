@@ -5,7 +5,7 @@ Market orders at no cost: one fills at its phase's raw price, moved against the 
 `traded`, that is halted all day, or that has no such price (5.6.5, 5.6.4), where it records a
 `blocked` event and carries over. What a phase does not do yet raises `NotImplementedError`
 where a run would otherwise go on wrongly, or is named in its function: the fill's `avg_cost`,
-the other tradability rules (T3.5a), the volume cap (T3.5b), limit and stop orders (T3.6),
+the price limits (T3.5a), the volume cap (T3.5b), limit and stop orders (T3.6),
 costs, corporate actions and receivables, and a sleeve with shorts' ruin (T4.15a).
 """
 
@@ -545,8 +545,11 @@ def _gone(session: SessionInputs) -> set[int]:
 def _reject_gone(state: AccountState, session: SessionInputs) -> Made:
     """An order due this session for a name gone from it is `REJECTED(no_instrument)`, before
     it is accepted: a decision after a cash merger or a delisting, while the data may still
-    have a bar of the name (#916's note)."""
+    have a bar of the name (#916's note), or one for a name with no bar in the session, before
+    its listing or after it left (#1086 Decisions, 2)."""
     gone, events = _gone(session), []
+    if session.obs_status is not None:
+        gone |= set(np.flatnonzero(session.obs_status == -1).tolist())
     for row in _rows(state, Status.NEW):
         due = state.order_eligible_from_session[row] <= session.session
         if due and int(state.order_instrument_idx[row]) in gone:
@@ -705,9 +708,12 @@ def _blocked(code: int, at: At, session: SessionInputs, instrument: int) -> str 
             layer=f"data — snapshot {session.snapshot_id} / bars / column obs_status"
                   f" / producer {session.producer}",
         )  # fmt: skip
-    if code == 6 or (code == 4 and at is At.CLOSE):
-        raise NotImplementedError("an order due without a bar, or at a close that is no price")
-    return "no_open" if code == 4 else _REASON.get(code)
+    if code == 6:  # one not yet accepted is `_reject_gone`'s; one accepted leaves by 5.6.13
+        raise NotImplementedError("an accepted order of a name with no bar this session, which"
+                                  " no delisting row cancels: 5.6.13")  # fmt: skip
+    if code == 4:  # a state's reason comes before a price's (#1086 Decisions, 1)
+        return "no_open" if at is At.OPEN else "close_not_positive"
+    return _REASON.get(code)
 
 
 def _bar_codes(session: SessionInputs, price: _state.F64, config: SimConfig) -> _step.I8:
