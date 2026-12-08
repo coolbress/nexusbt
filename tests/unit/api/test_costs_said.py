@@ -52,6 +52,14 @@ def test_not_booked_says_why() -> None:
     assert statutory_said(off, "KR", taxed, DAYS) == "not booked ([costs] statutory = false)"
 
 
+def test_a_preset_run_says_its_slippage() -> None:
+    """3.9 rule 3, 5.6.15: a `preset="zipline"` run's place reads its slippage, whatever its
+    `assumptions` hold, until the preset's commission is built (decision 2026-12-05, #923)."""
+    sim = {"fill_model": "zipline-close-v1", "slippage_bps": 5.0}
+    preset = {"sim_config": sim, "assumptions": [booked_costs(ON, "not booked (no verified row)")]}
+    assert costs_said(preset) == "slippage 5 bp · no commission and no statutory charges included"
+
+
 def test_not_shown_lines_end_by_state() -> None:
     """Decision 9: under `none`, `statutory charges only` when one was booked, else
     `no costs booked`; under `bps` the line waits for its ticket."""
