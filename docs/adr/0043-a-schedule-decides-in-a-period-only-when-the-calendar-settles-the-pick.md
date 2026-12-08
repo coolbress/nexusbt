@@ -1,6 +1,6 @@
 # 43. A schedule decides in a period only when the calendar settles which session the pick is
 
-- Status: Accepted (2026-11-15, by the coordinating session at the owner's request, issue #461 Decision)
+- Status: Accepted (2026-11-15, by the owner, issue #461 Decision)
 - Date: 2026-11-15
 - Spec: §3.7, §5.1.3, §5.1.6, §1.3 INV-01, INV-02, INV-14
 
