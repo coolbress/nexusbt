@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import itertools
 import json
 import re
 import shutil
@@ -1762,6 +1763,15 @@ def test_a_bps_run_books_its_cost_and_says_so(moving: Path, project: Path) -> No
     events = pq.read_table(done.path / "account_events.parquet").to_pylist()
     costs = {r["event_chain_id"]: r["amount_minor"] for r in events if r["kind"] == "cost"}
     assert costs == {r["event_id"]: -r["bps_cost_minor"] for r in fills if r["bps_cost_minor"]}
+    unrounded = {r["event_id"]: r["cost_unrounded"] for r in fills}
+    for before, row in itertools.pairwise(events):  # each right after its fill_cash
+        if row["kind"] == "cost":
+            assert (before["kind"], before["event_chain_id"]) == (
+                "fill_cash",
+                row["event_chain_id"],
+            )
+            assert row["cash_after_minor"] == before["cash_after_minor"] + row["amount_minor"]
+            assert row["amount_unrounded"] == pytest.approx(-unrounded[row["event_chain_id"]])
     daily = pq.read_table(done.path / "daily.parquet")
     assert sum(daily["cost_bps"].to_pylist()) == sum(r["bps_cost_minor"] for r in fills) > 0
     said = "your bps(5, 25) · statutory charges not booked (no verified row)"

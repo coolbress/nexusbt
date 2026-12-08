@@ -38,7 +38,8 @@ class Components:
 
     @property
     def unrounded(self) -> float:
-        """The sum before rounding, the event's `cost_unrounded`."""
+        """The sum before rounding, in the currency's unit; the event's `cost_unrounded` is it
+        in minor units, as `amount_unrounded` is."""
         return float(sum(getattr(self, f.name) for f in fields(self)))
 
     def minor(self, minor_unit: int) -> dict[str, int]:

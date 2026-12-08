@@ -228,3 +228,13 @@ def test_bps_booked_at_the_fill() -> None:
                                      SimConfig()).state, session(1, None), SimConfig())  # fmt: skip
     assert [(e.qty, e.costs) for _, e in none.events if e.kind == "fill"] == [(1_000, ())]
     assert none.state.cash_minor == 0
+    # In cents (minor unit 2): $1,000 all in at $10.01 is 99 shares, 99,099 cents, and 5 bp of
+    # it 49.5495 cents, booked 50: 99,149 out of 100,000 leaves 851.
+    cents, dollar = np.array([10.01]), AccountState.start(1, 100_000)
+    decided = step_session(dollar, SessionInputs(0, cents, cents, cents, one, 2, np.ones(1)),
+                           config).state  # fmt: skip
+    bought = step_session(decided, SessionInputs(1, cents, cents, cents, one, 2), config)
+    (fill,) = [e for _, e in bought.events if e.kind == "fill"]
+    assert (fill.qty, fill.cash_minor, dict(fill.costs)["bps"]) == (99, -99_099, 50)
+    assert fill.cost_unrounded == pytest.approx(49.5495)
+    assert bought.state.cash_minor == 851
