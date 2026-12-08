@@ -180,7 +180,7 @@ def check_coverage(rows: Iterable[CostRow], country: str, groups: Sequence[str],
     if gaps:
         listed = ", ".join(f"({c}, {y}, {s}, {k})" for c, y, s, k in gaps)
         raise CostTableError(
-            what=f"the cost table has no rows for {listed}", where="costs/*.csv",
+            what=f"the cost table has no verified rows for {listed}", where="costs/*.csv",
             why="realistic costs need every component",
             fix="use bps(), or add verified rows to costs/*.csv", more="spec 5.6.8",
             layer="config — nexusbt.toml [costs] profile = 'realistic'",
