@@ -44,7 +44,7 @@ bars:                                   # KR:T00001 as traded; the package's 1.0
 # (instrument, event) pair some window crossed, so 1 from the row of e on. The NaN cells are 3,
 # in 2 rows, from 1 event; the count is 1, not 2 or 3 (#341).
 #
-# Hand-checked 2026-11-10 (#222), via the coordinating session, recomputed from 5.3.3 / 4.6 / 3.4
+# Hand-checked 2026-11-10 (#222), recomputed from 5.3.3 / 4.6 / 3.4
 # without this file, all five rows:
 #   e = 2020-01-07 (row 3). Row t crosses e when t - 2 < 3 <= t: t = 3 and t = 4 only.
 #   t = 2020-01-07: rows 1, 2 NaN, row 3 as traded -> nanmean(NaN, NaN, 90) = 90;

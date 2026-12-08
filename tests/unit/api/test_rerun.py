@@ -794,7 +794,7 @@ def test_another_user_s_rerun_is_not_another_environment_by_the_masking(
     copied: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
     named: str, version: str, differs: list[str],
 ) -> None:  # fmt: skip
-    """#1003 (the control tower, with Decisions 2 to 4): a distribution named for the user is
+    """#1003 (Decisions 2 to 4): a distribution named for the user is
     `"<local path>"` in the run alice sealed and keeps its name in bob's rerun, or the other
     way round; that alone is not another environment. `rerun` compares no `config`."""
     from nexusbt.api import _rerun

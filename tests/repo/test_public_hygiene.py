@@ -42,6 +42,12 @@ RULE_LINE = {
 DATA_SUFFIX = (".parquet", ".duckdb", ".csv")
 DATA_ALLOWED = ("src/nexusbt/resources/", "tds/conformance/")
 
+#: A record says what was decided or checked, not which agent session did it (#1137). The
+#: brackets keep these lines from matching themselves.
+RUN_WORDING = re.compile(
+    r"(coordinating|implementing|working|merging) session|control[ ]tower|who[ ]delegated", re.I
+)
+
 #: (file name, its text, the private words) → findings.
 TextCheck = Callable[[str, str, list[str]], list[str]]
 
@@ -110,6 +116,17 @@ def internal_refs(name: str, text: str, words: list[str]) -> list[str]:
     return out
 
 
+def run_wording(name: str, text: str, words: list[str]) -> list[str]:
+    """`RUN_WORDING` in a line, or split over a line and the next, comment mark aside."""
+    lines = [line.strip() for line in text.splitlines()]
+    out = []
+    for n, (line, after) in enumerate(zip(lines, [*lines, ""][1:], strict=True), 1):
+        found = RUN_WORDING.search(f"{line} {after.lstrip('#:>*/ ')}")
+        if found and found.start() < len(line):
+            out.append(f"{name}:{n}: wording about how the work was run")
+    return out
+
+
 def scan(root: Path, check: TextCheck, prefixes: tuple[str, ...] = ("",)) -> list[str]:
     words = banned_words(root)
     out: list[str] = []
@@ -149,6 +166,10 @@ def test_tds_public_has_no_producer_names() -> None:
 
 def test_no_data_files() -> None:
     assert data_files(repo_files(ROOT)) == []
+
+
+def test_no_run_wording() -> None:
+    assert scan(ROOT, run_wording) == []
 
 
 def test_fixtures_are_synthetic() -> None:
@@ -229,6 +250,25 @@ def test_planted_files_fail_and_a_section_number_passes(
 )
 def test_internal_refs_cases(name: str, line: str, hits: int) -> None:
     assert len(internal_refs(name, line, [])) == hits
+
+
+@pytest.mark.parametrize(
+    ("parts", "hits"),
+    [  # the wordings are built, like the addresses above
+        (("via the Coordinating", "session, recomputed"), [1]),
+        (("a\nby the implementing", "session"), [2]),
+        (("the working", "session's list"), [1]),
+        (("at the merging", "session"), [1]),
+        (("(the control", "tower)"), [1]),
+        (("the owner, who", "delegated it"), [1]),
+        (("# via the coordinating\n#", "session"), [1]),
+        (("#: via the coordinating\n#:", "session"), [1]),
+        (("written by another", "session; this session's close"), []),
+    ],
+)
+def test_run_wording_cases(parts: tuple[str, str], hits: list[int]) -> None:
+    expected = [f"a.yaml:{n}: wording about how the work was run" for n in hits]
+    assert run_wording("a.yaml", " ".join(parts), []) == expected
 
 
 def test_data_files_cases() -> None:

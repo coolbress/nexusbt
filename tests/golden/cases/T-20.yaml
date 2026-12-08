@@ -37,7 +37,7 @@ bars:
 # min_periods=1) at the
 # row, null while the window is not yet full (warm-up 2 rows). `target`: top(1).
 #
-# Hand-checked 2026-11-10 (#222), via the coordinating session, recomputed from the tiny
+# Hand-checked 2026-11-10 (#222), recomputed from the tiny
 # calendar (close 06:30Z) and 5.1.2 without this file, all five rows:
 #   ready(2020-01-06) = 06:35Z < 06:33Z of the next day: the late bar is NaN in its row
 #   2020-01-06 A: nanmean(10, 11) = 10.5 < 12.2 -> B
