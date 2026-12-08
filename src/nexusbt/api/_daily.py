@@ -17,8 +17,7 @@ if TYPE_CHECKING:
     from nexusbt.contracts import MarketView
     from nexusbt.execution import SimResult
 
-#: `daily.parquet`'s cost columns and the `orders.parquet` columns each sums (5.9.1): 0 until
-#: the cost rules are built (#841).
+#: `daily.parquet`'s cost columns and the `orders.parquet` columns each sums (5.9.1).
 _COSTS = {"cost_commission": "commission_minor", "cost_tax": "tax_minor",
           "cost_spread": "spread_cost_minor", "cost_impact": "impact_cost_minor",
           "cost_other": "other_cost_minor",

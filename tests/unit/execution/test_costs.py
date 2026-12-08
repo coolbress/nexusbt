@@ -14,8 +14,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from nexusbt.contracts import CostTableError
-from nexusbt.execution import _step
+from nexusbt.accounting import AccountState
+from nexusbt.contracts import CostProfilePolicy, CostTableError, SessionInputs
+from nexusbt.execution import SimConfig, _step, step_session
 from nexusbt.execution._costs import (
     Components,
     CostRow,
@@ -195,3 +196,35 @@ def test_coverage_E23() -> None:  # noqa: N802 - the name the issue gives
                                  date(2015, 7, 1), True)]  # fmt: skip
     with pytest.raises(CostTableError, match=r"no rows for \(KR, 2015, sell, tax\)\n"):
         check_coverage(short, "KR", ["KOSPI"], date(2015, 1, 2), date(2015, 12, 30))
+
+
+def test_bps_booked_at_the_fill() -> None:
+    """5.6.8 `bps` under the loop: the buy's 5 bp and the sale's 25 bp, each a deduction apart
+    from the fill's cash, and the buy's need counting its cost (5.6.7)."""
+    config = SimConfig(cost_profile=CostProfilePolicy.BPS, bps={"buy": 5.0, "sell": 25.0})
+    price, one = np.array([10_000.0]), np.ones(1, np.int64)
+    state = AccountState.start(1, 10_000_000)
+
+    def session(t: int, weight: float | None) -> SessionInputs:
+        target = None if weight is None else np.array([weight])
+        return SessionInputs(t, price, price, price, one, 0, target)
+
+    fills = []
+    for t, weight in enumerate((1.0, None, 0.0, None)):
+        step = step_session(state, session(t, weight), config)
+        state = step.state
+        fills += [(e.qty, e.cash_minor, dict(e.costs), e.cost_unrounded, state.cash_minor)
+                  for _, e in step.events if e.kind == "fill"]  # fmt: skip
+    # All in at 10,000 won: 1,000 shares need 10,000,000 + 5,000 of cost, above the cash, so
+    # 999 are bought: 9,990,000 + 4,995 = 9,994,995, leaving 5,005. Sold at 10,000: 9,990,000
+    # in, 24,975 (25 bp) out: 5,005 + 9,965,025 = 9,970,030.
+    zero = dict.fromkeys(("commission", "tax", "spread", "impact", "other"), 0)
+    assert fills == [
+        (999, -9_990_000, zero | {"bps": 4_995}, 4_995.0, 5_005),
+        (999, 9_990_000, zero | {"bps": 24_975}, 24_975.0, 9_970_030),
+    ]
+    # The default `none` books nothing: the same buy takes all 1,000 shares.
+    none = step_session(step_session(AccountState.start(1, 10_000_000), session(0, 1.0),
+                                     SimConfig()).state, session(1, None), SimConfig())  # fmt: skip
+    assert [(e.qty, e.costs) for _, e in none.events if e.kind == "fill"] == [(1_000, ())]
+    assert none.state.cash_minor == 0

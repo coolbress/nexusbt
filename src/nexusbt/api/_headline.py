@@ -51,6 +51,19 @@ def slippage_only(sim: Mapping[str, Any]) -> str:
     return f"slippage {sim['slippage_bps']:g} bp · no commission and no statutory charges included"
 
 
+def booked_costs(sim: Mapping[str, Any]) -> str:
+    """What the run books, for the `costs` place and the manifest's `assumptions`: a preset
+    run's slippage, or the user's `bps` (buy, sell) with the statutory charges, none of which
+    a run books yet (#1085 Decisions, 2 and 10); "" for any other run."""
+    if is_parity(sim):
+        return slippage_only(sim)
+    if sim.get("cost_profile") != "bps":
+        return ""
+    why = "no verified row" if sim["statutory"] else "[costs] statutory = false"
+    rates = f"{sim['bps']['buy']:g}, {sim['bps']['sell']:g}"
+    return f"your bps({rates}) · statutory charges not booked ({why})"
+
+
 def _later(place: str) -> str:
     return not_built(WAITS[place])
 
@@ -215,7 +228,7 @@ def headline(run: Run, details_not_built: int = 0) -> str:
     got = {n: _row(metrics, n) for n in names}
     sessions = int(metrics.column("n_valid")[0].as_py())
     sim = manifest["sim_config"]
-    booked = slippage_only(sim) if is_parity(sim) else ""
+    booked = booked_costs(sim)
     body = [
         *_return_and_trust(got, span, sessions),
         *_costs(got["turnover"], under_a_year(span), booked),

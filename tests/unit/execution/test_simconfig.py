@@ -127,15 +127,16 @@ def test_unapplied_knob_stops_before_the_run() -> None:
             step_session(start, one, config)
     read = SimConfig(tif="day", max_age_sessions=5, cost_reserve_bps=10)
     assert step_session(start, one, read).state.order_requested_qty.tolist() == [9_990]
-    # #918 Decisions, 3: the loop charges no cost, so the default `none` runs, and so does a
-    # cost knob of a profile not in use (5.6.8), and `statutory` off: no shipped statutory row
-    # is verified (#1085 Decisions, 5; ADR 0057). A profile that charges stops, with its knobs.
-    bps = {"KR": (5.0, 25.0)}
+    # #918 Decisions, 3: the default `none` runs, and so does a cost knob of a profile not in
+    # use (5.6.8), and `statutory` off: no shipped statutory row is verified (#1085 Decisions,
+    # 5; ADR 0057). `bps` runs, with the user's value; `realistic` stops with its knobs, and
+    # `bps_table`, which the loop does not read, stops too.
+    bps, charged = {"buy": 5.0, "sell": 25.0}, CostProfilePolicy.BPS
     for runs in (SimConfig(impact_y=0.3, max_half_spread_bps=50.0),
-                 SimConfig(bps=bps, bps_table="t"), SimConfig(statutory=False)):  # fmt: skip
+                 SimConfig(bps=bps, bps_table="t"), SimConfig(statutory=False),
+                 SimConfig(cost_profile=charged, bps=bps)):  # fmt: skip
         assert step_session(start, one, runs).state.order_requested_qty.tolist() == [10_000]
-    for name, stops in (("cost_profile, bps", SimConfig(cost_profile=CostProfilePolicy.BPS,
-                                                        bps=bps)),
+    for name, stops in (("bps_table", SimConfig(cost_profile=charged, bps=bps, bps_table="t")),
                         ("cost_profile, impact_y", SimConfig(cost_profile=realistic,
                                                              impact_y=0.3))):  # fmt: skip
         with pytest.raises(CapabilityError, match=f"layer  config — SimConfig {name}\n"):

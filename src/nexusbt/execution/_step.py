@@ -101,29 +101,32 @@ def fill_order(side: I8, purpose: I8, instrument_idx: I32) -> I64:
     return rows
 
 
-def need(qty: I64, price: F64, minor_unit: int) -> I64:
-    """`need_i(q) = round_minor(q x O_i)` in minor units, each an entry rounded once (5.6.7,
-    5.6.1); the cost components of the formula are 0 until costs are built. One share at 1.005
-    with a minor unit of 0.01 needs 101, not 100."""
+def need(qty: I64, price: F64, minor_unit: int, cost_bps: F64 | None = None) -> I64:
+    """`need_i(q) = round_minor(q x O_i) + round_minor(cost_i(q))` in minor units, each an
+    entry rounded once as the fill books it (5.6.7, 5.6.1); `cost_bps` is each candidate's
+    `bps` component of 5.6.8, none where `None`. One share at 1.005 with a minor unit of 0.01
+    needs 101, not 100."""
     read: F64 = np.where(qty > 0, price, 0.0)
     amount: F64 = qty * read * 10.0**minor_unit
-    return _state.round_minor(amount)
+    if cost_bps is None:
+        return _state.round_minor(amount)
+    return _state.round_minor(amount) + _state.round_minor(amount * cost_bps / 1e4)
 
 
 def allocate(fillable_qty: I64, price: F64, lot: I64, instrument_idx: I32, cash_minor: int,
-             minor_unit: int) -> I64:  # fmt: skip
+             minor_unit: int, cost_bps: F64 | None = None) -> I64:  # fmt: skip
     """5.6.7's buy cash allocation, per buy candidate (its fillable quantity `f_i`, its fill
     price and its lot): (1) `k = min(1, cash / sum need_i(f_i))` and `q_i = floor_lot(k x f_i)`;
     (2) while `sum need_i(q_i)` is above the cash, the candidate with the highest fill ratio
     `q_i / f_i`, the lowest instrument on a tie, gives up one lot. The cash left is not spent
-    on another share. It ends: each turn takes a lot away, and no share needs no cash; cash
-    below 0 buys nothing."""
+    on another share; `cost_bps` as `need` reads it. It ends: each turn takes a lot away, and
+    no share needs no cash; cash below 0 buys nothing."""
     cash = max(cash_minor, 0)
-    total = int(need(fillable_qty, price, minor_unit).sum())
+    total = int(need(fillable_qty, price, minor_unit, cost_bps).sum())
     k = min(1.0, cash / total) if total else 1.0
     scaled: F64 = k * fillable_qty.astype(np.float64)
     qty = _shares.floor_lot(scaled, lot)
-    while int(need(qty, price, minor_unit).sum()) > cash:
+    while int(need(qty, price, minor_unit, cost_bps).sum()) > cash:
         ratio = np.where(qty > 0, qty / np.maximum(fillable_qty, 1), -1.0)
         first = np.lexsort((instrument_idx, -ratio))[0]
         qty[first] -= lot[first]

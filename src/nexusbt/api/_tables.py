@@ -136,8 +136,8 @@ def orders_table(result: SimResult, view: MarketView, calendar: Calendar, grid: 
 def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketView,
            t: int, phase: Phase, close_rule: str) -> dict[str, Any]:  # fmt: skip
     """The cells of an event of order `event.order_seq`: the order's own, its quantities after
-    the event, and a fill's record (5.6.4 "Fill record"), whose rule is its phase's; no cost
-    is booked yet (#841)."""
+    the event, and a fill's record (5.6.4 "Fill record"), whose rule is its phase's, with the
+    cost components the loop booked (5.6.8)."""
     k = event.order_seq
     i, side = int(s.order_instrument_idx[k]), Side(int(s.order_side[k]))
     kind, purpose = OrderType(int(s.order_type[k])), Purpose(int(s.order_purpose[k]))
@@ -161,11 +161,11 @@ def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketVie
         return cells
     opened = float(view.open_price[t - view.first, i])
     arrival = opened if opened > 0 else None  # the open O, null if absent (NaN is not > 0)
+    paid = dict(event.costs)
     return cells | {
         "fill_qty": event.qty, "fill_price": event.price, "fill_value_minor": abs(event.cash_minor),
-        **dict.fromkeys(("commission_minor", "tax_minor", "spread_cost_minor",
-                         "impact_cost_minor", "other_cost_minor", "bps_cost_minor"), 0),
-        "cost_unrounded": 0.0, "fill_resolution": "1d",
+        **{column: paid.get(part, 0) for part, column in COST_COLUMNS.items()},
+        "cost_unrounded": event.cost_unrounded, "fill_resolution": "1d",
         "fill_rule": {Phase.OPEN: "open", Phase.CLOSE_FILL: close_rule}[phase],
         "arrival_price": arrival,
         "slip_vs_decision_bps": _slip(side, event.price, decision_price),
@@ -174,7 +174,11 @@ def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketVie
 
 
 #: The kinds whose row moves cash (5.9.1's `cash_after_minor`): its amount, signed.
-_CASH = frozenset(("funding", "fill_cash", "cash_in_lieu", "receivable_paid"))
+_CASH = frozenset(("funding", "fill_cash", "cost", "cash_in_lieu", "receivable_paid"))
+#: 5.6.8's components and the `orders.parquet` columns that hold them (5.9.1).
+COST_COLUMNS = {"commission": "commission_minor", "tax": "tax_minor",
+                "spread": "spread_cost_minor", "impact": "impact_cost_minor",
+                "other": "other_cost_minor", "bps": "bps_cost_minor"}  # fmt: skip
 
 
 def account_events_table(orders: pa.Table, result: SimResult, view: MarketView,
@@ -221,12 +225,17 @@ def account_events_table(orders: pa.Table, result: SimResult, view: MarketView,
                 "amount_minor": sign * f["fill_value_minor"],
                 "amount_unrounded": sign * f["fill_qty"] * f["fill_price"] * scale,
             })  # fmt: skip
+            paid = sum(f[column] for column in COST_COLUMNS.values())
+            if paid:  # its cost: a row of the fill's chain, which feeds `costs` (5.9.1)
+                found.append(found[-1] | {"kind": "cost", "amount_minor": -paid,
+                                          "amount_unrounded": -f["cost_unrounded"]})  # fmt: skip
     cash = 0
     for seq, row in enumerate(found):
         moved = row["amount_minor"] if row["kind"] in _CASH else 0
         cash += moved
-        # 5.9.1: an obligation's. A fill is none, though the preset's may leave cash below 0.
-        short = moved < 0 and cash < 0 and row["kind"] != "fill_cash"
+        # 5.9.1: an obligation's. A fill and its cost are none, though the preset's may leave
+        # cash below 0.
+        short = moved < 0 and cash < 0 and row["kind"] not in ("fill_cash", "cost")
         row |= {"event_id": _id(sleeve, seq), "seq": seq, "sleeve_id": sleeve,
                 "currency": view.currency, "snapshot_id": view.snapshot_id,
                 "cash_after_minor": cash, "shortfall": short,
