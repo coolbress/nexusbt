@@ -922,7 +922,7 @@ max drawdown          …
 {under one year       return {p}% {start} → {end}, not annualised · CAGR n/a (under one year) · vol, Sharpe: under one year: {T} sessions}   (계열이 한 해 미만일 때만, 5.7) [#873]
 {end unknown          {n} held · NAV {v} {ccy} · delist_lo {lo} / delist_hi {hi} | n/a (scenarios off)}   (끝을 모르는 종목을 보유할 때만, 5.6.13) [#725 결정 245]
 turnover / year       {x:.1f}x{ | {x:.1f}x over the period (under one year, 5.7)}
-cost drag / year      {p}%  (direct {d}% · path {p2}%; commission · tax · spread · impact) · costs take {s}% of gross P&L | not shown: no costs of your own were set ({statutory charges only | no costs booked})   (사용자가 비용을 정했으면 앞 꼴, #725 결정 244; 프로필 `none`이면 뒤 꼴, 법정 비용을 기록했으면 끝이 `statutory charges only`, 아니면 `no costs booked`, #841, #1085 결정 2)
+cost drag / year      {p}%  (direct {d}% · path {p2}%; commission · tax · spread · impact) · costs take {s}% of gross P&L | not shown: no costs of your own were set ({statutory charges only | no costs booked})   (사용자가 비용을 정했으면 앞 꼴, #725 결정 244; 프로필 `none`이면 뒤 꼴, 법정 비용을 기록했으면 끝이 `statutory charges only`, 아니면 `no costs booked`, #841, #1085 결정 2와 9)
 cost sensitivity      0x {cagr} · 1x {cagr} · 2x {cagr} | not shown: no costs of your own were set ({statutory charges only | no costs booked})   (위 줄과 같음)
 holdings (median)     {n} (KR {a} / US {b}) · sleeve weight now KR {p}% / US {p}% (start 50/50)
 {shared issuer        selected names sharing an issuer: median {m} · max {x} (of {n})}   (패키지가 `issuer_id`를 줄 때만, 5.7) [#874]
