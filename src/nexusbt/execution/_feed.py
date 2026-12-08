@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from nexusbt.contracts import ActionsAt, SessionInputs
+from nexusbt.contracts import ActionsAt, PriceLimits, SessionInputs
 
 if TYPE_CHECKING:
     import numpy.typing as npt
@@ -88,9 +88,18 @@ class Feed:
             calendar=v.calendar, currency=v.currency, delistings=v.delistings,
             after_the_fact=v.actions(None), last_close=self.last_close.copy(),
             last_close_open_us=self.last_open_us.copy(),
-            volume=None if v.volume is None else v.volume[row],
+            volume=None if v.volume is None else v.volume[row], limits=self._limits(row),
         )  # fmt: skip
         return self.pending
+
+    def _limits(self, row: int) -> PriceLimits | None:
+        """The view's limit facts of one session; the reference's fallback is each name's last
+        valid raw close before it, across a halt (5.6.5, #1086 Decisions)."""
+        given = self.view.price_limits
+        if given is None:
+            return None
+        cells = {f.name: getattr(given, f.name)[row] for f in dataclasses.fields(given)}
+        return PriceLimits(**cells | {"previous_close": self.last_close.copy()})
 
     def seen(self, result: StepResult) -> None:
         """What the loop made of the pending session: its valuation prices, and its valid

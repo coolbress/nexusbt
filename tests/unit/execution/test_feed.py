@@ -13,9 +13,10 @@ import pyarrow as pa
 import pytest
 
 from nexusbt.accounting import AccountState
-from nexusbt.contracts import MarketView, ResolvedActions
+from nexusbt.contracts import MarketView, PriceLimits, ResolvedActions
 from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
 from nexusbt.execution import SimConfig, step_session
+from nexusbt.execution import _orders as o
 from nexusbt.execution._feed import Feed
 from nexusbt.execution._loop import StepResult
 from nexusbt.testing.synth import make_snapshot
@@ -84,6 +85,31 @@ def test_a_reference_close_is_the_last_valid_close() -> None:
     friday = results[4][1]
     assert (friday.state.qty.tolist(), friday.state.cash_minor) == ([33], 101)
     assert friday.mark.tolist() == [303.0]  # Thursday's 101 in the new shares' terms
+
+
+def test_the_reference_falls_back_to_the_last_valid_close() -> None:
+    """5.6.5 with no `reference_price` (#1086 Decisions): X closes at 10,000 on Monday, is
+    halted Tuesday and Wednesday, and opens on Thursday at 13,000. Thursday's reference is
+    Monday's close across the halt, so U = 13,000 and the open buy due then is
+    `blocked(limit_up)`; the pack's ratio is 0.30."""
+    nan = np.nan
+    feed = _one_name([10_000.0, nan, nan, 13_000.0, 13_000.0], [0, 2, 2, 0, 0], [])
+    one = np.full((5, 1), nan)
+    flags = np.full((5, 1), -1, np.int8)
+    given = PriceLimits(one, one, one, one, one, np.full((5, 1), 0.30), flags, flags,
+                        np.zeros((5, 1), np.bool_))  # fmt: skip
+    feed = Feed(dataclasses.replace(feed.view, price_limits=given))
+    state = o.add(AccountState.start(1, 10_000_000), instrument_idx=0, side=o.Side.BUY,
+                  requested_qty=100, decision_price=10_000.0, eligible_from_session=3)  # fmt: skip
+    for t in range(4):
+        inputs = feed.inputs(t, state)
+        result = step_session(state, inputs, SimConfig())
+        feed.seen(result)
+        state = result.state
+    assert inputs.limits is not None
+    assert inputs.limits.previous_close.tolist() == [10_000.0]
+    assert [(e.kind, e.reason) for _, e in result.events if e.kind == "blocked"] == [
+        ("blocked", "limit_up")]  # fmt: skip
 
 
 def _from_tuesday(closes: list[float], status: list[int], rows: list[dict[str, object]],

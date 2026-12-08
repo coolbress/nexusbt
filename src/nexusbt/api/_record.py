@@ -238,11 +238,13 @@ def _refuse_non_finite(what: str, where: str, value: Any) -> None:
 
 
 def assumptions(
-    sim: Mapping[str, Any], data: Sequence[str], *, market: str, user_functions: int = 0
-) -> list[str]:
+    sim: Mapping[str, Any], data: Sequence[str], *, market: str, user_functions: int = 0,
+    limits: bool = True,
+) -> list[str]:  # fmt: skip
     """The sentences true of this run (19) in `market`; `data` are the open's, the calendar's
     and the lots', each masked where it holds a path (33). With user functions, one says they
-    were not probed for look-ahead (34). The withholding's is #1083 Decision 7's."""
+    were not probed for look-ahead (34). The withholding's is #1083 Decision 7's. A market
+    whose rules pack has no `price_limits` (`limits` false) says so (3.9 (5), #1086)."""
     parity = is_parity(sim)
     said = ["immediate settlement research model",
             "intraday sale proceeds usable from close phase",
@@ -250,6 +252,9 @@ def assumptions(
             withholding_said({market: sim["withholding"]})]  # fmt: skip
     booked = slippage_only(sim) if parity else "no costs and no statutory charges included"
     said += ["no fill cap", booked]
+    if not limits:
+        rest = "; LULD bands and circuit breakers not simulated" if market == "US" else ""
+        said.append(f"price limits not modelled ({market}: none in rules pack{rest})")
     if rate := sim["cash_rate_bps"]:
         said.append(f"cash interest not booked; cash_rate_bps {rate:g} is the Sharpe's rf only")
     if user_functions:
