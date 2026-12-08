@@ -1,0 +1,59 @@
+# Golden case G-77 (b) (spec 8.2): cash interest from an `[account] cash_rate` series, and the
+# excess return r_t - rf_t. Expected values are literals; `check/G-77b.py` reaches them by
+# arithmetic only, and `tests/golden/test_handcalc_self.py` compares the two. An
+# implementation pull request does not change this file (`tests/repo/test_golden_guard.py`); a
+# wrong value reopens the golden ticket ("spec deviation").
+#
+# One market and one currency: KR, won, `day_count` 365 (the owner, 2026-12-08, #1091
+# Decisions 1); the multi-currency case is T3.13a's. The third session's rate (2%) is not used
+# for interest: a session's interest, and its rf_t, read the rate of row t-1 (5.6.3 (0), 5.7).
+id: G-77b
+description: >-
+  Cash only, 10,000,000 won, no trades, KR. Three sessions, Thursday 2024-01-04 (the run's
+  first: inception, no accrual), Friday 01-05 and Monday 01-08, whose `cash_rate` rows are 0%,
+  4% and 2% a year. 01-05 reads 01-04's 0%: interest 0 for 1 day. 01-08 reads 01-05's 4%:
+  10,000,000 x 0.04 x 3/365 = 3,287.67, booked as 3,288 won (event `cash_interest`, bridge
+  `financing`). rf_t = rate x days/365 of the same row, not rounded, so the excess return of
+  01-08 is the rounding of the booked interest alone, 0.000000033.
+spec: "8.2 G-77 (b); 5.6.3 (0) accrual; 5.6.1 rounding; 5.7 row Sharpe (rf_t)"
+
+input:
+  market: KR
+  day_count: 365
+  cash: 10000000
+  cash_rate:  # bps a year, one row per session
+    - {session: "2024-01-04", rate_bps: 0}
+    - {session: "2024-01-05", rate_bps: 400}
+    - {session: "2024-01-08", rate_bps: 200}
+
+# One row per value; returns rounded to 10 places, amounts in won.
+#
+# Derivation, by hand (5.6.3 (0), 5.7):
+#   01-04: the run's first session: no accrual; NAV_0 10,000,000 at inception, no return
+#   01-05: row 01-04 = 0 bps; days 1; interest 10,000,000 x 0 = 0; NAV 10,000,000
+#          r = 0; rf = 0 x 1/365 = 0; excess 0
+#   01-08: row 01-05 = 400 bps; days 01-05 -> 01-08 = 3
+#          interest = 10,000,000 x 400/1e4 x 3/365 = 1,200,000/365 = 3,287.671 -> 3,288 won
+#          (half_up, unit 1: the KR pack's `[rounding]` has no cash-interest key, so 5.6.1's
+#          default; half_even gives 3,288 too, `down` would give 3,287)
+#          NAV 10,003,288; r = 3,288 / 10,000,000 = 0.0003288
+#          rf = 0.04 x 3/365 = 0.12/365 = 0.0003287671
+#          excess = 0.0003288 - 0.0003287671 = 0.0000000329
+#   row 01-08 (200 bps) would be read by an accrual on the next session, which this run lacks
+expected:
+  - {session: "2024-01-04", metric: interest, value: 0}
+  - {session: "2024-01-04", metric: nav, value: 10000000}
+  - {session: "2024-01-05", metric: rate_bps_read, value: 0}
+  - {session: "2024-01-05", metric: days, value: 1}
+  - {session: "2024-01-05", metric: interest, value: 0}
+  - {session: "2024-01-05", metric: nav, value: 10000000}
+  - {session: "2024-01-05", metric: return, value: 0.0}
+  - {session: "2024-01-05", metric: rf, value: 0.0}
+  - {session: "2024-01-05", metric: excess, value: 0.0}
+  - {session: "2024-01-08", metric: rate_bps_read, value: 400}
+  - {session: "2024-01-08", metric: days, value: 3}
+  - {session: "2024-01-08", metric: interest, value: 3288}
+  - {session: "2024-01-08", metric: nav, value: 10003288}
+  - {session: "2024-01-08", metric: return, value: 0.0003288}
+  - {session: "2024-01-08", metric: rf, value: 0.0003287671}
+  - {session: "2024-01-08", metric: excess, value: 3.29e-08}

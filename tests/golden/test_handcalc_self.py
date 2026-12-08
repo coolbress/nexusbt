@@ -268,6 +268,9 @@ V31_METRICS = (
     "G-110",  # Calmar 2.001499 from the unrounded CAGR; no drawdown: n/a, ranked below
     "G-125",  # Sortino with no negative return: n/a (no downside); with one, 15.874508
     "G-62",  # the benchmark on the portfolio's dates from inception; excess, TE and IR
+    "G-128",  # under one year: the excess and the cost drag over the period, not annualised
+    "G-136",  # names sharing an issuer: 0, 2, 3 -> median 2 · max 3 (of 20); nothing blocked
+    "G-77b",  # a cash-rate series 0%, 4%, 2%: row t-1's rate, 3,288 won, excess 0.0000000329
 )
 
 
