@@ -687,12 +687,12 @@ v3는 3자 검토 합의대로 **M0을 계약만으로 줄이고**, 검사기 fu
 - Acceptance: `tests/unit/execution/test_costs.py::test_provisional_bps_from_pack`, `::test_per_share_min`, `::test_abdi_ranaldo_known_value`, `::test_general_impact_equals_sqrt_default`, `::test_spread_floor_without_high_low`, `::test_coverage_E23`, `::test_components_rounded_to_minor_units`.
 
 **T3.5a `feat(execution): market fills at open with tradability rules`** · `M3a` `execution` · M · Blocked by: T3.5c, T3.Ga · §5.6.3–5.6.5
-- Done means: G-11, G-13, G-14, G-31, G-112, G-114(#310) 사례와 같은 세션별 표.
-- Acceptance: `test_execution.py::test_G11`, `::test_G13`, `::test_G14`, `::test_G31`, `tests/unit/execution/test_tradability.py::test_price_limits_only_with_pack`, 그리고 #901에서: `tests/golden/test_execution.py::test_G129_close_not_positive_blocks_the_close_sell`(G-129 (a): `close`가 0.00인 날의 시장가 `at=close` 매도는 `blocked(close_not_positive)`이고 다음 종가에 체결; #874).
+- Done means: G-13, G-14, G-31, G-112, G-114(#310) 사례와 같은 세션별 표. G-11은 그 사례가 확인하는 ADV 구간을 짓는 T3.5b로 옮겼다(#1086 Decisions, 6).
+- Acceptance: `test_execution.py::test_G13`, `::test_G14`, `::test_G31`, `tests/unit/execution/test_tradability.py::test_price_limits_only_with_pack`, 그리고 #901에서: `tests/golden/test_execution.py::test_G129_close_not_positive_blocks_the_close_sell`(G-129 (a): `close`가 0.00인 날의 시장가 `at=close` 매도는 `blocked(close_not_positive)`이고 다음 종가에 체결; #874).
 
 **T3.5b `feat(execution): volume cap and affordable cash allocation with the actual cost function`** · `M3a` `execution` · M · Blocked by: T3.5d, T3.5a, T3.8, T3.Gd · §5.6.6, §5.6.7
-- Done means: G-10, G-41, G-113(#310) 사례와 같은 표; 현금이 음수가 되는 경우가 없음; 배분은 충격을 그 세션의 `Q_before`로 계산(5.6.7, 5.6.8; #311, 결정 2026-11-10).
-- Acceptance: `test_execution.py::test_G10`, `tests/unit/execution/test_costs.py::test_G41_affordable_lots_never_negative_cash`, `::test_cost_reserve_default_zero_recorded`, `test_execution.py::test_G56_bar_volume_cap`, `tests/unit/execution/test_capacity.py::test_bar_volume_bound_counted`(ψ 묶음 비율).
+- Done means: G-10, G-11, G-41, G-113(#310; G-11은 T3.5a에서 옮김, #1086 Decisions, 6) 사례와 같은 표; 현금이 음수가 되는 경우가 없음; 배분은 충격을 그 세션의 `Q_before`로 계산(5.6.7, 5.6.8; #311, 결정 2026-11-10).
+- Acceptance: `test_execution.py::test_G10`, `::test_G11`, `tests/unit/execution/test_costs.py::test_G41_affordable_lots_never_negative_cash`, `::test_cost_reserve_default_zero_recorded`, `test_execution.py::test_G56_bar_volume_cap`, `tests/unit/execution/test_capacity.py::test_bar_volume_bound_counted`(ψ 묶음 비율).
 - Notes:
   - builder's choice (#43 Decisions, 2026-11-13, #436; 추천: 누적, "주문을 나눠도 합계가 줄지 않는다"를 지키기 때문): 한 배분 걸음에 같은 종목, 같은 방향의 후보가 둘일 때 `Q_before`를 걸음의 시작에서 잡는지 누적으로 잡는지. 슬리브는 종목마다 목표 하나를 가지므로 생기지 않을 수도 있다.
 
