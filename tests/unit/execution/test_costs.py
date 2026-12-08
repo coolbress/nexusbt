@@ -122,6 +122,8 @@ def test_sigma_of_log_returns() -> None:
     # standard deviation of two values is their distance over sqrt(2): 0.2006707 / 1.4142136.
     assert sigma(np.array([100.0, 110.0, 99.0])) == pytest.approx(0.1418956, rel=1e-6)
     assert math.isnan(sigma(np.array([100.0, 110.0])))  # one return
+    # A close at 0 is no price: its two returns drop out, leaving 100 -> 110 and 110 -> 99.
+    assert sigma(np.array([100.0, 110.0, 99.0, 0.0])) == pytest.approx(0.1418956, rel=1e-6)
 
 
 def test_split_order_pays_the_same_impact() -> None:
@@ -133,6 +135,13 @@ def test_split_order_pays_the_same_impact() -> None:
         assert first + second == pytest.approx(impact(10_000.0, 0.02, 100_000, 0, 1_000, a2=a2))
         assert second > first  # the later fill pays the steeper part
     assert impact(10_000.0, 0.02, 100_000, 0, -1_000) == pytest.approx(10_000.0)
+    sold = impact(10_000.0, 0.02, 100_000, -500, -500)  # a sale's quantities as signed
+    assert sold == pytest.approx(impact(10_000.0, 0.02, 100_000, 500, 500))
+    # A sale's amount as a negative number still books a deduction, never an inflow.
+    signed = realistic(-1_000_000, commission_bps=1.5, min_amount=0, tax_bps=18, other_bps=0,
+                       half_spread_bps=5, impact_cost=0)  # fmt: skip
+    assert signed == Components(commission=150.0, tax=1_800.0, spread=500.0)
+    assert (bps(-1_000, 25), statutory(-1_000, 18, 0)) == (bps(1_000, 25), statutory(1_000, 18, 0))
 
 
 def test_realistic_and_statutory_components() -> None:

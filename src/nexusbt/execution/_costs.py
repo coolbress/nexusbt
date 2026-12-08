@@ -50,8 +50,9 @@ class Components:
 
 
 def bps(notional: float, b_side: float, kappa: float = 1.0) -> Components:
-    """`bps = κ·N·b_side/1e4`, the user's fixed bp for the fill's market and side."""
-    return Components(bps=kappa * notional * b_side / 1e4)
+    """`bps = κ·N·b_side/1e4`, the user's fixed bp for the fill's market and side. A sale's
+    amount, like a buy's, is read by its size: every component is a deduction."""
+    return Components(bps=kappa * abs(notional) * b_side / 1e4)
 
 
 def per_share(qty: int, per: float, minimum: float, kappa: float = 1.0) -> Components:
@@ -61,17 +62,19 @@ def per_share(qty: int, per: float, minimum: float, kappa: float = 1.0) -> Compo
 
 def statutory(notional: float, tax_bps: float, other_bps: float, kappa: float = 1.0) -> Components:
     """The statutory rows' `tax` and `other`, booked on top of a profile (#1085 Decision 5)."""
-    return Components(tax=kappa * notional * tax_bps / 1e4,
-                      other=kappa * notional * other_bps / 1e4)  # fmt: skip
+    size = abs(notional)
+    return Components(tax=kappa * size * tax_bps / 1e4, other=kappa * size * other_bps / 1e4)
 
 
 def impact(price: float, sigma: float, adv: float, q_before: int, qty: int, *, y: float = 0.5,
            a2: float = 0.5, a3: float = 1.0, kappa: float = 1.0) -> float:  # fmt: skip
     """The fill's marginal part of the session's impact for its instrument and side:
     `kappa P Y sigma^a3 (Q_after (Q_after/ADV)^a2 - Q_before (Q_before/ADV)^a2)` (#311). Fills split
-    within a session pay, together, what one fill of their sum pays."""
-    after = q_before + abs(qty)
-    moved = after * (after / adv) ** a2 - q_before * (q_before / adv) ** a2
+    within a session pay, together, what one fill of their sum pays. Quantities by their size;
+    the result has κ in it already."""
+    before = abs(q_before)
+    after = before + abs(qty)
+    moved = after * (after / adv) ** a2 - before * (before / adv) ** a2
     return float(kappa * price * y * sigma**a3 * moved)
 
 
@@ -79,22 +82,25 @@ def realistic(notional: float, *, commission_bps: float, min_amount: float, tax_
               other_bps: float, half_spread_bps: float, impact_cost: float,
               kappa: float = 1.0) -> Components:  # fmt: skip
     """The `realistic` row: table commission (with its minimum), tax and other, the ½ spread,
-    and the impact `impact()` gave. The table's tax and other are the statutory charges."""
+    and the impact `impact()` gave, κ already in it. The table's tax and other are the
+    statutory charges. The amount is read by its size."""
+    size = abs(notional)
     return Components(
-        commission=kappa * max(min_amount, notional * commission_bps / 1e4),
-        tax=kappa * notional * tax_bps / 1e4,
-        other=kappa * notional * other_bps / 1e4,
-        spread=kappa * notional * half_spread_bps / 1e4,
+        commission=kappa * max(min_amount, size * commission_bps / 1e4),
+        tax=kappa * size * tax_bps / 1e4,
+        other=kappa * size * other_bps / 1e4,
+        spread=kappa * size * half_spread_bps / 1e4,
         impact=impact_cost,
     )
 
 
 def abdi_ranaldo(high: F64, low: F64, close: F64) -> float:
     """`S_t` over the window's sessions in order (t-21..t-1): the mean of
-    `4 (c_j - eta_j)(c_j - eta_{j+1})` over the pairs whose two sessions have a high, a low and a
-    close, then `sqrt(max(mean, 0))` (Abdi and Ranaldo 2017, equation 10). NaN under
-    `MIN_PAIRS` pairs."""
-    eta, c = (np.log(high) + np.log(low)) / 2, np.log(close)
+    `4 (c_j - eta_j)(c_j - eta_{j+1})` over the pairs whose terms are all there (a high and a
+    low on both sessions, a close on the first), then `sqrt(max(mean, 0))` (Abdi and Ranaldo
+    2017, equation 10). NaN under `MIN_PAIRS` pairs. A price at or below 0 is no price."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        eta, c = (np.log(high) + np.log(low)) / 2, np.log(close)
     terms = 4 * (c[:-1] - eta[:-1]) * (c[:-1] - eta[1:])
     terms = terms[np.isfinite(terms)]  # a pair with a missing or non-positive price
     if terms.size < MIN_PAIRS:
@@ -114,8 +120,10 @@ def half_spread_bps(high: F64, low: F64, close: F64, floor: float,
 
 def sigma(close: F64) -> float:
     """`sigma_t`: the standard deviation (ddof 1) of the daily log returns of the closes given,
-    t-21..t-1 for the returns of t-20..t-1. NaN with fewer than two returns."""
-    returns = np.diff(np.log(close))
+    t-21..t-1 for the returns of t-20..t-1. NaN with fewer than two returns; a close at or
+    below 0 is no price."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        returns = np.diff(np.log(close))
     returns = returns[np.isfinite(returns)]
     return float(np.std(returns, ddof=1)) if returns.size >= 2 else math.nan
 
