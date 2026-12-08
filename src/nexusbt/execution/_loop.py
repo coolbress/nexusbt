@@ -35,6 +35,7 @@ from nexusbt.accounting import (
     _state,
 )
 from nexusbt.contracts import (
+    STATUTORY,
     AccountingDataError,
     ActionsAt,
     BonusSharesTradablePolicy,
@@ -762,14 +763,25 @@ def _limit_codes(state: AccountState, session: SessionInputs, config: SimConfig,
 _LIMIT = {1: "limit_up", 2: "limit_down", 3: "limit_up", 4: "limit_down"}
 
 
-def _bps_rates(config: SimConfig, side: _state.I8) -> _state.F64 | None:
-    """Each order's `bps` rate of 5.6.8, the user's value for the run's market: `buy` for a
-    buy or a cover, `sell` for a sale; `None` under a profile that is not `bps`."""
-    if config.cost_profile is not CostProfilePolicy.BPS:
-        return None
-    given = config.bps if isinstance(config.bps, dict) else {}
+def _cost_rates(config: SimConfig, side: _state.I8, of: _state.I32,
+                session: SessionInputs) -> _state.F64 | None:  # fmt: skip
+    """Each order's rates of 5.6.8 in bp, a row per order and the columns `bps`, `tax` and
+    `other`: the user's `bps` value for the run's market (`buy` for a buy or a cover, `sell`
+    for a sale) under that profile, and the session's verified statutory rows of the order's
+    instrument and side while `statutory` is on (`realistic` stops before the run). `None`
+    where neither charges anything."""
     buying = (side == Side.BUY) | (side == Side.BUY_TO_COVER)
-    rates: _state.F64 = np.where(buying, float(given["buy"]), float(given["sell"]))
+    rates: _state.F64 = np.zeros((len(side), 3))
+    if config.cost_profile is CostProfilePolicy.BPS:
+        given = config.bps if isinstance(config.bps, dict) else {}
+        rates[:, 0] = np.where(buying, float(given["buy"]), float(given["sell"]))
+    if config.statutory and session.statutory_bps is not None:
+        cells = session.statutory_bps[of]
+        for col, part in ((1, "tax"), (2, "other")):
+            buy, sell = (STATUTORY.index((s, part)) for s in ("buy", "sell"))
+            rates[:, col] = np.where(buying, cells[:, buy], cells[:, sell])
+    if config.cost_profile is not CostProfilePolicy.BPS and not rates.any():
+        return None
     return rates
 
 
@@ -794,7 +806,7 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
         slip = config.slippage_bps / 1e4
         dearer, cheaper = price * (1 + slip), price * (1 - slip)
         order = _step.fill_order(side, state.order_purpose, of)
-        rates, events = _bps_rates(config, side), []
+        rates, events = _cost_rates(config, side, of, session), []
         for row in (int(r) for r in order if due[r]):
             seq, i = int(state.order_seq[row]), int(of[row])
             why, counted = _blocked(int(block[i]), at, session, i), None
@@ -826,8 +838,10 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                                                   state.cash_minor, unit, charged)  # fmt: skip
                 fills = int(bought[row])
             entry = int(_step.cash_amounts(side[[row]], np.array([fills]), paid[[i]], unit)[0])
-            cost = (_costs.Components() if rates is None
-                    else _costs.bps(fills * float(paid[i]), float(rates[row])))  # fmt: skip
+            notional, (b, tax, other) = fills * float(paid[i]), (0.0, 0.0, 0.0)
+            if rates is not None:
+                b, tax, other = (float(x) for x in rates[row])
+            cost = _costs.bps(notional, b) + _costs.statutory(notional, tax, other)
             costs = cost.minor(unit)
             left, short = _state.book(state.cash_minor, entry - sum(costs.values()))
             if short and not config.cash_negative_allowed:

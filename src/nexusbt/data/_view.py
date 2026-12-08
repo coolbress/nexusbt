@@ -23,6 +23,7 @@ from nexusbt.data import _f13
 from nexusbt.data._actions import declaration, declared_pay_dates, with_declared_pay_dates
 from nexusbt.data._datasets import dataset
 from nexusbt.data._limits import price_limits
+from nexusbt.data._statutory import statutory_bps
 from nexusbt_tds.actions import CASH_DISTRIBUTIONS, resolve
 
 if TYPE_CHECKING:
@@ -281,4 +282,5 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date,
         halted_full_day=halts, actions=_resolver(events), delistings=rows,
         close_before=before, close_before_session=at, no_price=block.no_price,
         volume=block.values.get("volume"), price_limits=limits, no_limit=no_limit,
+        statutory_bps=statutory_bps(mine, ids, block.dates, market, rules),
     )  # fmt: skip
