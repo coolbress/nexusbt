@@ -32,7 +32,7 @@ from nexusbt.accounting._actions import add_row
 from nexusbt.api import _inputs
 from nexusbt.api import _orders as orders
 from nexusbt.api._backtest import Series, series
-from nexusbt.api._headline import _assumed, booked_costs
+from nexusbt.api._headline import _assumed, booked_costs, statutory_said
 from nexusbt.api._prepare import prepare
 from nexusbt.api._record import masked_text
 from nexusbt.api._run import run_backtest
@@ -991,15 +991,15 @@ def test_headline_opens_the_first_screen_in_its_order(week: tuple[str, str]) -> 
     assert places(text)["details"] == "details   run.details() · nexusbt backtest … --full"
 
 
-def test_costs_not_included_line(week: tuple[str, str]) -> None:
-    assert "no costs and no statutory charges included" in places(week[0])["costs"]
-
-
-def test_headline_costs_place_in_the_thin_backtest(week: tuple[str, str]) -> None:
-    costs = places(week[0])["costs"]
-    assert costs.startswith(
-        "costs     n/a (not built yet; available after ticket T3.8) · "
-        "no costs and no statutory charges included · turnover ")  # fmt: skip
+def test_costs_place_of_a_run_with_no_costs_of_its_own(week: tuple[str, str]) -> None:
+    """3.9 rule 3, #1085 Decisions 2 and 9: the profile `none` with the shipped table, which
+    has no verified row; the details say it too, and why the cost lines are not shown."""
+    said = "own costs not set · statutory charges not booked (no verified row)"
+    assert places(week[0])["costs"].startswith(f"costs     {said} · turnover ")
+    assert f"· costs {said} · markets " in week[1]
+    why = "not shown: no costs of your own were set (no costs booked)"
+    assert f"{'cost drag / year':<22}{why}" in week[1].splitlines()
+    assert f"{'cost sensitivity':<22}{why}" in week[1].splitlines()
 
 
 def test_headline_places_not_built_take_the_not_built_form(week: tuple[str, str]) -> None:
@@ -1779,5 +1779,5 @@ def test_a_bps_run_books_its_cost_and_says_so(moving: Path, project: Path) -> No
     assert f"· costs {said} · markets " in done.details()
     assert said in done.manifest["assumptions"]
     off = {"cost_profile": "bps", "bps": {"buy": 5.0, "sell": 25.5}, "statutory": False}
-    assert booked_costs(off) == (
+    assert booked_costs(off, statutory_said(off, "KR", None, ())) == (
         "your bps(5, 25.5) · statutory charges not booked ([costs] statutory = false)")  # fmt: skip

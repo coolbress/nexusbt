@@ -854,7 +854,7 @@ details   run.details() · nexusbt backtest … --full
 
 1. 아래 틀의 모든 줄은 그 순서대로 자세히 보기에 남는다: `run.details()`와 `nexusbt backtest … --full`이 그것을 찍는다. 머리글은 그 숫자 몇 개를 되풀이할 뿐, 그 줄들에 없는 숫자를 더하지 않는다. 예외는 규칙 3이 이름 대는 것, 규칙 4의 표준오차, 첫 줄의 실행 연수와 판단 수, 규칙 11의 폐지 수, 그리고 머리글과 자세히 보기를 합쳐 만들어지지 않은 꼴로 찍힌 자리의 수인 `lines not built`이다.
 2. `return`, `trust`, `assumed`는 늘 찍힌다. 원천이 아직 만들어지지 않은 숫자는 아래 "아직 만들어지지 않은 줄"의 꼴(#858)로 찍히고, 빠지지 않는다.
-3. 다른 결정이 맡은 줄은 그 결정에서 내용을 받고 여기서는 자리로만 이름 붙는다: 법정 비용을 포함한 `costs` 줄과 손익분기 비용(#841); 가족 전체의 셈과 `luck` 숫자(#860); 떨어진 행(#866). 각각이 들어오기 전에는 그 자리에 만들어지지 않은 꼴이 찍히고, 티켓이 아직 없으면 티켓 자리에 이슈 번호를 넣는다. 하나의 예외는 `costs` 자리로, 실행이 한 일을 말한다(#1085 결정 2): 프로필 `none`이면 `own costs not set`, 아니면 인자와 함께 `your {profile}`(`your bps(5, 25)`); 그다음 5.6.8의 법정 비용을 `statutory charges booked ({which})`(`booked (KR sale tax)`), 검증된 행이 실행의 일부만 덮으면 `statutory charges booked {first year}-{last year} only (rest unverified)`, 아니면 `statutory charges not booked ({reason})`로 쓰고, 이유는 `no verified row` 또는 `[costs] statutory = false`다; `realistic`에서는 같은 꼴을 실행이 읽은 표의 행으로 만든다(5.6.8; #1085 결정 6). 손익분기 비용은 #841이 들어올 때까지 아직 만들어지지 않은 꼴로 남는다. M1b의 얇은 백테스트는 비용 코드가 없어(#858) 법정 비용까지 아무것도 기록하지 않으므로, 거기서는 이 자리가 그 말을 아직 만들어지지 않은 줄로 찍는다: `n/a (not built yet; available after ticket T3.8) · no costs and no statutory charges included`. `preset="zipline"` 실행은 모든 체결가에 5 bp가 들어 있으므로 그 자리가 대신 `slippage 5 bp · no commission and no statutory charges included`를 읽는다. 프리셋의 수수료가 만들어지면(T3.8) 그것도 말한다(5.6.15)(결정 2026-12-05, #923).
+3. 다른 결정이 맡은 줄은 그 결정에서 내용을 받고 여기서는 자리로만 이름 붙는다: 법정 비용을 포함한 `costs` 줄과 손익분기 비용(#841); 가족 전체의 셈과 `luck` 숫자(#860); 떨어진 행(#866). 각각이 들어오기 전에는 그 자리에 만들어지지 않은 꼴이 찍히고, 티켓이 아직 없으면 티켓 자리에 이슈 번호를 넣는다. 하나의 예외는 `costs` 자리로, 실행이 한 일을 말한다(#1085 결정 2): 프로필 `none`이면 `own costs not set`, 아니면 인자와 함께 `your {profile}`(`your bps(5, 25)`); 그다음 5.6.8의 법정 비용을 `statutory charges booked ({which})`(`booked (KR sale tax)`), 검증된 행이 실행의 일부만 덮으면 `statutory charges booked {first year}-{last year} only (rest unverified)`, 아니면 `statutory charges not booked ({reason})`로 쓰고, 이유는 `no verified row` 또는 `[costs] statutory = false`다; `realistic`에서는 같은 꼴을 실행이 읽은 표의 행으로 만든다(5.6.8; #1085 결정 6). `{which}`는 기록한 법정 비용마다 그 표 행의 열만으로 이름을 짓는다: 매도의 `tax` 행은 `{market} sale tax`, 매도의 `other` 행은 `{market} sale fee`, 매수의 것은 `{market} buy tax` 또는 `{market} buy fee`이고, 여럿이면 `, `로 잇는다; 같은 시장·방향·성분의 행이 여럿이어도 이름은 한 번만 쓴다(#1085 결정 13). 손익분기 비용은 #841이 들어올 때까지 아직 만들어지지 않은 꼴로 남는다. `preset="zipline"` 실행은 모든 체결가에 5 bp가 들어 있으므로 그 자리가 대신 `slippage 5 bp · no commission and no statutory charges included`를 읽는다. 프리셋의 수수료가 만들어지면(T3.8) 그것도 말한다(5.6.15)(결정 2026-12-05, #923).
 4. `Sharpe ± se`는 독립 수익률 가정 아래 5.7의 표준오차이며, Sharpe와 같은 방식으로 연율화한다. 표시는 `IID-based`이고, PSR 줄과 같은 Ljung–Box 조건에서는 `IID-based: dependence visible`이다.
 5. `assumed`는 `assumptions`·`execution` 줄의 가정 가운데 결과를 가장 많이 바꾸는 넷을 이름 댄다: 주문과 그 체결 시각, 결제, 배당, 체결 상한. `assumptions` 줄 전체는 자세히 보기에 남는다. T3.5b 전 M1b의 얇은 백테스트처럼 체결 상한이 없는 실행은 머리글 `assumed`와 자세히 보기 `assumptions`의 그 자리에 `no fill cap`이라고 쓴다(소유자, 2026-11-28, #901). 규칙 팩에 `price_limits`(5.6.5)가 없는 시장은 그것을 자세히 보기 `assumptions`에만 말하고, 머리글 `assumed`는 바뀌지 않는다: US에는 `price limits not modelled (US: none in rules pack; LULD bands and circuit breakers not simulated)`(일봉 실행은 미국의 Limit Up-Limit Down 밴드와 시장 전체 서킷브레이커를 흉내 내지 않는다), 그런 다른 시장에는 `price limits not modelled (<MARKET>: none in rules pack)`. "No price limits"라고 쓰지 않고, 팩에 가격 제한이 있는 시장은 그런 문장을 쓰지 않는다(소유자, 2026-12-08, #1086).
 6. Lo 보정 Sharpe는 머리글에 없다.
@@ -897,12 +897,6 @@ data      synth-small · warnings 2 · rows dropped: n/a (not built yet; availab
 details   run.details() · nexusbt backtest examples/strategies/mom_kr.py --full
 ```
 
-M1b의 얇은 백테스트에서는 같은 자리가 이렇게 찍힌다:
-
-```
-costs     n/a (not built yet; available after ticket T3.8) · no costs and no statutory charges included · turnover 3.8x/yr
-```
-
 자세히 보기는 다음 줄들을 이 순서대로 찍는다:
 
 ```
@@ -928,7 +922,7 @@ max drawdown          …
 {under one year       return {p}% {start} → {end}, not annualised · CAGR n/a (under one year) · vol, Sharpe: under one year: {T} sessions}   (계열이 한 해 미만일 때만, 5.7) [#873]
 {end unknown          {n} held · NAV {v} {ccy} · delist_lo {lo} / delist_hi {hi} | n/a (scenarios off)}   (끝을 모르는 종목을 보유할 때만, 5.6.13) [#725 결정 245]
 turnover / year       {x:.1f}x{ | {x:.1f}x over the period (under one year, 5.7)}
-cost drag / year      {p}%  (direct {d}% · path {p2}%; commission · tax · spread · impact) · costs take {s}% of gross P&L | not shown: no costs of your own were set ({statutory charges only | no costs booked})   (사용자가 비용을 정했으면 앞 꼴, #725 결정 244; 프로필 `none`이면 뒤 꼴, 법정 비용을 기록했으면 끝이 `statutory charges only`, 아니면 `no costs booked`, #841, #1085 결정 2)
+cost drag / year      {p}%  (direct {d}% · path {p2}%; commission · tax · spread · impact) · costs take {s}% of gross P&L | not shown: no costs of your own were set ({statutory charges only | no costs booked})   (사용자가 비용을 정했으면 앞 꼴, #725 결정 244; 프로필 `none`이면 뒤 꼴, 법정 비용을 기록했으면 끝이 `statutory charges only`, 아니면 `no costs booked`, #841, #1085 결정 2와 9)
 cost sensitivity      0x {cagr} · 1x {cagr} · 2x {cagr} | not shown: no costs of your own were set ({statutory charges only | no costs booked})   (위 줄과 같음)
 holdings (median)     {n} (KR {a} / US {b}) · sleeve weight now KR {p}% / US {p}% (start 50/50)
 {shared issuer        selected names sharing an issuer: median {m} · max {x} (of {n})}   (패키지가 `issuer_id`를 줄 때만, 5.7) [#874]
