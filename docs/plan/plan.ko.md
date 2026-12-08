@@ -466,7 +466,7 @@ v3는 3자 검토 합의대로 **M0을 계약만으로 줄이고**, 검사기 fu
 - Done means: `preset="zipline"` 실행의 첫 화면에 "parity preset (not a realistic model)"(5.6.15의 보고서 머리; `report.html`은 T3.14와 함께 온다).
 - Acceptance: `tests/unit/execution/test_preset_zipline.py::test_knobs_table`, `::test_forbidden_in_toml`, #874(3.11)에서: `::test_preset_takes_the_height_of_its_place`, `::test_explicit_value_beside_realistic_wins_and_is_reported`, `::test_value_zipline_fixes_given_beside_it_E16`.
 - Notes:
-  - carried (#858, 2026-11-28): 프리셋의 수수료와 같은 봉 거래량 상한(5.6.15)은 T3.8·T3.5b가 들어온 뒤 작동한다; L2-a·L2-c는 비용 0으로 돌리고, T3.17a(L2-b)가 처음 그것을 쓴다.
+  - carried (#858, 2026-11-28): 프리셋의 수수료와 같은 봉 거래량 상한(5.6.15)은 T3.8·T3.5b가 들어온 뒤 작동한다(수수료는 #1085 결정 15부터 기록하고, 상한은 T3.5b를 기다린다); L2-a·L2-c는 비용 0으로 돌리고, T3.17a(L2-b)가 처음 그것을 쓴다.
 
 **T3.17c `test(parity): L2-a and L2-c backtests against the zipline preset`** · `M1b` `parity` · M · Blocked by: T3.15a, T1.17 · §8.1 [SC-12]
 - Context: 두 엔진이 비용 없이 돌리는 L2 단계; 비용과 거래량 상한을 켠 L2-b는 T3.17a에 남는다.

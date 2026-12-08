@@ -31,7 +31,8 @@ ZIPLINE_ONLY = {
     "sizing_rounding": "trunc_toward_zero", "slippage_bps": 5.0, "price_grid": "off",
     "scenarios": "off", "short_bans": "off", "tif": "gtc", "exits": "none",
 }  # fmt: skip
-#: The loop charges the `bps` profile's cost and the verified statutory rows (5.6.8): `none`,
+#: The loop charges the `bps` profile's cost, the verified statutory rows (5.6.8) and the
+#: preset's `PER_SHARE` commission (5.6.15): `none`,
 #: the default, and `bps` ask for what runs (#918 Decisions, 3; #1085 Decisions, 5). 5.6.8
 #: reads these knobs only under `realistic`, or under `bps`; the loop reads `bps`, not
 #: `bps_table`.
