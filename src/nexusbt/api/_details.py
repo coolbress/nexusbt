@@ -49,10 +49,8 @@ def _later(place: str) -> str:
 
 
 def _own_costs(manifest: Mapping[str, Any]) -> str:
-    """The `execution` line's costs, as the headline says them; a preset run's wait for T3.8's
-    later pieces (#923 Decision 2)."""
-    said = "" if is_parity(manifest["sim_config"]) else costs_said(manifest)
-    return said or _later("costs")
+    """The `execution` line's costs, as the headline says them (#1085 Decision 15)."""
+    return costs_said(manifest) or _later("costs")
 
 
 def _not_shown(manifest: Mapping[str, Any], later: str) -> str:

@@ -466,7 +466,7 @@ The thin backtest (#858, the owner, 2026-11-28): one market in a run (KR or US),
 - Done means: the first screen of a `preset="zipline"` run has "parity preset (not a realistic model)" (5.6.15's report header; `report.html` comes with T3.14).
 - Acceptance: `tests/unit/execution/test_preset_zipline.py::test_knobs_table`, `::test_forbidden_in_toml`, and from #874 (3.11): `::test_preset_takes_the_height_of_its_place`, `::test_explicit_value_beside_realistic_wins_and_is_reported`, `::test_value_zipline_fixes_given_beside_it_E16`.
 - Notes:
-  - carried (#858, 2026-11-28): the preset's commission and its same-bar volume cap (5.6.15) act once T3.8 and T3.5b are in; L2-a and L2-c run it at zero cost, and T3.17a (L2-b) is the first to use them.
+  - carried (#858, 2026-11-28): the preset's commission and its same-bar volume cap (5.6.15) act once T3.8 and T3.5b are in (the commission is booked since #1085, Decision 15; the cap waits for T3.5b); L2-a and L2-c run it at zero cost, and T3.17a (L2-b) is the first to use them.
 
 **T3.17c `test(parity): L2-a and L2-c backtests against the zipline preset`** · `M1b` `parity` · M · Blocked by: T3.15a, T1.17 · §8.1 [SC-12]
 - Context: the L2 levels both engines run with no costs; L2-b, with costs and the volume cap, stays in T3.17a.

@@ -549,9 +549,9 @@ def test_a_preset_run_from_the_command_line_says_what_it_is(
     lines, run_id = shown.splitlines(), shown.split()[-1]
     assert lines[2] == "parity preset (not a realistic model)"  # 5.6.15's report header
     costs = next(line for line in lines if line.startswith("costs "))
-    assert costs.startswith(
-        "costs     slippage 5 bp · no commission and no statutory charges included · turnover "
-    )
+    said = "slippage 5 bp · commission per_share(0.001) · no statutory charges included"
+    assert costs.startswith(f"costs     {said} · turnover ")  # #1085 Decision 15
+    assert f"· costs {said} · markets " in shown  # the details' `execution` line (--full)
     for untrue in ("no costs", "longs fully cash-funded"):
         assert untrue not in shown
     assert "assumed   market at next close · " in shown
@@ -567,7 +567,12 @@ def test_a_preset_run_from_the_command_line_says_what_it_is(
     assert {r["fill_rule"] for r in fills} == {"zipline_close"}
     for r in fills:  # the close of a session after the decision's
         assert r["session_date"].strftime("%Y%m%d") > r["decision_id"].split(":")[1]
+    for r in fills:  # PerShare(0.001, min 0) in won, a minor unit of 0, rounded half up
+        assert r["commission_minor"] == int(r["fill_qty"] * 0.001 + 0.5)
+        assert r["bps_cost_minor"] == r["tax_minor"] == r["other_cost_minor"] == 0
     events = pq.read_table(folder / "account_events.parquet").to_pylist()
+    paid = {r["event_id"]: r["commission_minor"] for r in fills if r["commission_minor"]}
+    assert {e["event_chain_id"]: -e["amount_minor"] for e in events if e["kind"] == "cost"} == paid
     below = [e for e in events if e["kind"] == "fill_cash" and e["cash_after_minor"] < 0]
     assert below  # all the capital is targeted and 5 bp comes on top
     assert not any(e["shortfall"] for e in events)  # a fill is no obligation (5.9.1)

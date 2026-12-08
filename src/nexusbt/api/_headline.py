@@ -19,6 +19,7 @@ import pyarrow.parquet as pq
 
 from nexusbt.api._text import count, decimals, figure, money, not_built
 from nexusbt.contracts import STATUTORY
+from nexusbt.execution._knobs import PRESET_COSTS
 from nexusbt.research._metrics import ONE_YEAR, YEAR_DAYS, Value
 
 if TYPE_CHECKING:
@@ -53,8 +54,10 @@ def is_parity(sim: Mapping[str, Any]) -> bool:
 
 
 def slippage_only(sim: Mapping[str, Any]) -> str:
-    """What a preset run books until its commission is built (T3.8)."""
-    return f"slippage {sim['slippage_bps']:g} bp · no commission and no statutory charges included"
+    """What a preset run books: its slippage and its commission, named as the setting spells
+    it, and no statutory charge (5.6.15; #1085 Decisions 5 and 15)."""
+    commission = f"commission {PRESET_COSTS}"
+    return f"slippage {sim['slippage_bps']:g} bp · {commission} · no statutory charges included"
 
 
 def statutory_said(sim: Mapping[str, Any], market: str, rates: npt.NDArray[np.float64] | None,
