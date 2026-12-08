@@ -387,11 +387,13 @@ def test_state_seam_signatures_arrow_only() -> None:
 
 def test_step_seam_signatures_arrow_only() -> None:
     """2.4, 5.6.3: `nx.execution._step` exchanges only arrays, scalars and integer codes: what
-    fills in a phase, the order the fills are taken in, and each fill's cash entry."""
+    fills in a phase, the order the fills are taken in, each fill's cash entry, and the price
+    limits of 5.6.5 that block a fill."""
     from nexusbt.execution import _step
 
     assert set(seam_callables(_step)) == {"fillable", "fill_order", "cash_amounts", "bar_block",
-                                          "need", "allocate"}  # fmt: skip
+                                          "need", "allocate", "limit_prices",
+                                          "limit_block"}  # fmt: skip
     # Traded and priced; halted; missing; no_trade with a price; traded at -1.00; no state; no
     # bar; and a traded bar of a day halted in full (#912).
     states = np.array([0, 2, 3, 1, 0, 4, -1, 0, 9], np.int8)  # 9: a code no one writes

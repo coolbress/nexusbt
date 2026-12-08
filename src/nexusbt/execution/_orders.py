@@ -63,7 +63,8 @@ class OrderEvent:
     quantity, and `CANCELLED` in `status`, since nothing was ordered. `quantities`: the
     order's requested, filled, cancelled and remaining quantities after the event, which
     `orders.parquet` carries (5.9.1); `None` for the decision's event, which belongs to no
-    order (#921 Decisions, 7)."""
+    order (#921 Decisions, 7). `counted`: the report's count of 5.6.5 the event adds one to,
+    `limit_close_blocks` or `liquidation_trading_fills`; no file carries it yet."""
 
     order_seq: int
     kind: str
@@ -73,6 +74,7 @@ class OrderEvent:
     price: float = float("nan")
     cash_minor: int = 0
     quantities: tuple[int, int, int, int] | None = None
+    counted: str | None = None
 
 
 def quantities(state: AccountState, row: int) -> tuple[int, int, int, int]:

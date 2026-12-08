@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import math
 from dataclasses import replace
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 import pyarrow as pa
 import pytest
 import yaml
@@ -16,8 +19,10 @@ import yaml
 import nexusbt.contracts as c
 import nexusbt.execution as execution
 from nexusbt.accounting import AccountState
+from nexusbt.config.packs import load_pack
 from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
 from nexusbt.execution import SimConfig, _step, step_session
+from nexusbt.execution import _orders as o
 from nexusbt.execution._orders import Status
 from nexusbt_tds.actions import resolve
 
@@ -439,3 +444,148 @@ def test_G129_close_not_positive_blocks_the_close_sell() -> None:  # noqa: N802 
         "fill", facts["day_4_close_sell_fill_qty"], facts["day_4_close_sell_proceeds_minor"],
     )  # fmt: skip
     assert (sold.state.qty.tolist(), sold.state.cash_minor) == ([0], 90_000)
+
+
+def _pack_limit(market: str, day: dt.date) -> tuple[float, float]:
+    """The KR pack's ratio for `market` on `day` and its `open_tolerance` (4.7): what a
+    session's `PriceLimits.pack_ratio` and `kr_limit_tolerance`'s default hold."""
+    pack = load_pack("KR")["price_limits"]
+    table = files("nexusbt.resources").joinpath(pack["table"]).read_text(encoding="utf-8")
+    [ratio] = [float(r["limit_ratio"]) for r in csv.DictReader(table.splitlines())
+               if r["market"] == market and r["valid_from"] <= day.isoformat()
+               and (not r["valid_to"] or day.isoformat() < r["valid_to"])]  # fmt: skip
+    return ratio, float(pack["open_tolerance"])
+
+
+def _limited(n: int, bar: dict[str, Any], row: dict[str, Any], pack_ratio: float) -> SessionInputs:
+    """Session `n` of one KR name, traded, with `row`'s `tradability_daily` facts (null or
+    `absent`: none) and no previous close to fall back to."""
+
+    def cell(key: str) -> npt.NDArray[np.float64]:
+        return np.array([math.nan if row.get(key) is None else float(row[key])])
+
+    lock = {True: 1, False: 0, None: -1, "absent": -1}
+    limits = c.PriceLimits(
+        cell("up_limit_price"), cell("down_limit_price"), cell("price_limit_ratio"),
+        cell("reference_price"), np.array([math.nan]), np.array([pack_ratio]),
+        np.array([lock[row.get("locked_up")]], np.int8),
+        np.array([lock[row.get("locked_down")]], np.int8),
+        np.array([row.get("admin_status") == "liquidation_trading"]),
+    )  # fmt: skip
+    open_, close = np.array([float(bar["open"])]), np.array([float(bar["close"])])
+    return replace(SessionInputs(n, open_, close, close, np.ones(1, np.int64), 0, None,
+                                 np.zeros(1, np.int8)), limits=limits)  # fmt: skip
+
+
+def _placed(orders: list[dict[str, Any]], held: int, capital: int) -> AccountState:
+    """The case's orders, each due from session 1, given to execution directly as the cases
+    say; `held` shares already held."""
+    shares = np.array([held])
+    state = replace(AccountState.start(1, capital), qty=shares, sellable_qty=shares)
+    for order in orders:
+        assert (order["type"], order["tif"]) == ("market", "gtc")
+        state = o.add(state, instrument_idx=0, side=o.Side[order["side"].upper()],
+                      requested_qty=order["requested_qty"], decision_price=10_000.0,
+                      at=o.At[order["at"].upper()], eligible_from_session=1)  # fmt: skip
+    return state
+
+
+def _told(result: execution.StepResult, seq: int) -> dict[str, Any]:
+    """What one session did to order `seq`: its block, its fill, what remains, its counts."""
+    said = [e for _, e in result.events if e.order_seq == seq]
+    fills = [e for e in said if e.kind == "fill"]
+    blocked = [e.reason for e in said if e.kind == "blocked"]
+    counted = [e.counted for e in said]
+    return {"event": f"blocked({blocked[0]})" if blocked else None,
+            "fill_qty": sum(f.qty for f in fills), "fill_price": fills[0].price if fills else None,
+            "remaining_qty": int(result.state.order_remaining_qty[seq]),
+            "proceeds_minor": sum(f.cash_minor for f in fills),
+            "close_blocks": counted.count("limit_close_blocks"),
+            "liquidation_fills": counted.count("liquidation_trading_fills")}  # fmt: skip
+
+
+def test_G13() -> None:  # noqa: N802 - plan T3.5a's name
+    """G-13: an open at the upper limit blocks the open buy, `locked_down` the close sell, each
+    carried over and filled the next session; an open sell on the buy's bar fills. U and D come
+    from the reference price and the pack's KOSPI ratio, and are on the grid without snapping.
+    The case's session 0 is the volume cap's, which the loop does not apply (#1087)."""
+    case = yaml.safe_load((CASES / "G-13.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    assert (given["costs"], given["settings"]["max_participation"]) == ({"profile": "none"}, 1.0)
+    ratio, tol = _pack_limit(given["market"], dt.date.fromisoformat(given["sessions"]["1"]))
+    assert (ratio, tol, SimConfig().kr_limit_tolerance) == (0.30, given["kr_limit_tolerance"],
+                                                            tol)  # fmt: skip
+    rows = []
+    for part in ("a", "b", "c"):
+        spec = given[part]
+        bars = given["a"]["bars"][:1] if part == "c" else spec["bars"]
+        state = _placed([spec["order"]], spec.get("holding", {}).get("qty", 0),
+                        given["capital_minor"])  # fmt: skip
+        for bar in bars:
+            inputs = _limited(bar["session"], bar, bar, ratio)
+            result = step_session(state, inputs, SimConfig())
+            state, limits = result.state, inputs.limits
+            assert limits is not None
+            up, down = _step.limit_prices(
+                limits.up_price, limits.down_price, limits.ratio, limits.reference,
+                limits.previous_close, limits.pack_ratio, limits.liquidation_trading)  # fmt: skip
+            told = _told(result, 0)
+            rows.append({"part": part, "session": bar["session"], "up_limit": up[0],
+                         "down_limit": down[0], **{k: told[k] for k in (
+                             "event", "fill_qty", "fill_price", "remaining_qty")}})  # fmt: skip
+    assert rows == case["expected"]
+
+
+def test_G112() -> None:  # noqa: N802 - plan T3.5a's name
+    """G-112: without `locked_up`, a close at U blocks the close buy and counts it in
+    `limit_close_blocks`, while the open buy of the same bar fills; one tick under U the next
+    session, the carried buy fills; a close at D blocks the close sell the same way."""
+    case = yaml.safe_load((CASES / "G-112.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    row, name = given["tradability_daily"], given["instrument"]["market"]
+    ratio, tol = _pack_limit(name, dt.date.fromisoformat(given["sessions"]["(a)"]))
+    assert (ratio, tol, given["costs"]) == (0.30, given["kr_limit_tolerance"], {"profile": "none"})
+    label = {(s, a): f"{s} at={a}" for s in ("buy", "sell") for a in ("open", "close")}
+    run = {
+        "a": _placed(given["a"]["orders"], 0, given["capital_minor"]),
+        "c": _placed(given["c"]["orders"], given["c"]["holding"]["qty"], 0),
+    }
+    orders = {"a": given["a"]["orders"], "c": given["c"]["orders"]}
+    rows = []
+    for part, n, kept in (("a", 1, "a"), ("b", 2, "a"), ("c", 1, "c")):
+        result = step_session(run[kept], _limited(n, given[part]["bar"], row, ratio), SimConfig())
+        run[kept] = result.state
+        for seq, order in enumerate(orders[kept]):
+            told = _told(result, seq)
+            if part == "b" and order["at"] == "open":
+                continue  # filled in (a)
+            rows.append({"part": part, "order": label[order["side"], order["at"]],
+                         **{k: told[k] for k in ("event", "fill_qty", "fill_price",
+                                                 "remaining_qty")},
+                         "adds_to_limit_close_blocks": told["close_blocks"]})  # fmt: skip
+    assert rows == case["expected"]
+
+
+def test_G114() -> None:  # noqa: N802 - plan T3.5a's name
+    """G-114: a session of liquidation trading has no U or D, so both sells fill and each is
+    counted in `liquidation_trading_fills`; the same bar with `admin_status = normal` blocks
+    both at D = 7,000. The case's volume cap does not bind (100 of 5,000) and is #1087's."""
+    case = yaml.safe_load((CASES / "G-114.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    name, bar = given["instrument"]["market"], given["bar"]
+    ratio, tol = _pack_limit(name, dt.date.fromisoformat(given["session"]))
+    assert (ratio, tol, bar["obs_status"]) == (0.30, given["kr_limit_tolerance"], "traded")
+    rows = []
+    for status in given["variants"]["admin_status"]:
+        row = given["tradability_daily"] | {"admin_status": status}
+        state = _placed(given["orders"], given["holding"]["qty"], 0)
+        result = step_session(state, _limited(1, bar, row, ratio), SimConfig())
+        counted = 0
+        for seq, order in enumerate(given["orders"]):
+            told = _told(result, seq)
+            counted += told["liquidation_fills"]
+            rows.append({"admin_status": status, "order": f"sell at={order['at']}",
+                         **{k: told[k] for k in ("event", "fill_qty", "fill_price",
+                                                 "proceeds_minor")},
+                         "liquidation_trading_fills": counted})  # fmt: skip
+    assert rows == case["expected"]
