@@ -1,16 +1,37 @@
-"""Spec 5.6.7 "Buy cash allocation", step (2): when the scaled orders still need more than the
-cash, the one with the highest fill ratio gives up a share first (T3.5d, #913). At zero cost
-the need is the rounded price alone, and half a minor unit a share makes the scaled orders
-overshoot. Expected values are written by hand."""
+"""Costs. Spec 5.6.7 "Buy cash allocation", step (2): when the scaled orders still need more
+than the cash, the one with the highest fill ratio gives up a share first (T3.5d, #913). At
+zero cost the need is the rounded price alone, and half a minor unit a share makes the scaled
+orders overshoot. Spec 5.6.8 and 4.7: the cost formulas of one fill and the cost table's
+coverage (T3.8, #1085). Expected values are written by hand."""
 
 from __future__ import annotations
+
+import csv
+import math
+from datetime import date
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+from nexusbt.contracts import CostTableError
 from nexusbt.execution import _step
+from nexusbt.execution._costs import (
+    Components,
+    CostRow,
+    abdi_ranaldo,
+    bps,
+    check_coverage,
+    half_spread_bps,
+    impact,
+    per_share,
+    realistic,
+    sigma,
+    statutory,
+)
 
 pytestmark = pytest.mark.unit
+TABLE = Path(__file__).parents[3] / "src" / "nexusbt" / "resources" / "costs" / "default_v1.csv"
 
 
 def test_trim_order_highest_fill_ratio_first() -> None:
@@ -36,3 +57,132 @@ def test_trim_order_highest_fill_ratio_first() -> None:
     # A share is given up only while the need is above the cash: with C asking for 1 share,
     # k = 4/5 leaves C at 0 (0.8 floored) and A and B at 3, which need 2 + 2 = 4, the cash.
     assert _step.allocate(np.array([4, 4, 1]), prices, lot, where, 4, 0).tolist() == [3, 3, 0]
+
+
+def shipped_rows() -> list[CostRow]:
+    with TABLE.open(encoding="utf-8") as f:
+        return [CostRow(r["country"], r["market"], r["side"], r["component"], float(r["bps"]),
+                        float(r["min_amount"]), date.fromisoformat(r["valid_from"]),
+                        date.fromisoformat(r["valid_to"]) if r["valid_to"] else None,
+                        r["verified"] == "true")
+                for r in csv.DictReader(f)]  # fmt: skip
+
+
+def test_bps_from_the_users_value() -> None:
+    """The replacement of `test_provisional_bps_from_pack` (#1085 Decisions, 2 and 8): the
+    user's bp, booked as the component `bps`; kappa multiplies it."""
+    # 990 x 10,000 = 9,900,000 won at 5 bp: 4,950. A sale of 1,234,567 won at 25 bp: 3,086.4175.
+    assert bps(9_900_000, 5) == Components(bps=4_950.0)
+    sale = bps(1_234_567, 25)
+    assert sale.unrounded == pytest.approx(3_086.4175)
+    assert sale.minor(0)["bps"] == 3_086
+    assert bps(9_900_000, 5, kappa=2).bps == 9_900.0
+    assert bps(9_900_000, 5, kappa=0) == Components()
+
+
+def test_per_share_min() -> None:
+    # 100 shares at $0.001: 0.10 < the $1 minimum; 5,000 shares: $5.
+    assert per_share(100, 0.001, 1.0) == Components(commission=1.0)
+    assert per_share(-5_000, 0.001, 1.0).commission == pytest.approx(5.0)  # a sale, too
+    assert per_share(5_000, 0.001, 1.0).minor(2)["commission"] == 500  # cents
+
+
+def test_abdi_ranaldo_known_value() -> None:
+    """Every session at high 101, low 99, close 100: c - eta = -ln(0.9999)/2 on each pair, so
+    S = sqrt(4 (c - eta)^2) = -ln(0.9999) = 1.000050003e-4, and S/2 x 1e4 = 0.500025 bp."""
+    high, low, close = (np.full(22, v) for v in (101.0, 99.0, 100.0))
+    assert abdi_ranaldo(high, low, close) == pytest.approx(-math.log(0.9999), rel=1e-12)
+    hs, floored = half_spread_bps(high, low, close, 0.0, 200.0)
+    assert hs == pytest.approx(0.500025, rel=1e-6)
+    assert not floored
+    assert half_spread_bps(high, low, close, 5.0, 200.0) == (5.0, False)  # the KR floor
+    assert half_spread_bps(high, low, close, 0.0, 0.1) == (0.1, False)  # the cap
+
+
+def test_spread_floor_without_high_low() -> None:
+    nan, close = np.full(22, np.nan), np.full(22, 100.0)
+    assert half_spread_bps(nan, nan, close, 5.0, 200.0) == (5.0, True)
+    # 10 sessions give 9 pairs, under the 10 the estimate needs
+    high, low = np.full(10, 101.0), np.full(10, 99.0)
+    assert math.isnan(abdi_ranaldo(high, low, close[:10]))
+    assert half_spread_bps(high, low, close[:10], 1.0, 200.0) == (1.0, True)
+
+
+def test_general_impact_equals_sqrt_default() -> None:
+    """a2 = 0.5, a3 = 1, one fill: N x Y x sigma x sqrt(q/ADV). 1,000 shares at 10,000 won,
+    sigma 0.02, ADV 100,000: 10,000,000 x 0.5 x 0.02 x sqrt(0.01) = 10,000 won."""
+    assert impact(10_000.0, 0.02, 100_000, 0, 1_000) == pytest.approx(10_000.0)
+    root = 10_000.0 * 1_000 * 0.5 * 0.02 * math.sqrt(1_000 / 100_000)
+    assert impact(10_000.0, 0.02, 100_000, 0, 1_000, y=0.5, a2=0.5, a3=1.0) == pytest.approx(root)
+    assert impact(10_000.0, 0.02, 100_000, 0, 1_000, kappa=2) == pytest.approx(20_000.0)
+
+
+def test_sigma_of_log_returns() -> None:
+    # Closes 100, 110, 99: returns ln 1.1 = 0.0953102 and ln 0.9 = -0.1053605; with ddof 1 the
+    # standard deviation of two values is their distance over sqrt(2): 0.2006707 / 1.4142136.
+    assert sigma(np.array([100.0, 110.0, 99.0])) == pytest.approx(0.1418956, rel=1e-6)
+    assert math.isnan(sigma(np.array([100.0, 110.0])))  # one return
+
+
+def test_split_order_pays_the_same_impact() -> None:
+    """#311: two fills of 500 in one session pay what one fill of 1,000 pays, before rounding,
+    at any a2; a sale's quantity is counted by its size."""
+    for a2 in (0.5, 0.3, 1.0):
+        first = impact(10_000.0, 0.02, 100_000, 0, 500, a2=a2)
+        second = impact(10_000.0, 0.02, 100_000, 500, 500, a2=a2)
+        assert first + second == pytest.approx(impact(10_000.0, 0.02, 100_000, 0, 1_000, a2=a2))
+        assert second > first  # the later fill pays the steeper part
+    assert impact(10_000.0, 0.02, 100_000, 0, -1_000) == pytest.approx(10_000.0)
+
+
+def test_realistic_and_statutory_components() -> None:
+    # A KR sale of 1,000,000 won: commission 1.5 bp = 150, tax 18 bp = 1,800, half spread 5 bp
+    # = 500, and the impact as given.
+    got = realistic(1_000_000, commission_bps=1.5, min_amount=0, tax_bps=18, other_bps=0,
+                    half_spread_bps=5, impact_cost=123.4)  # fmt: skip
+    assert got == Components(commission=150.0, tax=1_800.0, spread=500.0, impact=123.4)
+    small = realistic(10_000, commission_bps=1.5, min_amount=100, tax_bps=0, other_bps=0,
+                      half_spread_bps=0, impact_cost=0)  # fmt: skip
+    assert small.commission == 100  # the table's minimum: 1.5 won < 100 won
+    # A US sale of $50,000 with a Section 31 row of 0.278 bp: $1.39, booked as `other`.
+    zero = dict.fromkeys(("commission", "tax", "spread", "impact", "bps"), 0)
+    assert statutory(50_000, 0, 0.278).minor(2) == zero | {"other": 139}
+    assert (bps(1_000, 5) + statutory(1_000, 18, 0)).unrounded == pytest.approx(2.3)
+
+
+def test_components_rounded_to_minor_units() -> None:
+    """INV-06: each component rounded once, half up, to an integer of the minor unit; the value
+    before rounding kept (`unrounded`)."""
+    got = Components(commission=1.5, tax=2.4999, spread=0.5, impact=1_234.56, other=0.0, bps=7.0)
+    assert got.minor(0) == {"commission": 2, "tax": 2, "spread": 1, "impact": 1_235,
+                            "other": 0, "bps": 7}  # fmt: skip
+    assert all(type(v) is int for v in got.minor(0).values())
+    assert got.unrounded == pytest.approx(1_246.0599)  # not 1,247, the sum of the rounded
+    # Dollars in cents: $0.005 is half a cent, up; $0.0049 is less, down.
+    assert Components(tax=0.005, other=0.0049).minor(2) == {
+        "commission": 0, "tax": 1, "spread": 0, "impact": 0, "other": 0, "bps": 0}  # fmt: skip
+
+
+def test_coverage_E23() -> None:  # noqa: N802 - the name the issue gives
+    """`realistic` with the shipped table, which holds no verified row (0 of 48), is refused,
+    not read as zero: E23 names each empty (country, period, side, component)."""
+    rows = shipped_rows()
+    assert len(rows) == 48
+    assert not any(r.verified for r in rows)
+    with pytest.raises(CostTableError) as caught:
+        check_coverage(rows, "KR", ["KOSPI", "KOSDAQ"], date(2015, 1, 2), date(2015, 12, 30))
+    assert caught.value.code == "E23"
+    assert caught.value.parts["what"] == (
+        "the cost table has no rows for (KR, 2015, buy, commission), (KR, 2015, sell, commission),"
+        " (KR, 2015, sell, tax)")  # fmt: skip
+    assert caught.value.parts["fix"] == "use bps(), or add verified rows to costs/*.csv"
+    # Verified rows covering every day pass; one that ends before the run's end leaves a gap.
+    every = [
+        CostRow("KR", "*", side, part, 1.0, 0.0, date(2015, 1, 1), date(2016, 1, 1), True)
+        for side, part in (("buy", "commission"), ("sell", "commission"), ("sell", "tax"))
+    ]
+    check_coverage(every, "KR", ["KOSPI", "KOSDAQ"], date(2015, 1, 2), date(2015, 12, 30))
+    short = [*every[:2], CostRow("KR", "KOSPI", "sell", "tax", 18.0, 0.0, date(2015, 1, 1),
+                                 date(2015, 7, 1), True)]  # fmt: skip
+    with pytest.raises(CostTableError, match=r"no rows for \(KR, 2015, sell, tax\)\n"):
+        check_coverage(short, "KR", ["KOSPI"], date(2015, 1, 2), date(2015, 12, 30))
