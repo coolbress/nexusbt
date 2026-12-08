@@ -233,6 +233,10 @@ def test_two_parameter_names_written_alike_are_refused(tmp_path: Path) -> None:
             _record.manifest_fields(config, sim, "KR", params, None)
 
 
+#: The costs' sentence of a run of the profile `none` with no verified statutory row.
+NO_ROW = "own costs not set · statutory charges not booked (no verified row)"
+
+
 def test_assumptions_are_the_lines_true_of_the_run() -> None:
     """#919 Decisions, 19."""
     always = [
@@ -243,12 +247,12 @@ def test_assumptions_are_the_lines_true_of_the_run() -> None:
     untaxed = {"withholding": None, "cash_rate_bps": 0}
     assert _record.assumptions(untaxed, ["lot line"], market="KR") == [
         *always, "dividends pre-withholding", "no fill cap",
-        "no costs and no statutory charges included", "lot line",
+        NO_ROW, "lot line",
     ]  # fmt: skip
     rated = _record.assumptions({"withholding": 0.1, "cash_rate_bps": 365.0}, [], market="US")
     assert rated == [
         *always, "dividends after withholding (US 10%)", "no fill cap",
-        "no costs and no statutory charges included",
+        NO_ROW,
         "cash interest not booked; cash_rate_bps 365 is the Sharpe's rf only",
     ]  # fmt: skip
 

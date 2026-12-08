@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import itertools
 import json
 import re
 import shutil
@@ -31,13 +32,15 @@ from nexusbt.accounting._actions import add_row
 from nexusbt.api import _inputs
 from nexusbt.api import _orders as orders
 from nexusbt.api._backtest import Series, series
-from nexusbt.api._headline import _assumed
+from nexusbt.api._headline import _assumed, booked_costs, statutory_said
 from nexusbt.api._prepare import prepare
 from nexusbt.api._record import masked_text
 from nexusbt.api._run import run_backtest
 from nexusbt.api._tables import decisions_table
 from nexusbt.data import table_value_hash
 from nexusbt.data._capabilities import FallbackRecord
+from nexusbt.data._limits import _resource
+from nexusbt.data._statutory import TABLE
 from nexusbt.execution import SimConfig, SimResult, StepResult, simulate
 from nexusbt.execution._orders import OrderEvent, Status
 from nexusbt.research._metrics import excess_rate
@@ -802,6 +805,44 @@ def test_what_backtest_does_not_take_yet(flat: Path, project: Path) -> None:
     assert not (project / "runs").exists()
 
 
+def test_realistic_with_unverified_tables_is_E23(  # noqa: N802 - the error's number
+    flat: Path, project: Path
+) -> None:
+    """#1085's criterion and Decisions 12 and 14: `realistic` with the shipped table, whose
+    rows are not verified (0 of 48), stops before the run with E23 naming each empty (country,
+    year, side, component); with a gap filled it would still be E18, as `realistic` is not
+    built (T4.5)."""
+    kr = {"defaults": {"start": "2019-01-07", "end": "2019-01-11"}, "data": {"path": str(flat)}}
+    with pytest.raises(c.CostTableError) as stopped:
+        run_backtest(strategy(), kr | {"costs": {"profile": "realistic"}}, {})
+    assert stopped.value.code == "E23"
+    assert stopped.value.parts["what"] == (
+        "the cost table has no verified rows for (KR, 2019, buy, commission),"
+        " (KR, 2019, sell, commission), (KR, 2019, sell, tax)")  # fmt: skip
+
+    def verified(name: str) -> list[dict[str, str]]:
+        rows = _resource(name)
+        return [r | {"verified": "true"} for r in rows] if name == TABLE else rows
+
+    # every row verified leaves the commission and KONEX's sale tax (no KONEX row ships, and
+    # KONEX is a price group of KR); with those added, the run reaches E18
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("nexusbt.api._prepare._resource", verified)
+        with pytest.raises(c.CostTableError) as still:
+            run_backtest(strategy(), kr | {"costs": {"profile": "realistic"}}, {})
+        assert "(KR, 2019, sell, tax)" in still.value.parts["what"]
+        every = [{"country": "KR", "market": "*", "side": s, "component": k, "bps": "1",
+                  "min_amount": "0", "valid_from": "2000-01-01", "valid_to": "", "source": "-",
+                  "verified": "true"}
+                 for s, k in (("buy", "commission"), ("sell", "commission"),
+                              ("sell", "tax"))]  # fmt: skip
+        patch.setattr("nexusbt.api._prepare._resource",
+                      lambda n: verified(n) + every * (n == TABLE))  # fmt: skip
+        with pytest.raises(c.CapabilityError, match=re.escape("cost_profile='realistic'")):
+            run_backtest(strategy(), kr | {"costs": {"profile": "realistic"}}, {})
+    assert not (project / "runs").exists()
+
+
 def test_outside_thin_backtest_E18(  # noqa: N802 - plan T3.13c's name
     flat: Path, project: Path, tmp_path: Path
 ) -> None:
@@ -821,17 +862,13 @@ def test_outside_thin_backtest_E18(  # noqa: N802 - plan T3.13c's name
         "a second market is asked for (US)",
         "Strategy(costs=) is set",
         "order_type='limit'",
-        "cost_profile='realistic'",
     ):
         assert named in text
+    assert "realistic" not in text  # #1085 Decision 14: its E23 comes once these are fixed
     assert not (project / "runs").exists()  # a refusal records nothing: no row, no pin
     kr: dict[str, Any] = {"defaults": days, "data": {"path": str(flat)}}
-    for costs, named in [
-        ({"sensitivity": [0, 1]}, "cost_sensitivity=(0, 1)"),
-        ({"profile": "realistic"}, "cost_profile='realistic'"),
-    ]:
-        with pytest.raises(c.CapabilityError, match=re.escape(named)):
-            run_backtest(strategy(), kr | {"costs": costs}, {})
+    with pytest.raises(c.CapabilityError, match=re.escape("cost_sensitivity=(0, 1)")):
+        run_backtest(strategy(), kr | {"costs": {"sensitivity": [0, 1]}}, {})
     assert not (project / "runs").exists()
     with warnings.catch_warnings():  # the package has no data root: E30, `retention`
         warnings.filterwarnings("ignore", message="DataProfileWarning")
@@ -990,15 +1027,15 @@ def test_headline_opens_the_first_screen_in_its_order(week: tuple[str, str]) -> 
     assert places(text)["details"] == "details   run.details() · nexusbt backtest … --full"
 
 
-def test_costs_not_included_line(week: tuple[str, str]) -> None:
-    assert "no costs and no statutory charges included" in places(week[0])["costs"]
-
-
-def test_headline_costs_place_in_the_thin_backtest(week: tuple[str, str]) -> None:
-    costs = places(week[0])["costs"]
-    assert costs.startswith(
-        "costs     n/a (not built yet; available after ticket T3.8) · "
-        "no costs and no statutory charges included · turnover ")  # fmt: skip
+def test_costs_place_of_a_run_with_no_costs_of_its_own(week: tuple[str, str]) -> None:
+    """3.9 rule 3, #1085 Decisions 2 and 9: the profile `none` with the shipped table, which
+    has no verified row; the details say it too, and why the cost lines are not shown."""
+    said = "own costs not set · statutory charges not booked (no verified row)"
+    assert places(week[0])["costs"].startswith(f"costs     {said} · turnover ")
+    assert f"· costs {said} · markets " in week[1]
+    why = "not shown: no costs of your own were set (no costs booked)"
+    assert f"{'cost drag / year':<22}{why}" in week[1].splitlines()
+    assert f"{'cost sensitivity':<22}{why}" in week[1].splitlines()
 
 
 def test_headline_places_not_built_take_the_not_built_form(week: tuple[str, str]) -> None:
@@ -1732,3 +1769,51 @@ def test_data_line_names_dropped_bars_only_when_not_zero(
     first = lined(loud.details(), "data ")[0]
     assert " · dropped bars: not a session 1, unknown instrument 1 · code " in first
     assert " · rows dropped 2 · " in str(loud)
+
+
+def test_a_bps_run_books_its_cost_and_says_so(moving: Path, project: Path) -> None:
+    """5.6.8 `bps`, #1085 Decisions, 2 and 8: each fill's cost, half up to the won, is its
+    row's `bps_cost_minor` in `orders.parquet`, a `cost` row of its chain in
+    `account_events.parquet` and the day's `cost_bps` in `daily.parquet`, whose bridge closes;
+    the first screen, the details and the manifest name the user's bp."""
+    days = {"start": "2019-01-07", "end": "2019-01-11"}
+    given: dict[str, dict[str, Any]] = {
+        "defaults": days, "data": {"path": str(moving)},
+        "costs": {"profile": "bps", "bps": {"KR": {"buy": 5, "sell": 25}}},
+    }  # fmt: skip
+    with warnings.catch_warnings():  # the package has no data root: E30, `retention`
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        done = run_backtest(strategy(), given, {})
+    assert done.path is not None
+    assert done.manifest is not None
+    fills = [r for r in pq.read_table(done.path / "orders.parquet").to_pylist()
+             if r["event_kind"] == "fill"]  # fmt: skip
+    assert {r["side"] for r in fills} == {"buy", "sell"}  # the top two change
+    for r in fills:  # half up: a cost of 249.5 won is booked 250
+        rate = 5 if r["side"] == "buy" else 25
+        unrounded = r["fill_qty"] * r["fill_price"] * rate / 1e4
+        assert r["cost_unrounded"] == pytest.approx(unrounded)
+        assert r["bps_cost_minor"] == int(np.floor(unrounded + 0.5))
+        assert r["commission_minor"] == r["tax_minor"] == r["other_cost_minor"] == 0
+    events = pq.read_table(done.path / "account_events.parquet").to_pylist()
+    costs = {r["event_chain_id"]: r["amount_minor"] for r in events if r["kind"] == "cost"}
+    assert costs == {r["event_id"]: -r["bps_cost_minor"] for r in fills if r["bps_cost_minor"]}
+    unrounded = {r["event_id"]: r["cost_unrounded"] for r in fills}
+    for before, row in itertools.pairwise(events):  # each right after its fill_cash
+        if row["kind"] == "cost":
+            assert (before["kind"], before["event_chain_id"]) == (
+                "fill_cash",
+                row["event_chain_id"],
+            )
+            assert row["cash_after_minor"] == before["cash_after_minor"] + row["amount_minor"]
+            assert row["amount_unrounded"] == pytest.approx(-unrounded[row["event_chain_id"]])
+    daily = pq.read_table(done.path / "daily.parquet")
+    assert sum(daily["cost_bps"].to_pylist()) == sum(r["bps_cost_minor"] for r in fills) > 0
+    said = "your bps(5, 25) · statutory charges not booked (no verified row)"
+    assert f"costs     {said} · turnover " in str(done)
+    assert f"· costs {said} · markets " in done.details()
+    assert said in done.manifest["assumptions"]
+    off = {"cost_profile": "bps", "bps": {"buy": 5.0, "sell": 25.5}, "statutory": False}
+    assert booked_costs(off, statutory_said(off, "KR", None, ())) == (
+        "your bps(5, 25.5) · statutory charges not booked ([costs] statutory = false)")  # fmt: skip

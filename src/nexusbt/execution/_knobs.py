@@ -19,6 +19,7 @@ APPLIED = frozenset({
     "cost_reserve_bps", "withholding", "bonus_shares_tradable", "decimal_ratio",
     "delisting_policy", "unknown_inclusion", "slippage_bps", "sizing_rounding",
     "cash_negative_allowed", "tradability_rules", "rights", "unsupported", "kr_limit_tolerance",
+    "bps", "statutory",
 })  # fmt: skip
 #: The `zipline` preset's knobs that no `nexusbt.toml` key gives (5.6.15, appendix C); its
 #: keys' values are `config`'s (`_presets.ZIPLINE`). `cash_allocation`: no cash constraint.
@@ -30,8 +31,10 @@ ZIPLINE_ONLY = {
     "sizing_rounding": "trunc_toward_zero", "slippage_bps": 5.0, "price_grid": "off",
     "scenarios": "off", "short_bans": "off", "tif": "gtc", "exits": "none",
 }  # fmt: skip
-#: The loop charges no cost (M1b): the default `none` asks for what runs (#918 Decisions, 3;
-#: #1085 Decisions, 5). 5.6.8 reads these knobs only under `realistic`, or under `bps`.
+#: The loop charges the `bps` profile's cost and the verified statutory rows (5.6.8): `none`,
+#: the default, and `bps` ask for what runs (#918 Decisions, 3; #1085 Decisions, 5). 5.6.8
+#: reads these knobs only under `realistic`, or under `bps`; the loop reads `bps`, not
+#: `bps_table`.
 _REALISTIC_ONLY = frozenset({"impact_y", "impact_a2", "impact_a3", "spread_estimator",
                              "min_half_spread_bps", "max_half_spread_bps"})  # fmt: skip
 _BPS_ONLY = frozenset({"bps", "bps_table"})
@@ -48,18 +51,18 @@ _PARITY_LATER = {
 
 def _runs_as_set(name: str, config: SimConfig) -> bool:
     """A knob away from its default that asks for what the loop does: a cost knob of a
-    profile the run does not use (5.6.8), or `statutory` off, since no shipped statutory row is
-    verified (#1085 Decisions, 5; ADR 0057). Or a value of `_PARITY_LATER` in a run that has all of
-    them, the preset's own knobs and the close fill."""
+    profile the run does not use (5.6.8), or the profile `bps` itself. Or a value of
+    `_PARITY_LATER` in a run that has all of them, the preset's own knobs and the close
+    fill."""
     preset = ZIPLINE_ONLY | _PARITY_LATER | {"at": "close"}
     if name in _PARITY_LATER and all(getattr(config, k) == v for k, v in preset.items()):
         return True
     profile = config.cost_profile
     if name in _REALISTIC_ONLY:  # `realistic` itself stops
         return profile != CostProfilePolicy.REALISTIC
-    if name in _BPS_ONLY:  # and so does `bps`
+    if name in _BPS_ONLY:  # `bps_table` too, under `bps`
         return profile != CostProfilePolicy.BPS
-    return name == "statutory"
+    return name == "cost_profile" and profile == CostProfilePolicy.BPS
 
 
 DASH, MINUS = chr(0x2013), chr(0x2212)  # the appendix's "no such knob" cell, and its minus sign

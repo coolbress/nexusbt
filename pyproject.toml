@@ -126,11 +126,16 @@ ignore_missing_imports = true
 testpaths = ["tests", "tds/tests"]  # the checker's own tests too (spec 8.4a)
 # No silent failures: an unregistered `@pytest.mark.foo` is a no-op even when
 # it is a typo, and a misspelt key in this section is ignored. Both are made
-# errors. Then 9.1's own: the default run leaves out the markers that run as
+# errors. `tests/per_run_temp.py` gives each run a temporary folder of its own;
+# `-p` loads it in every run and in an xdist worker, and `pythonpath` is where it is.
+# Then 9.1's own: the default run leaves out the markers that run as
 # separate jobs, and hypothesis runs its `ci` profile (both profiles: `conftest.py`).
+pythonpath = ["tests"]
 addopts = [
     "--strict-markers",
     "--strict-config",
+    "-p",
+    "per_run_temp",
     "-m",
     "not parity and not perf_smoke and not examples and not slow",
     "--hypothesis-profile=ci",

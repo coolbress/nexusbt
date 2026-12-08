@@ -14,8 +14,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from nexusbt.contracts import CostTableError
-from nexusbt.execution import _step
+from nexusbt.accounting import AccountState
+from nexusbt.contracts import STATUTORY, CostProfilePolicy, CostTableError, SessionInputs
+from nexusbt.execution import SimConfig, _step, step_session
 from nexusbt.execution._costs import (
     Components,
     CostRow,
@@ -182,8 +183,8 @@ def test_coverage_E23() -> None:  # noqa: N802 - the name the issue gives
         check_coverage(rows, "KR", ["KOSPI", "KOSDAQ"], date(2015, 1, 2), date(2015, 12, 30))
     assert caught.value.code == "E23"
     assert caught.value.parts["what"] == (
-        "the cost table has no rows for (KR, 2015, buy, commission), (KR, 2015, sell, commission),"
-        " (KR, 2015, sell, tax)")  # fmt: skip
+        "the cost table has no verified rows for (KR, 2015, buy, commission),"
+        " (KR, 2015, sell, commission), (KR, 2015, sell, tax)")  # fmt: skip
     assert caught.value.parts["fix"] == "use bps(), or add verified rows to costs/*.csv"
     # Verified rows covering every day pass; one that ends before the run's end leaves a gap.
     every = [
@@ -193,5 +194,105 @@ def test_coverage_E23() -> None:  # noqa: N802 - the name the issue gives
     check_coverage(every, "KR", ["KOSPI", "KOSDAQ"], date(2015, 1, 2), date(2015, 12, 30))
     short = [*every[:2], CostRow("KR", "KOSPI", "sell", "tax", 18.0, 0.0, date(2015, 1, 1),
                                  date(2015, 7, 1), True)]  # fmt: skip
-    with pytest.raises(CostTableError, match=r"no rows for \(KR, 2015, sell, tax\)\n"):
+    with pytest.raises(CostTableError, match=r"no verified rows for \(KR, 2015, sell, tax\)\n"):
         check_coverage(short, "KR", ["KOSPI"], date(2015, 1, 2), date(2015, 12, 30))
+
+
+def test_bps_booked_at_the_fill() -> None:
+    """5.6.8 `bps` under the loop: the buy's 5 bp and the sale's 25 bp, each a deduction apart
+    from the fill's cash, and the buy's need counting its cost (5.6.7)."""
+    config = SimConfig(cost_profile=CostProfilePolicy.BPS, bps={"buy": 5.0, "sell": 25.0})
+    price, one = np.array([10_000.0]), np.ones(1, np.int64)
+    state = AccountState.start(1, 10_000_000)
+
+    def session(t: int, weight: float | None) -> SessionInputs:
+        target = None if weight is None else np.array([weight])
+        return SessionInputs(t, price, price, price, one, 0, target)
+
+    fills = []
+    for t, weight in enumerate((1.0, None, 0.0, None)):
+        step = step_session(state, session(t, weight), config)
+        state = step.state
+        fills += [(e.qty, e.cash_minor, dict(e.costs), e.cost_unrounded, state.cash_minor)
+                  for _, e in step.events if e.kind == "fill"]  # fmt: skip
+    # All in at 10,000 won: 1,000 shares need 10,000,000 + 5,000 of cost, above the cash, so
+    # 999 are bought: 9,990,000 + 4,995 = 9,994,995, leaving 5,005. Sold at 10,000: 9,990,000
+    # in, 24,975 (25 bp) out: 5,005 + 9,965,025 = 9,970,030.
+    zero = dict.fromkeys(("commission", "tax", "spread", "impact", "other"), 0)
+    assert fills == [
+        (999, -9_990_000, zero | {"bps": 4_995}, 4_995.0, 5_005),
+        (999, 9_990_000, zero | {"bps": 24_975}, 24_975.0, 9_970_030),
+    ]
+    # The default `none` books nothing: the same buy takes all 1,000 shares.
+    none = step_session(step_session(AccountState.start(1, 10_000_000), session(0, 1.0),
+                                     SimConfig()).state, session(1, None), SimConfig())  # fmt: skip
+    assert [(e.qty, e.costs) for _, e in none.events if e.kind == "fill"] == [(1_000, ())]
+    assert none.state.cash_minor == 0
+    # In cents (minor unit 2): $1,000 all in at $10.01 is 99 shares, 99,099 cents, and 5 bp of
+    # it 49.5495 cents, booked 50: 99,149 out of 100,000 leaves 851.
+    cents, dollar = np.array([10.01]), AccountState.start(1, 100_000)
+    decided = step_session(dollar, SessionInputs(0, cents, cents, cents, one, 2, np.ones(1)),
+                           config).state  # fmt: skip
+    bought = step_session(decided, SessionInputs(1, cents, cents, cents, one, 2), config)
+    (fill,) = [e for _, e in bought.events if e.kind == "fill"]
+    assert (fill.qty, fill.cash_minor, dict(fill.costs)["bps"]) == (99, -99_099, 50)
+    assert fill.cost_unrounded == pytest.approx(49.5495)
+    assert bought.state.cash_minor == 851
+
+
+def test_statutory_booked_at_the_fill() -> None:
+    """5.6.8's statutory charges, under every profile but `realistic` while `statutory` is on
+    (#841, ADR 0057; #1085 Decision 5): the session's verified rate of the fill's side, its
+    own component; a buy with no buy row pays none."""
+    price, one = np.array([10_000.0]), np.ones(1, np.int64)
+    sale_tax = np.array([[0.0, 0.0, 18.0, 0.0]])  # STATUTORY: buy tax, buy other, sale's two
+
+    def cash_after(config: SimConfig) -> tuple[int, list[dict[str, int]]]:
+        state, paid = AccountState.start(1, 10_000_000), []
+        for t, weight in enumerate((1.0, None, 0.0, None)):
+            target = None if weight is None else np.array([weight])
+            inputs = SessionInputs(t, price, price, price, one, 0, target, statutory_bps=sale_tax)
+            step = step_session(state, inputs, config)
+            state = step.state
+            paid += [dict(e.costs) for _, e in step.events if e.kind == "fill"]
+        return state.cash_minor, paid
+
+    # `none`: 1,000 shares bought with no cost (none booked), sold for 10,000,000 less 18 bp,
+    # 18,000.
+    zero = dict.fromkeys(("commission", "tax", "spread", "impact", "other", "bps"), 0)
+    assert cash_after(SimConfig()) == (9_982_000, [{}, zero | {"tax": 18_000}])
+    assert cash_after(SimConfig(statutory=False)) == (10_000_000, [{}, {}])
+    # `bps` on top: 999 shares as in the test above, sold for 9,990,000 less 24,975 (25 bp)
+    # and 17,982 (18 bp): 5,005 + 9,947,043 = 9,952,048.
+    both = SimConfig(cost_profile=CostProfilePolicy.BPS, bps={"buy": 5.0, "sell": 25.0})
+    assert cash_after(both) == (9_952_048, [zero | {"bps": 4_995},
+                                            zero | {"bps": 24_975, "tax": 17_982}])  # fmt: skip
+
+
+def test_buy_statutory_counts_in_the_allocation() -> None:
+    """A verified buy row's tax and fee are in the buy's need (5.6.7): 10,000,000 won all in at
+    10,000 with 7 bp of tax and 3 bp of fee buys 999 shares, 9,990,000 + 6,993 + 2,997 =
+    9,999,990, leaving 10; 1,000 would need 10,010,000."""
+    price, one = np.array([10_000.0]), np.ones(1, np.int64)
+    rates = np.zeros((1, len(STATUTORY)))
+    rates[0, STATUTORY.index(("buy", "tax"))] = 7.0
+    rates[0, STATUTORY.index(("buy", "other"))] = 3.0
+    state = AccountState.start(1, 10_000_000)
+    for t, weight in enumerate((1.0, None)):
+        target = None if weight is None else np.array([weight])
+        step = step_session(state, SessionInputs(t, price, price, price, one, 0, target,
+                                                 statutory_bps=rates), SimConfig())  # fmt: skip
+        state = step.state
+    (fill,) = [e for _, e in step.events if e.kind == "fill"]
+    paid = dict(fill.costs)
+    assert (fill.qty, paid["tax"], paid["other"], state.cash_minor) == (999, 6_993, 2_997, 10)
+
+
+def test_need_rounds_each_component() -> None:
+    """5.6.7: `need` rounds each cost component once, as the fill books it. One share at 1,001
+    won with 5 bp of `bps` and 5 bp of tax: 1,001 + 0.5005 -> 1 + 0.5005 -> 1, so 1,003, where
+    one rounding of the 10 bp would give 1,002."""
+    one, price = np.array([1]), np.array([1_001.0])
+    assert _step.need(one, price, 0, np.array([[5.0, 5.0]])).tolist() == [1_003]
+    assert _step.need(one, price, 0, np.array([[10.0]])).tolist() == [1_002]
+    assert _step.need(one, price, 0).tolist() == [1_001]

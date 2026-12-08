@@ -23,7 +23,7 @@ from nexusbt.accounting._delistings import policy_sources
 from nexusbt.accounting._dividends import estimated_used, paid_before_ex
 from nexusbt.api import _backtest, _inputs, _orders, _record, _rerun
 from nexusbt.api._daily import daily_table
-from nexusbt.api._headline import is_parity
+from nexusbt.api._headline import is_parity, statutory_said
 from nexusbt.api._prepare import prepare
 from nexusbt.api._tables import account_events_table, decisions_table, orders_table
 from nexusbt.artifacts._tables import ACCOUNT_EVENTS_KEY, DAILY_KEY, DECISIONS_KEY, ORDERS_KEY
@@ -147,9 +147,12 @@ def run_backtest(
         measured = metrics(valued.dates, valued.nav, excess_rate(valued.dates, rate, days),
                            valued.turnovers, ruined=result.state.ruined)  # fmt: skip
         calendar = opened.calendar(market)
+        run_days = view.calendar[view.first : view.first + len(view.open_price)]
+        statutory = statutory_said(got.sim, market, view.statutory_bps, run_days)
         said = _record.assumptions(got.sim, _lines(opened, market, calendar, view.assumptions),
                                    market=market, user_functions=got.user_functions,
-                                   limits="price_limits" in got.pack)  # fmt: skip
+                                   limits="price_limits" in got.pack,
+                                   statutory=statutory)  # fmt: skip
         exits = TerminalRule(got.knobs.delisting_policy, got.knobs.unknown_inclusion)
         used = policy_sources(result.state, view.delistings or (), exits)
         ruled, ends = _record.delisting_policies(*used)

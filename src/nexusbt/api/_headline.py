@@ -6,15 +6,19 @@ never left out (3.9, #858)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import datetime as dt
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+import numpy.typing as npt
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from nexusbt.api._text import count, decimals, figure, money, not_built
+from nexusbt.contracts import STATUTORY
 from nexusbt.research._metrics import ONE_YEAR, YEAR_DAYS, Value
 
 if TYPE_CHECKING:
@@ -27,7 +31,7 @@ SIMULATED = (
     " that the same result will recur"
 )
 #: What each place of the headline waits for (3.9 rule 3): its ticket, or the issue where none
-#: is cut. The thin backtest of M1b has no cost code (#858).
+#: is cut. `costs`: a manifest that does not say what the run booked.
 WAITS = {
     "benchmark": "T4.6", "excess": "T4.12", "psr": "T3.13a", "family": "#860", "luck": "#860",
     "costs": "T3.8", "break_even": "#841",
@@ -37,6 +41,8 @@ _PAD = " " * 10
 #: 5.6.15's report header line, and its two texts (decision 2026-12-05, #923).
 PARITY = "parity preset (not a realistic model)"
 CASH_BELOW_ZERO = "cash may go below 0 (parity preset)"
+#: The `costs` place under the profile `none` (3.9 rule 3, #1085 Decision 2).
+OWN_NONE = "own costs not set"
 #: 5.6.11's header sentence of a run with 0 withholding in every market.
 WITHHELD_NONE = "dividends pre-withholding"
 
@@ -49,6 +55,47 @@ def is_parity(sim: Mapping[str, Any]) -> bool:
 def slippage_only(sim: Mapping[str, Any]) -> str:
     """What a preset run books until its commission is built (T3.8)."""
     return f"slippage {sim['slippage_bps']:g} bp · no commission and no statutory charges included"
+
+
+def statutory_said(sim: Mapping[str, Any], market: str, rates: npt.NDArray[np.float64] | None,
+                   sessions: Sequence[dt.date]) -> str:  # fmt: skip
+    """The `costs` place's statutory part (3.9 rule 3; #1085 Decisions 2, 10 and 13), from the
+    rates the loop read, (`sessions`, instruments, `STATUTORY`): `booked ({which})`, each
+    (side, component) that holds a rate named `{market} sale tax`, `sale fee`, `buy tax` or
+    `buy fee` once; `booked {y1}-{y2} only (rest unverified)` where some session has none;
+    `not booked (…)` where no session has one, or the switch is off (on by default)."""
+    if not sim.get("statutory", True):
+        return "not booked ([costs] statutory = false)"
+    if rates is None or not rates.any():
+        return "not booked (no verified row)"
+    held = rates.any(axis=(1, 2))
+    if not held.all():
+        years = [d.year for d, h in zip(sessions, held, strict=True) if h]
+        return f"booked {min(years)}-{max(years)} only (rest unverified)"
+    names = [f"{market} {'sale' if side == 'sell' else 'buy'} {'tax' if part == 'tax' else 'fee'}"
+             for col, (side, part) in enumerate(STATUTORY) if rates[:, :, col].any()]  # fmt: skip
+    return f"booked ({', '.join(names)})"
+
+
+def booked_costs(sim: Mapping[str, Any], statutory: str) -> str:
+    """What the run books, for the manifest's `assumptions`, which the `costs` place reads: a
+    preset run's slippage; else the profile, `own costs not set` under `none` or the user's
+    `bps` (buy, sell), with `statutory`, `statutory_said`'s (3.9 rule 3; #1085 Decision 2)."""
+    if is_parity(sim):
+        return slippage_only(sim)
+    own = OWN_NONE
+    if sim.get("cost_profile") == "bps":
+        own = f"your bps({sim['bps']['buy']:g}, {sim['bps']['sell']:g})"
+    return f"{own} · statutory charges {statutory}"
+
+
+def costs_said(manifest: Mapping[str, Any]) -> str:
+    """The run's `booked_costs`, as its manifest's `assumptions` holds it; "" where none does."""
+    sim = manifest["sim_config"]
+    if is_parity(sim):
+        return slippage_only(sim)
+    opens = (OWN_NONE, "your ")
+    return next((s for s in manifest.get("assumptions", ()) if s.startswith(opens)), "")
 
 
 def _later(place: str) -> str:
@@ -142,15 +189,14 @@ def under_a_year(span: tuple[Any, Any]) -> bool:
 
 
 def _costs(turnover: Value, short: bool, booked: str = "") -> list[str]:
-    """`booked` is what the run booked, where it booked something."""
+    """`booked` is what the run booked, `costs_said`'s; a manifest without it, not built."""
     if turnover.value is None:
         traded = f"turnover {figure(turnover)}"
     else:
         unit = "x over the period" if short else "x/yr"
         traded = f"turnover {decimals(turnover.value, 1)}{unit}"
-    none = f"{_later('costs')} · no costs and no statutory charges included"
     return [
-        f"costs     {booked or none} · {traded}",
+        f"costs     {booked or _later('costs')} · {traded}",
         f"{_PAD}break-even: {_later('break_even')}",
     ]
 
@@ -215,7 +261,7 @@ def headline(run: Run, details_not_built: int = 0) -> str:
     got = {n: _row(metrics, n) for n in names}
     sessions = int(metrics.column("n_valid")[0].as_py())
     sim = manifest["sim_config"]
-    booked = slippage_only(sim) if is_parity(sim) else ""
+    booked = costs_said(manifest)
     body = [
         *_return_and_trust(got, span, sessions),
         *_costs(got["turnover"], under_a_year(span), booked),
