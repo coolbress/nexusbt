@@ -687,12 +687,12 @@ The thin backtest (#858, the owner, 2026-11-28): one market in a run (KR or US),
 - Acceptance: `tests/unit/execution/test_costs.py::test_provisional_bps_from_pack`, `::test_per_share_min`, `::test_abdi_ranaldo_known_value`, `::test_general_impact_equals_sqrt_default`, `::test_spread_floor_without_high_low`, `::test_coverage_E23`, `::test_components_rounded_to_minor_units`.
 
 **T3.5a `feat(execution): market fills at open with tradability rules`** · `M3a` `execution` · M · Blocked by: T3.5c, T3.Ga · §5.6.3–5.6.5
-- Done means: per-session tables equal to cases G-11, G-13, G-14, G-31, G-112, G-114 (#310).
-- Acceptance: `test_execution.py::test_G11`, `::test_G13`, `::test_G14`, `::test_G31`, `tests/unit/execution/test_tradability.py::test_price_limits_only_with_pack`, and from #901: `tests/golden/test_execution.py::test_G129_close_not_positive_blocks_the_close_sell` (G-129 (a): a market `at=close` sell on a day whose `close` is 0.00 is `blocked(close_not_positive)` and fills at the next close; #874).
+- Done means: per-session tables equal to cases G-13, G-14, G-31, G-112, G-114 (#310). G-11 moved to T3.5b, which builds the ADV window it asserts (#1086 Decisions, 6).
+- Acceptance: `test_execution.py::test_G13`, `::test_G14`, `::test_G31`, `tests/unit/execution/test_tradability.py::test_price_limits_only_with_pack`, and from #901: `tests/golden/test_execution.py::test_G129_close_not_positive_blocks_the_close_sell` (G-129 (a): a market `at=close` sell on a day whose `close` is 0.00 is `blocked(close_not_positive)` and fills at the next close; #874).
 
 **T3.5b `feat(execution): volume cap and affordable cash allocation with the actual cost function`** · `M3a` `execution` · M · Blocked by: T3.5d, T3.5a, T3.8, T3.Gd · §5.6.6, §5.6.7
-- Done means: tables equal to cases G-10, G-41, G-113 (#310); cash never becomes negative; the allocation evaluates impact with the session's `Q_before` (5.6.7, 5.6.8; #311, decision 2026-11-10).
-- Acceptance: `test_execution.py::test_G10`, `tests/unit/execution/test_costs.py::test_G41_affordable_lots_never_negative_cash`, `::test_cost_reserve_default_zero_recorded`, `test_execution.py::test_G56_bar_volume_cap`, `tests/unit/execution/test_capacity.py::test_bar_volume_bound_counted` (ψ-bound ratio).
+- Done means: tables equal to cases G-10, G-11, G-41, G-113 (#310; G-11 from T3.5a, #1086 Decisions, 6); cash never becomes negative; the allocation evaluates impact with the session's `Q_before` (5.6.7, 5.6.8; #311, decision 2026-11-10).
+- Acceptance: `test_execution.py::test_G10`, `::test_G11`, `tests/unit/execution/test_costs.py::test_G41_affordable_lots_never_negative_cash`, `::test_cost_reserve_default_zero_recorded`, `test_execution.py::test_G56_bar_volume_cap`, `tests/unit/execution/test_capacity.py::test_bar_volume_bound_counted` (ψ-bound ratio).
 - Notes:
   - builder's choice (#43 Decisions, 2026-11-13, #436; recommended: accumulating, because it keeps "splitting an order does not lower the total"): whether `Q_before` for two candidates of the same instrument and side in one allocation step is taken at the step's start or accumulating; a sleeve holds one target per instrument, so it may not arise.
 

@@ -39,7 +39,7 @@ def valued(state: AccountState, closes: list[tuple[int, float, dt.datetime]],
 
 
 def test_columnar_state_checkpoint_arrow() -> None:
-    # G-01 after the 2020-01-03 open: 990 shares bought at 10,000, 95,050 won of cash left.
+    # G-01 after the 2020-01-03 open: 990 shares bought at 10,000, 100,000 won of cash left.
     golden = Path(__file__).parents[2] / "golden" / "cases" / "G-01.yaml"
     case = yaml.safe_load(golden.read_text(encoding="utf-8"))
     opened, mark_0103, mark_0106 = case["expected"][1:]
@@ -88,12 +88,12 @@ def test_columnar_state_checkpoint_arrow() -> None:
 
 
 def test_money_is_integer_minor_units() -> None:
-    # G-01 at the 2020-01-03 close: 990 shares x 10,100 won + 95,050 won of cash.
-    kr = valued(replace(AccountState.start(1, 95_050), qty=np.array([990])), [(0, 10_100.0, D3)],
-                D3)  # fmt: skip
+    # G-01 at the 2020-01-03 close: 990 shares x 10,100 won + 100,000 won of cash.
+    kr = valued(replace(AccountState.start(1, 100_000), qty=np.array([990])),
+                [(0, 10_100.0, D3)], D3)  # fmt: skip
     assert kr.position_minor.dtype == np.int64
     assert type(kr.decision_value) is int
-    assert (kr.decision_value, kr.nav_economic) == (10_094_050, 10_094_050)
+    assert (kr.decision_value, kr.nav_economic) == (10_099_000, 10_099_000)
     # Dollars are booked in cents: 3 shares at 10.25 are 3,075, a short of 2 at 20.5 is -4,100.
     usd = valued(replace(AccountState.start(3, 0), qty=np.array([3, -2, 0])),
                  [(0, 10.25, D3), (1, 20.5, D3)], D3, minor_unit=2)  # fmt: skip
