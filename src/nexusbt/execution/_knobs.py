@@ -38,12 +38,19 @@ ZIPLINE_ONLY = {
 _REALISTIC_ONLY = frozenset({"impact_y", "impact_a2", "impact_a3", "spread_estimator",
                              "min_half_spread_bps", "max_half_spread_bps"})  # fmt: skip
 _BPS_ONLY = frozenset({"bps", "bps_table"})
-#: The preset's values of knobs the loop does not read: its commission and same-bar volume cap
-#: act once T3.8 and T3.5b are in (5.6.15), and the rest switch off or name what does not run.
+#: The preset's commission, 5.6.15's `PerShare(0.001, min 0)` with no currency distinction:
+#: per share and at least, in the market's currency; the loop books it at each fill of a
+#: preset run (#1085 Decision 15). L2-a sets it to 0 in its test code alone (#924 Decision 1).
+PER_SHARE = {"per": 0.001, "minimum": 0.0}
+#: The preset's `cost_profile`, the setting's own spelling.
+PRESET_COSTS = "per_share(0.001)"
+#: The preset's values of knobs that ask for it as a whole: its same-bar volume cap acts once
+#: T3.5b is in (5.6.15), its commission is booked, and the rest switch off or name what does
+#: not run.
 _PARITY_LATER = {
     "fill_model": ZIPLINE_ONLY["fill_model"], "max_participation": 0.10,
     "capacity_basis": "same_bar_volume", "cash_allocation": "none",
-    "cost_profile": "per_share(0.001)", "cost_sensitivity": (), "scenarios": "off",
+    "cost_profile": PRESET_COSTS, "cost_sensitivity": (), "scenarios": "off",
     "exits": "none", "price_grid": "off", "money_rounding_rules": "half_up", "shorting": True,
     "max_gross": "none", "max_net": "none", "collateral_ratio": "none", "short_bans": "off",
 }  # fmt: skip

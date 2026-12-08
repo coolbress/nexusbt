@@ -185,14 +185,14 @@ VALUE_ABS = 0.01  # the L2-c row, in the currency
 def _engine_l2a(spec: dict[str, Any], package: Path, market: str, where: Path,
                 case: str = "a") -> Path:  # fmt: skip
     """The engine's L2 run of `market` (L2-a, or L2-c with every instrument) under the preset
-    with slippage 0, set here alone (#924 Decisions, 1). Commission and the volume cap are 0
-    because the loop applies neither yet (T3.8, T3.5b); the test fails once one is applied, so
-    that it is set to 0 here too."""
+    with slippage 0 and commission 0, set here alone (#924 Decisions, 1). The volume cap is 0
+    because the loop does not apply it yet (T3.5b); the test fails once it is applied, so that
+    it is set to 0 here too."""
     import nexusbt as nx
-    from nexusbt.execution._knobs import APPLIED, ZIPLINE_ONLY  # the dict `loop_knobs` reads
+    from nexusbt.execution._knobs import APPLIED, PER_SHARE, ZIPLINE_ONLY  # what the loop reads
     from nexusbt.pipeline.factors import Returns
 
-    assert not APPLIED & {"cost_profile", "max_participation", "capacity_basis"}
+    assert not APPLIED & {"max_participation", "capacity_basis"}
     strategy = nx.Strategy(universe=nx.universe(market), signal=Returns(spec["window"]),
                            rebalance=nx.monthly(),
                            portfolio=nx.top(spec["top_n"][case]))  # fmt: skip
@@ -200,6 +200,7 @@ def _engine_l2a(spec: dict[str, Any], package: Path, market: str, where: Path,
         # a package `parity.run` wrote has no data root beside it to pin in (4.2)
         warnings.filterwarnings("ignore", "(?s).*root pin not written")
         patch.setitem(ZIPLINE_ONLY, "slippage_bps", 0.0)
+        patch.setitem(PER_SHARE, "per", 0.0)
         patch.chdir(where)  # its `runs/`, out of the repository
         run = nx.backtest(strategy, preset="zipline", scenarios=False, snapshot=str(package),
                           capital=spec["capital"][market], start=spec["start"],

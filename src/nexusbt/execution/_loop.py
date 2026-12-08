@@ -51,7 +51,7 @@ from nexusbt.contracts import (
 )
 from nexusbt.execution import _costs, _step
 from nexusbt.execution import _orders as o
-from nexusbt.execution._knobs import refuse_unapplied
+from nexusbt.execution._knobs import PER_SHARE, PRESET_COSTS, refuse_unapplied
 from nexusbt.execution._orders import At, OrderEvent, OrderType, Purpose, Side, Status, Tif
 from nexusbt.execution._sizing import place, target_shares, truncated_shares
 
@@ -807,6 +807,7 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
         dearer, cheaper = price * (1 + slip), price * (1 - slip)
         order = _step.fill_order(side, state.order_purpose, of)
         rates, events = _cost_rates(config, side, of, session), []
+        per_share = config.cost_profile == PRESET_COSTS
         for row in (int(r) for r in order if due[r]):
             seq, i = int(state.order_seq[row]), int(of[row])
             why, counted = _blocked(int(block[i]), at, session, i), None
@@ -842,6 +843,8 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
             if rates is not None:
                 b, tax, other = (float(x) for x in rates[row])
             cost = _costs.bps(notional, b) + _costs.statutory(notional, tax, other)
+            if per_share and fills:  # the preset's commission (5.6.15, #1085 Decision 15)
+                cost = cost + _costs.per_share(fills, PER_SHARE["per"], PER_SHARE["minimum"])
             costs = cost.minor(unit)
             left, short = _state.book(state.cash_minor, entry - sum(costs.values()))
             if short and not config.cash_negative_allowed:
@@ -851,7 +854,7 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                 state = dataclasses.replace(state, cash_minor=left)
                 event = dataclasses.replace(
                     event, price=float(paid[i]), cash_minor=entry,
-                    costs=() if rates is None else tuple(costs.items()),
+                    costs=() if rates is None and not per_share else tuple(costs.items()),
                     cost_unrounded=cost.unrounded * 10.0**unit,
                 )  # fmt: skip
                 if liquidation is not None and liquidation[i]:  # 5.6.5's count
