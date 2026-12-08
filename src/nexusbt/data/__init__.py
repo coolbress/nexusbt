@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from nexusbt.config import Config
-    from nexusbt.contracts import ResolvedActions
+    from nexusbt.contracts import MarketView, ResolvedActions
     from nexusbt_tds import ProfileStatus
 
     #: What `open_snapshot` decided (4.4-5): the profiles' results, the capabilities, the fallbacks.
@@ -398,6 +398,35 @@ def paid_dates_moved(snapshot: Snapshot, count: int, said: list[str]) -> None:
         layer=layer(snapshot._manifest.data, str(actions.get("name", "corporate_actions"))),
         subject="pay dates moved after payment",
     )), stacklevel=3)  # fmt: skip
+
+
+def tradability_warned(snapshot: Snapshot, view: MarketView, said: list[str]) -> None:
+    """5.6.5: a package without `tradability_daily` blocks by `obs_status` alone, with no
+    halt or limit rule, and says so in one E30; and, with the table, the (instruments,
+    sessions) of a market with limits that no source gives one, which fill without limit
+    rules, in one E30 when any (#1086 Decisions). Each line `E30 {what}` is added to `said`."""
+    found = [] if view.halted_full_day is not None else [(
+        f"no tradability_daily for {view.market}: orders blocked by obs_status only; no full-day"
+        " halts or price limits applied", "dataset tradability_daily",
+        "halts and price limits are read from it (5.6.5)",
+        "add tradability_daily to the package (TDS 5.10)", "tradability_daily missing",
+    )]  # fmt: skip
+    names, sessions = view.no_limit
+    if names:
+        found.append((
+            f"no price limit known for {names} {view.market} instruments on {sessions} sessions:"
+            " those fill without limit rules", "tradability_daily, market_rules and the pack",
+            "no limit price, no ratio in the package, and no pack row for their venue and date"
+            " (5.6.5, 4.7)",
+            "give tradability_daily up/down_limit_price or price_limit_ratio, or"
+            " instruments.venue_mic", "price limits unknown",
+        ))  # fmt: skip
+    for what, where, why, fix, subject in found:
+        said.append(f"E30 {what}")
+        warnings.warn(str(DataProfileWarning(
+            what=what, where=where, why=why, fix=fix, more="spec 5.6.5 and 6.6 E30",
+            layer=layer(snapshot._manifest.data, "tradability_daily"), subject=subject,
+        )), stacklevel=3)  # fmt: skip
 
 
 def _actions_layer(snapshot: Snapshot) -> str:
