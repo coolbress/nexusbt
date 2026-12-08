@@ -248,6 +248,8 @@ def test_cases_accounting_expected_present(case_id: str) -> None:
 V31_M3A = (
     "G-58",  # each cost component rounded once by its own rule; the bridge's rounding line
     "G-59",  # the small-trade threshold and the band on order intents; entries and exits exempt
+    "G-56",  # that session's volume caps the fill: 200, then 47,505 and 2,295; 50,000 in contrast
+    "G-66",  # lot rounding's target gap: 3.33% and one name at 0; 17.5%, five at 0 and E37
 )
 
 
