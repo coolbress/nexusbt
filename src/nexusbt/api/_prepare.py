@@ -141,7 +141,7 @@ def _realistic_covered(config: Config, opened: Snapshot, market: str) -> None:
     period in each of the market's price groups for commission on both sides and tax on a sale
     (5.6.8, 4.7; #1085 Decisions 12 and 14). A user table is refused later."""
     if config.values["costs"]["table"] != "default":
-        return
+        return  # pragma: no cover - `_refuse_unread` stops a user table first (until it is read)
     calendar = opened.calendar(market)
     first, last = _inputs.period(config, calendar)
     start, end = (calendar.dates[r].astype("datetime64[D]").item() for r in (first, last))
