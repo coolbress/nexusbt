@@ -15,4 +15,5 @@ permissions:
 
 jobs:
   label:
+    if: ${{ !(github.event.action == 'edited' && github.event.pull_request.state == 'closed') }}
     uses: coolbress/plinth/.github/workflows/pr-label.yml@b27fdb1eef0b4444be78d072bff7f1dbdd3b2a1f
