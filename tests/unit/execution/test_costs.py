@@ -183,8 +183,8 @@ def test_coverage_E23() -> None:  # noqa: N802 - the name the issue gives
         check_coverage(rows, "KR", ["KOSPI", "KOSDAQ"], date(2015, 1, 2), date(2015, 12, 30))
     assert caught.value.code == "E23"
     assert caught.value.parts["what"] == (
-        "the cost table has no rows for (KR, 2015, buy, commission), (KR, 2015, sell, commission),"
-        " (KR, 2015, sell, tax)")  # fmt: skip
+        "the cost table has no verified rows for (KR, 2015, buy, commission),"
+        " (KR, 2015, sell, commission), (KR, 2015, sell, tax)")  # fmt: skip
     assert caught.value.parts["fix"] == "use bps(), or add verified rows to costs/*.csv"
     # Verified rows covering every day pass; one that ends before the run's end leaves a gap.
     every = [
@@ -194,7 +194,7 @@ def test_coverage_E23() -> None:  # noqa: N802 - the name the issue gives
     check_coverage(every, "KR", ["KOSPI", "KOSDAQ"], date(2015, 1, 2), date(2015, 12, 30))
     short = [*every[:2], CostRow("KR", "KOSPI", "sell", "tax", 18.0, 0.0, date(2015, 1, 1),
                                  date(2015, 7, 1), True)]  # fmt: skip
-    with pytest.raises(CostTableError, match=r"no rows for \(KR, 2015, sell, tax\)\n"):
+    with pytest.raises(CostTableError, match=r"no verified rows for \(KR, 2015, sell, tax\)\n"):
         check_coverage(short, "KR", ["KOSPI"], date(2015, 1, 2), date(2015, 12, 30))
 
 
