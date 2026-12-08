@@ -136,7 +136,7 @@ def _sleeve(config: Config, market: str) -> None:
     _sleeves(cast("dict[str, dict[str, Any]]", values), config.markets, code)
 
 
-def _realistic_covered(config: Config, knobs: SimConfig, opened: Snapshot, market: str) -> None:
+def _realistic_covered(config: Config, opened: Snapshot, market: str) -> None:
     """E23 for a `realistic` run: the shipped table's `verified` rows must cover the run's
     period in each of the market's price groups for commission on both sides and tax on a sale
     (5.6.8, 4.7; #1085 Decisions 12 and 14). A user table is refused later."""
@@ -200,11 +200,10 @@ def prepare(
                         f" version runs one market, {market}"))  # fmt: skip
     outside += [(f"Strategy {s}=", f"Strategy({s}=) is set but this version does not apply it")
                 for s in ("costs", "execution") if getattr(strategy, s) is not None]  # fmt: skip
-    if knobs.cost_profile is CostProfilePolicy.REALISTIC:  # #1085 Decision 14: the rest first
-        others = dataclasses.replace(knobs, cost_profile=CostProfilePolicy.NONE)
-        refuse_unapplied(others, thin=True, also=outside)
-        _realistic_covered(config, knobs, opened, market)  # E23 names what the table lacks
-    refuse_unapplied(knobs, thin=True, also=outside)  # Decision 46: all of them, before the run
+    realistic = knobs.cost_profile is CostProfilePolicy.REALISTIC
+    # Decision 46: all of them, before the run; `realistic` after the rest (#1085 Decision 14)
+    others = dataclasses.replace(knobs, cost_profile=CostProfilePolicy.NONE)
+    refuse_unapplied(others if realistic else knobs, thin=True, also=outside)
     _refuse_unread(config)
     _sleeve(config, market)
     info = opened.markets[market]
@@ -216,6 +215,9 @@ def prepare(
             f"a base currency other than the market's: base_ccy {base}, {market} trades in"
             f" {currency}; set base_ccy='{currency}'"
         )
+    if realistic:
+        _realistic_covered(config, opened, market)  # E23 names what the table lacks
+        refuse_unapplied(knobs, thin=True)  # and a covered table: `realistic` is not built
     rows = _inputs.period(config, opened.calendar(market))
     grid = _inputs.decisions(strategy, opened, config, market, rows)
     _inputs._size(strategy, params)  # E16 for a name or a value that is no parameter's

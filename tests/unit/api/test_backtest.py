@@ -824,9 +824,13 @@ def test_realistic_with_unverified_tables_is_E23(  # noqa: N802 - the error's nu
         rows = _resource(name)
         return [r | {"verified": "true"} for r in rows] if name == TABLE else rows
 
-    # every row verified, with commission and a `*` sale tax added: the shipped table has no
-    # KONEX row, a price group of KR, so a verified copy alone still leaves a gap
+    # every row verified leaves the commission and KONEX's sale tax (no KONEX row ships, and
+    # KONEX is a price group of KR); with those added, the run reaches E18
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("nexusbt.api._prepare._resource", verified)
+        with pytest.raises(c.CostTableError) as still:
+            run_backtest(strategy(), kr | {"costs": {"profile": "realistic"}}, {})
+        assert "(KR, 2019, sell, tax)" in still.value.parts["what"]
         every = [{"country": "KR", "market": "*", "side": s, "component": k, "bps": "1",
                   "min_amount": "0", "valid_from": "2000-01-01", "valid_to": "", "source": "-",
                   "verified": "true"}
