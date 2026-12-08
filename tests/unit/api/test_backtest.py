@@ -817,8 +817,8 @@ def test_realistic_with_unverified_tables_is_E23(  # noqa: N802 - the error's nu
         run_backtest(strategy(), kr | {"costs": {"profile": "realistic"}}, {})
     assert stopped.value.code == "E23"
     assert stopped.value.parts["what"] == (
-        "the cost table has no rows for (KR, 2019, buy, commission), (KR, 2019, sell, commission),"
-        " (KR, 2019, sell, tax)")  # fmt: skip
+        "the cost table has no verified rows for (KR, 2019, buy, commission),"
+        " (KR, 2019, sell, commission), (KR, 2019, sell, tax)")  # fmt: skip
 
     def verified(name: str) -> list[dict[str, str]]:
         rows = _resource(name)
