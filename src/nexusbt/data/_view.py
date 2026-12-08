@@ -258,6 +258,11 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date,
     rows = () if exits is None else tuple(
         r for r in exits.to_pylist() if r[ID] in block.instrument_ids)  # fmt: skip
     daily = _rows(manifest, "tradability_daily")
+    if daily is not None:  # the view's cells only, before any row is read into Python
+        first, end = (d.astype("datetime64[D]").item() for d in (block.dates[0], block.dates[-1]))
+        days = daily["session_date"]
+        daily = daily.filter(pc.and_(pc.is_in(daily[ID], pa.array(ids)), pc.and_(
+            pc.greater_equal(days, first), pc.less_equal(days, end))))  # fmt: skip
     halts = _halts(daily, ids, block.dates)
     rules = load_pack((info.rules or market).split("@")[0])
     limits, no_limit = price_limits(daily, _rows(manifest, "market_rules"), mine, ids,

@@ -43,19 +43,21 @@ def _cells(table: pa.Table, ids: tuple[str, ...], days: list[dt.date], column: s
 
 
 def ratio_rows(rules_table: pa.Table | None, market: str, pack: Mapping[str, Any]) -> list[Ratio]:
-    """5.6.5's `pct` sources after `tradability_daily`: the package's `market_rules`
-    `price_limit` rows of `market` where it has any (TDS 5.27), else the pack's
-    `price_limits` table. A group is a price-policy group or `*`."""
-    if rules_table is not None:
-        found = [(str(r["venue_group"]), r["valid_from"], r["valid_to"], float(r["limit_ratio"]))
-                 for r in rules_table.to_pylist() if r["rule_kind"] == "price_limit"
-                 and r["market"] == market and r["limit_ratio"] is not None]  # fmt: skip
-        if found:
-            return found
-    return [(r["market"], dt.date.fromisoformat(r["valid_from"]),
+    """5.6.5's `pct` sources after `tradability_daily`, the later first in the order a cell
+    takes them: the pack's `price_limits` table, then the package's `market_rules`
+    `price_limit` rows of `market` (TDS 5.27), each of which covers the cells it names, so the
+    pack fills only those it does not. A group is a price-policy group or `*`; a `valid_to`
+    the file does not hold is none."""
+    rows = [(r["market"], dt.date.fromisoformat(r["valid_from"]),
              dt.date.fromisoformat(r["valid_to"]) if r["valid_to"] else None,
              float(r["limit_ratio"]))
             for r in _resource(pack["price_limits"]["table"])]  # fmt: skip
+    if rules_table is not None:
+        rows += [(str(r["venue_group"]), r["valid_from"], r.get("valid_to"),
+                  float(r["limit_ratio"]))
+                 for r in rules_table.to_pylist() if r["rule_kind"] == "price_limit"
+                 and r["market"] == market and r.get("limit_ratio") is not None]  # fmt: skip
+    return rows
 
 
 def groups(instruments: pa.Table | None, ids: tuple[str, ...], market: str,

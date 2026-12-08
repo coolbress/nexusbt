@@ -105,6 +105,14 @@ def test_sources_after_the_daily_rows() -> None:
     limits, _ = price_limits(daily, rules, names, ids, dates, present, "KR", KR)
     assert limits is not None
     assert limits.pack_ratio[0, 0] == 0.15
+    # Rows of KOSPI alone, in a file with no `valid_to` column: a KOSDAQ name keeps the pack's
+    # 0.30, cell by cell, and the KOSPI name takes the package's 0.15.
+    both = pa.table({"instrument_id": list(ids), "venue_mic": ["XKOS", "XKRX"]})
+    kospi = pa.table({"rule_kind": ["price_limit"], "market": ["KR"], "venue_group": ["KOSPI"],
+                      "limit_ratio": [0.15], "valid_from": [dt.date(2020, 1, 1)]})  # fmt: skip
+    limits, _ = price_limits(daily, kospi, both, ids, dates, present, "KR", KR)
+    assert limits is not None
+    assert limits.pack_ratio.tolist() == [[0.30, 0.15]]
     # A pack without `price_limits` (US), or no daily rows: no limit rule.
     assert price_limits(daily, None, names, ids, dates, present, "US", load_pack("US")) == (
         None, (0, 0))  # fmt: skip
