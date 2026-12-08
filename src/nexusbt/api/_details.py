@@ -16,9 +16,8 @@ from nexusbt.api._headline import (
     UNDER_ONE_YEAR,
     _name,
     _row,
-    is_parity,
+    booked_costs,
     not_built_places,
-    slippage_only,
     under_a_year,
     withholding_said,
 )
@@ -47,6 +46,12 @@ _CASH_RATE = "cash interest not booked"
 
 def _later(place: str) -> str:
     return not_built_form(WAITS[place])
+
+
+def _own_costs(sim: Mapping[str, Any]) -> str:
+    """The `execution` line's costs: a `bps` run's, as the headline says them; a preset run's
+    and a run of no costs of its own wait for T3.8's later pieces (#923 Decision 2)."""
+    return booked_costs(sim) if sim.get("cost_profile") == "bps" else _later("costs")
 
 
 def _dropped(data: Mapping[str, Any]) -> str:
@@ -110,8 +115,9 @@ def _assumptions(manifest: Mapping[str, Any]) -> str:
     own = [cash, withheld, tax, "immediate settlement", "no fill cap"]
     gross = f"gross {_later('gross')}"
     said = manifest["assumptions"]
-    # a preset run's cash sentence is not among `_OWN`, so it prints here (#923 Decision 2)
-    own_too = {slippage_only(sim), withheld} if is_parity(sim) else {withheld}
+    # a preset run's cash sentence is not among `_OWN`, so it prints here (#923 Decision 2);
+    # a `bps` run's costs are the `execution` line's
+    own_too = {booked_costs(sim), withheld}
     extra = [s for s in said if s not in _OWN | own_too and not s.startswith(_CASH_RATE)]
     return "assumptions  " + " · ".join([*own, gross, *extra])
 
@@ -187,7 +193,7 @@ def lines(run: Run) -> list[str]:
         f"data {manifest['snapshot_id']}{_dropped(data)} · code {_code(run)}"
         f" · params {_params(manifest)}",
         _period(manifest, span),
-        f"execution market at next {sim['at']} · costs {_later('costs')}"
+        f"execution market at next {sim['at']} · costs {_own_costs(sim)}"
         f" · markets {_markets(manifest)}",
         f"benchmark {_later('benchmark')} · portfolio weighting equal",
         _assumptions(manifest),

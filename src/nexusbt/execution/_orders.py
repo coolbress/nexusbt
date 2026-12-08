@@ -64,7 +64,9 @@ class OrderEvent:
     order's requested, filled, cancelled and remaining quantities after the event, which
     `orders.parquet` carries (5.9.1); `None` for the decision's event, which belongs to no
     order (#921 Decisions, 7). `counted`: the report's count of 5.6.5 the event adds one to,
-    `limit_close_blocks` or `liquidation_trading_fills`; no file carries it yet."""
+    `limit_close_blocks` or `liquidation_trading_fills`; no file carries it yet. A fill's
+    `costs`: (component, minor units) of 5.6.8, each a deduction apart from `cash_minor`, and
+    `cost_unrounded` their sum before rounding, in minor units (INV-06); `()`: none booked."""
 
     order_seq: int
     kind: str
@@ -75,6 +77,8 @@ class OrderEvent:
     cash_minor: int = 0
     quantities: tuple[int, int, int, int] | None = None
     counted: str | None = None
+    costs: tuple[tuple[str, int], ...] = ()
+    cost_unrounded: float = 0.0
 
 
 def quantities(state: AccountState, row: int) -> tuple[int, int, int, int]:

@@ -17,7 +17,7 @@ import numpy as np
 import pyarrow as pa
 
 from nexusbt.accounting import _journal
-from nexusbt.api._headline import CASH_BELOW_ZERO, is_parity, slippage_only, withholding_said
+from nexusbt.api._headline import CASH_BELOW_ZERO, booked_costs, is_parity, withholding_said
 from nexusbt.api._knobs import KNOBS
 from nexusbt.api._text import money
 from nexusbt.config import _manifest_settings
@@ -250,7 +250,7 @@ def assumptions(
             "intraday sale proceeds usable from close phase",
             CASH_BELOW_ZERO if parity else "longs fully cash-funded; no margin loan",
             withholding_said({market: sim["withholding"]})]  # fmt: skip
-    booked = slippage_only(sim) if parity else "no costs and no statutory charges included"
+    booked = booked_costs(sim) or "no costs and no statutory charges included"
     said += ["no fill cap", booked]
     if not limits:
         rest = "; LULD bands and circuit breakers not simulated" if market == "US" else ""

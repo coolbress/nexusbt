@@ -38,6 +38,7 @@ from nexusbt.contracts import (
     AccountingDataError,
     ActionsAt,
     BonusSharesTradablePolicy,
+    CostProfilePolicy,
     OrderTypePolicy,
     Phase,
     Resolution,
@@ -47,8 +48,8 @@ from nexusbt.contracts import (
     TerminalRule,
     UnsupportedPolicy,
 )
+from nexusbt.execution import _costs, _step
 from nexusbt.execution import _orders as o
-from nexusbt.execution import _step
 from nexusbt.execution._knobs import refuse_unapplied
 from nexusbt.execution._orders import At, OrderEvent, OrderType, Purpose, Side, Status, Tif
 from nexusbt.execution._sizing import place, target_shares, truncated_shares
@@ -761,6 +762,17 @@ def _limit_codes(state: AccountState, session: SessionInputs, config: SimConfig,
 _LIMIT = {1: "limit_up", 2: "limit_down", 3: "limit_up", 4: "limit_down"}
 
 
+def _bps_rates(config: SimConfig, side: _state.I8) -> _state.F64 | None:
+    """Each order's `bps` rate of 5.6.8, the user's value for the run's market: `buy` for a
+    buy or a cover, `sell` for a sale; `None` under a profile that is not `bps`."""
+    if config.cost_profile is not CostProfilePolicy.BPS:
+        return None
+    given = config.bps if isinstance(config.bps, dict) else {}
+    buying = (side == Side.BUY) | (side == Side.BUY_TO_COVER)
+    rates: _state.F64 = np.where(buying, float(given["buy"]), float(given["sell"]))
+    return rates
+
+
 def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
     """`open` or `close_fill`: the market orders of that phase, each at the phase's raw price
     x (1 +/- `slippage_bps` / 1e4), a buy or a cover + and a sale - (5.6.15). With
@@ -782,7 +794,7 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
         slip = config.slippage_bps / 1e4
         dearer, cheaper = price * (1 + slip), price * (1 - slip)
         order = _step.fill_order(side, state.order_purpose, of)
-        events = []
+        rates, events = _bps_rates(config, side), []
         for row in (int(r) for r in order if due[r]):
             seq, i = int(state.order_seq[row]), int(of[row])
             why, counted = _blocked(int(block[i]), at, session, i), None
@@ -809,17 +821,25 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                         raise NotImplementedError("a buy with cash below 0: blocked(collateral)")
                     bought = qty.copy()
                     at_cost, lots = dearer[of[buys]], session.lot[of[buys]]
+                    charged = _step.NO_COST if rates is None else rates[buys]
                     bought[buys] = _step.allocate(qty[buys], at_cost, lots, of[buys],
-                                                  state.cash_minor, unit)  # fmt: skip
+                                                  state.cash_minor, unit, charged)  # fmt: skip
                 fills = int(bought[row])
             entry = int(_step.cash_amounts(side[[row]], np.array([fills]), paid[[i]], unit)[0])
-            left, short = _state.book(state.cash_minor, entry)
+            cost = (_costs.Components() if rates is None
+                    else _costs.bps(fills * float(paid[i]), float(rates[row])))  # fmt: skip
+            costs = cost.minor(unit)
+            left, short = _state.book(state.cash_minor, entry - sum(costs.values()))
             if short and not config.cash_negative_allowed:
                 raise NotImplementedError("a cover beyond the cash: its allocation of 5.6.7")
             if fills:
                 state, event = o.fill(state, row, fills)
                 state = dataclasses.replace(state, cash_minor=left)
-                event = dataclasses.replace(event, price=float(paid[i]), cash_minor=entry)
+                event = dataclasses.replace(
+                    event, price=float(paid[i]), cash_minor=entry,
+                    costs=() if rates is None else tuple(costs.items()),
+                    cost_unrounded=cost.unrounded * 10.0**unit,
+                )  # fmt: skip
                 if liquidation is not None and liquidation[i]:  # 5.6.5's count
                     event = dataclasses.replace(event, counted="liquidation_trading_fills")
                 events.append(event)

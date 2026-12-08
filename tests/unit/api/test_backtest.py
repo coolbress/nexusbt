@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import itertools
 import json
 import re
 import shutil
@@ -31,7 +32,7 @@ from nexusbt.accounting._actions import add_row
 from nexusbt.api import _inputs
 from nexusbt.api import _orders as orders
 from nexusbt.api._backtest import Series, series
-from nexusbt.api._headline import _assumed
+from nexusbt.api._headline import _assumed, booked_costs
 from nexusbt.api._prepare import prepare
 from nexusbt.api._record import masked_text
 from nexusbt.api._run import run_backtest
@@ -1732,3 +1733,51 @@ def test_data_line_names_dropped_bars_only_when_not_zero(
     first = lined(loud.details(), "data ")[0]
     assert " · dropped bars: not a session 1, unknown instrument 1 · code " in first
     assert " · rows dropped 2 · " in str(loud)
+
+
+def test_a_bps_run_books_its_cost_and_says_so(moving: Path, project: Path) -> None:
+    """5.6.8 `bps`, #1085 Decisions, 2 and 8: each fill's cost, half up to the won, is its
+    row's `bps_cost_minor` in `orders.parquet`, a `cost` row of its chain in
+    `account_events.parquet` and the day's `cost_bps` in `daily.parquet`, whose bridge closes;
+    the first screen, the details and the manifest name the user's bp."""
+    days = {"start": "2019-01-07", "end": "2019-01-11"}
+    given: dict[str, dict[str, Any]] = {
+        "defaults": days, "data": {"path": str(moving)},
+        "costs": {"profile": "bps", "bps": {"KR": {"buy": 5, "sell": 25}}},
+    }  # fmt: skip
+    with warnings.catch_warnings():  # the package has no data root: E30, `retention`
+        warnings.filterwarnings("ignore", message="DataProfileWarning")
+        warnings.filterwarnings("ignore", message=".*no entry file")
+        done = run_backtest(strategy(), given, {})
+    assert done.path is not None
+    assert done.manifest is not None
+    fills = [r for r in pq.read_table(done.path / "orders.parquet").to_pylist()
+             if r["event_kind"] == "fill"]  # fmt: skip
+    assert {r["side"] for r in fills} == {"buy", "sell"}  # the top two change
+    for r in fills:  # half up: a cost of 249.5 won is booked 250
+        rate = 5 if r["side"] == "buy" else 25
+        unrounded = r["fill_qty"] * r["fill_price"] * rate / 1e4
+        assert r["cost_unrounded"] == pytest.approx(unrounded)
+        assert r["bps_cost_minor"] == int(np.floor(unrounded + 0.5))
+        assert r["commission_minor"] == r["tax_minor"] == r["other_cost_minor"] == 0
+    events = pq.read_table(done.path / "account_events.parquet").to_pylist()
+    costs = {r["event_chain_id"]: r["amount_minor"] for r in events if r["kind"] == "cost"}
+    assert costs == {r["event_id"]: -r["bps_cost_minor"] for r in fills if r["bps_cost_minor"]}
+    unrounded = {r["event_id"]: r["cost_unrounded"] for r in fills}
+    for before, row in itertools.pairwise(events):  # each right after its fill_cash
+        if row["kind"] == "cost":
+            assert (before["kind"], before["event_chain_id"]) == (
+                "fill_cash",
+                row["event_chain_id"],
+            )
+            assert row["cash_after_minor"] == before["cash_after_minor"] + row["amount_minor"]
+            assert row["amount_unrounded"] == pytest.approx(-unrounded[row["event_chain_id"]])
+    daily = pq.read_table(done.path / "daily.parquet")
+    assert sum(daily["cost_bps"].to_pylist()) == sum(r["bps_cost_minor"] for r in fills) > 0
+    said = "your bps(5, 25) · statutory charges not booked (no verified row)"
+    assert f"costs     {said} · turnover " in str(done)
+    assert f"· costs {said} · markets " in done.details()
+    assert said in done.manifest["assumptions"]
+    off = {"cost_profile": "bps", "bps": {"buy": 5.0, "sell": 25.5}, "statutory": False}
+    assert booked_costs(off) == (
+        "your bps(5, 25.5) · statutory charges not booked ([costs] statutory = false)")  # fmt: skip
