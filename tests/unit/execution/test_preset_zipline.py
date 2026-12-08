@@ -217,11 +217,13 @@ def test_a_bar_with_a_close_and_no_open_stays_no_open() -> None:
     assert [e.reason for _, e in step_session(d.state, day, at_open).events][-1] == "no_open"
 
 
-def test_a_bar_with_volume_and_no_price_still_stops() -> None:
-    # `close_not_positive` is T3.5a's: no other reason is recorded in its place (decision 4).
+def test_a_bar_with_volume_and_no_price_is_close_not_positive() -> None:
+    # No other reason is recorded in its place (decision 4): a bar with a volume is neither
+    # `halted` nor `missing_bar` under the preset, its state not read (#1086 Decisions, 1).
     for close, state in ((math.nan, TRADED), (0.0, TRADED), (-1.0, TRADED), (math.nan, HALTED)):
-        with pytest.raises(NotImplementedError, match="at a close that is no price"):
-            due(close, 7, state)
+        result = due(close, 7, state)
+        assert [e.reason for _, e in result.events][-1] == "close_not_positive"
+        assert result.state.order_remaining_qty.tolist() == [5_000]  # carried over
 
 
 def opened_tiny(path: Path, *degrade: str) -> tuple[Snapshot, list[dt.date]]:
