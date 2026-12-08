@@ -11,7 +11,7 @@ import numpy as np
 import numpy.typing as npt
 
 from nexusbt.accounting import _shares, _state  # modules: an imported function would join it
-from nexusbt.execution._orders import OrderType, Side, Status
+from nexusbt.execution._orders import At, OrderType, Side, Status
 
 I8 = npt.NDArray[np.int8]
 I32 = npt.NDArray[np.int32]
@@ -47,6 +47,43 @@ def bar_block(obs_status: I8, halted_full_day: Flags, price: F64) -> I8:
               obs_status == 3, obs_status == 1, ~priced]  # fmt: skip
     code: I8 = np.select(states, [5, 6, 1, 2, 3, 4], 0).astype(np.int8)
     return code
+
+
+def limit_prices(up_price: F64, down_price: F64, ratio: F64, reference: F64,
+                 previous_close: F64, pack_ratio: F64,
+                 liquidation: Flags) -> tuple[F64, F64]:  # fmt: skip
+    """Per instrument, the upper and lower price limits U and D of 5.6.5 (NaN: none): the
+    given limit price, else `ref x (1 +/- pct)` with `ref` the reference price, else the
+    previous close, and `pct` the given ratio, else the pack's. A session of liquidation
+    trading has none. Not snapped to the price grid (5.6.4a, T3.24)."""
+    ref = np.where(np.isnan(reference), previous_close, reference)
+    pct = np.where(np.isnan(ratio), pack_ratio, ratio)
+    up = np.where(np.isnan(up_price), ref * (1 + pct), up_price)
+    down = np.where(np.isnan(down_price), ref * (1 - pct), down_price)
+    none = np.full(len(up), np.nan)
+    return np.where(liquidation, none, up), np.where(liquidation, none, down)
+
+
+def limit_block(side: I8, instrument_idx: I32, price: F64, up: F64, down: F64, locked_up: I8,
+                locked_down: I8, phase_at: int, tol: float) -> I8:  # fmt: skip
+    """Per order, what keeps it from filling at `price` in the fill phase `phase_at` by the
+    price limits of 5.6.5, as a code: 0 nothing; 1 `limit_up`, a buy or a cover; 2
+    `limit_down`, a sell or a short sale; 3 and 4 the same where the close at the limit stands
+    for a lock flag the row does not give, which `limit_close_blocks` counts. At the open, an
+    open near the limit, `O >= U (1 - tol)` or `O <= D (1 + tol)`; at the close, the lock flag,
+    else `C >= U` or `C <= D`. A NaN limit blocks nothing."""
+    p, u, d = price[instrument_idx], up[instrument_idx], down[instrument_idx]
+    buys = (side == Side.BUY) | (side == Side.BUY_TO_COVER)
+    if phase_at == At.OPEN:
+        high, low = p >= u * (1 - tol), p <= d * (1 + tol)
+        code = np.select([buys & high, ~buys & low], [1, 2], 0)
+    else:
+        lu, ld = locked_up[instrument_idx], locked_down[instrument_idx]
+        blocks = [buys & (lu == 1), buys & (lu == -1) & (p >= u),
+                  ~buys & (ld == 1), ~buys & (ld == -1) & (p <= d)]  # fmt: skip
+        code = np.select(blocks, [1, 3, 2, 4], 0)
+    out: I8 = code.astype(np.int8)
+    return out
 
 
 def fill_order(side: I8, purpose: I8, instrument_idx: I32) -> I64:
