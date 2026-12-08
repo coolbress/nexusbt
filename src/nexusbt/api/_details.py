@@ -16,7 +16,8 @@ from nexusbt.api._headline import (
     UNDER_ONE_YEAR,
     _name,
     _row,
-    booked_costs,
+    costs_said,
+    is_parity,
     not_built_places,
     under_a_year,
     withholding_said,
@@ -39,7 +40,6 @@ WAITS = {
 _OWN = frozenset({
     "immediate settlement research model", "intraday sale proceeds usable from close phase",
     "longs fully cash-funded; no margin loan", "dividends pre-withholding", "no fill cap",
-    "no costs and no statutory charges included",
 })  # fmt: skip
 _CASH_RATE = "cash interest not booked"
 
@@ -48,10 +48,21 @@ def _later(place: str) -> str:
     return not_built_form(WAITS[place])
 
 
-def _own_costs(sim: Mapping[str, Any]) -> str:
-    """The `execution` line's costs: a `bps` run's, as the headline says them; a preset run's
-    and a run of no costs of its own wait for T3.8's later pieces (#923 Decision 2)."""
-    return booked_costs(sim) if sim.get("cost_profile") == "bps" else _later("costs")
+def _own_costs(manifest: Mapping[str, Any]) -> str:
+    """The `execution` line's costs, as the headline says them; a preset run's wait for T3.8's
+    later pieces (#923 Decision 2)."""
+    said = "" if is_parity(manifest["sim_config"]) else costs_said(manifest)
+    return said or _later("costs")
+
+
+def _not_shown(manifest: Mapping[str, Any], later: str) -> str:
+    """The cost-drag and sensitivity lines of a run with no costs of its own, under the
+    profile `none` (3.9; #841, #1085 Decision 9); `later` where the user set costs."""
+    if manifest["sim_config"].get("cost_profile") != "none" or is_parity(manifest["sim_config"]):
+        return later
+    booked = "statutory charges booked" in costs_said(manifest)
+    why = "statutory charges only" if booked else "no costs booked"
+    return f"not shown: no costs of your own were set ({why})"
 
 
 def _dropped(data: Mapping[str, Any]) -> str:
@@ -116,8 +127,8 @@ def _assumptions(manifest: Mapping[str, Any]) -> str:
     gross = f"gross {_later('gross')}"
     said = manifest["assumptions"]
     # a preset run's cash sentence is not among `_OWN`, so it prints here (#923 Decision 2);
-    # a `bps` run's costs are the `execution` line's
-    own_too = {booked_costs(sim), withheld}
+    # a run's costs are the `execution` line's
+    own_too = {costs_said(manifest), withheld}
     extra = [s for s in said if s not in _OWN | own_too and not s.startswith(_CASH_RATE)]
     return "assumptions  " + " · ".join([*own, gross, *extra])
 
@@ -193,7 +204,7 @@ def lines(run: Run) -> list[str]:
         f"data {manifest['snapshot_id']}{_dropped(data)} · code {_code(run)}"
         f" · params {_params(manifest)}",
         _period(manifest, span),
-        f"execution market at next {sim['at']} · costs {_own_costs(sim)}"
+        f"execution market at next {sim['at']} · costs {_own_costs(manifest)}"
         f" · markets {_markets(manifest)}",
         f"benchmark {_later('benchmark')} · portfolio weighting equal",
         _assumptions(manifest),
@@ -210,8 +221,8 @@ def lines(run: Run) -> list[str]:
     out += [
         _wide("gross · benchmark", f"{_later('gross')} · {_later('benchmark')}"),
         _turnover(got["turnover"], under_a_year(span)),
-        _wide("cost drag / year", _later("scenarios")),
-        _wide("cost sensitivity", _later("sensitivity")),
+        _wide("cost drag / year", _not_shown(manifest, _later("scenarios"))),
+        _wide("cost sensitivity", _not_shown(manifest, _later("sensitivity"))),
         _wide("holdings (median)", _later("scenarios")),
         _wide("vs benchmark", _later("relative")),
         _wide("target gap (median)", _later("scenarios")),
