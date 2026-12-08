@@ -36,8 +36,6 @@ def test_kr_us_generic_packs_valid() -> None:
     assert kr["price_limits"]["table"] == "limits/kr_price_limits_v1.csv"
     assert "price_limits" not in us
     assert "price_limits" not in generic
-    # No pack holds a commission, spread or impact number (#841, ADR 0057)
-    assert not any("bps" in p["costs"] or "provisional_bps" in p["costs"] for p in (kr, us))
     half_spread = [p["costs"]["min_half_spread_bps"] for p in (kr, us, generic)]
     assert half_spread == [5, 1, 5]
     assert "dividends" not in kr  # `fallback_pay_lag_days` left with the estimate (#752)

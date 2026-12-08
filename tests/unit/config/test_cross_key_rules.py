@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 import nexusbt as nx
-from nexusbt.config import load_config
+from nexusbt.config import check_bps, load_config
 from nexusbt.contracts import ConfigError, SnapshotError, TaxesBasisPolicy
 
 KR_US = {"KR": "KRW", "US": "USD"}
@@ -148,15 +148,25 @@ def test_the_same_key_in_the_file_names_the_file(tmp_path: Path) -> None:
 
 def test_bps_needs_a_value_for_each_market_of_the_run(tmp_path: Path) -> None:
     """#1085 Decisions, 11: `bps` with no value for a market of the run is E16 before it; a
-    `bps_table` gives the values, and another profile reads none."""
+    market of the snapshot the run does not trade needs none, a `bps_table` gives the values,
+    and another profile reads none."""
     text = '[costs]\nprofile = "bps"\n[costs.bps]\nKR = {buy = 5, sell = 25}\n'
-    error = refused(tmp_path, text, "[costs] bps")
-    assert error.parts["what"] == "[costs] profile = 'bps' has no [costs.bps] value for US"
-    assert error.parts["fix"] == "add [costs.bps] US = {buy = <bp>, sell = <bp>}, or set bps_table"
+    config = load_config(write(tmp_path, text), markets=KR_US)  # loads: the run's markets later
+    with pytest.raises(ConfigError) as caught:
+        check_bps(config, ["KR", "US"])
+    assert caught.value.parts["where"] == "nexusbt.toml [costs] bps"
+    assert caught.value.parts["what"] == "[costs] profile = 'bps' has no [costs.bps] value for US"
+    fix = "add [costs.bps] US = {buy = <bp>, sell = <bp>}, or set bps_table"
+    assert caught.value.parts["fix"] == fix
+    check_bps(config, ["KR"])
     for runs in (text + "US = {buy = 5, sell = 5}\n",
                  '[costs]\nprofile = "bps"\nbps_table = "mine.csv"\n',
                  "[costs.bps]\nKR = {buy = 5, sell = 25}\n"):  # fmt: skip
-        assert load_config(write(tmp_path, runs), markets=KR_US).values["costs"]["profile"]
+        check_bps(load_config(write(tmp_path, runs), markets=KR_US), ["KR", "US"])  # no E16
+    given = {"costs": {"profile": "bps", "bps": {"KR": {"buy": 5, "sell": 25}}}}
+    with pytest.raises(ConfigError) as caught:
+        check_bps(load_config(overrides=given, markets=KR_US), ["US"])
+    assert caught.value.parts["where"] == "overrides [costs] bps"
 
 
 @pytest.mark.parametrize(

@@ -129,7 +129,7 @@ def test_unapplied_knob_stops_before_the_run() -> None:
     assert step_session(start, one, read).state.order_requested_qty.tolist() == [9_990]
     # #918 Decisions, 3: the loop charges no cost, so the default `none` runs, and so does a
     # cost knob of a profile not in use (5.6.8), and `statutory` off: no shipped statutory row
-    # is verified (#1085 Decisions, 1 and 5). A profile that charges stops, with its knobs.
+    # is verified (#1085 Decisions, 5; ADR 0057). A profile that charges stops, with its knobs.
     bps = {"KR": (5.0, 25.0)}
     for runs in (SimConfig(impact_y=0.3, max_half_spread_bps=50.0),
                  SimConfig(bps=bps, bps_table="t"), SimConfig(statutory=False)):  # fmt: skip

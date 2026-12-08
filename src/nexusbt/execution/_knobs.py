@@ -49,7 +49,7 @@ _PARITY_LATER = {
 def _runs_as_set(name: str, config: SimConfig) -> bool:
     """A knob away from its default that asks for what the loop does: a cost knob of a
     profile the run does not use (5.6.8), or `statutory` off, since no shipped statutory row is
-    verified (#1085 Decisions, 1). Or a value of `_PARITY_LATER` in a run that has all of
+    verified (#1085 Decisions, 5; ADR 0057). Or a value of `_PARITY_LATER` in a run that has all of
     them, the preset's own knobs and the close fill."""
     preset = ZIPLINE_ONLY | _PARITY_LATER | {"at": "close"}
     if name in _PARITY_LATER and all(getattr(config, k) == v for k, v in preset.items()):
