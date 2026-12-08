@@ -49,3 +49,5 @@ def test_no_verified_row_reads_none() -> None:
         assert statutory_bps(VENUES, IDS, DAYS, market, load_pack(market)) is None
     late = [row("*", "sell", "tax", 18, "2022-01-01", "")]  # verified, after the run
     assert statutory_bps(VENUES, IDS, DAYS, "KR", load_pack("KR"), late) is None
+    # A pack without a venue table (`_generic`) is not asked for one when no row is read.
+    assert statutory_bps(None, IDS, DAYS, "JP", load_pack("_generic")) is None

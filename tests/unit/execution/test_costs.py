@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from nexusbt.accounting import AccountState
-from nexusbt.contracts import CostProfilePolicy, CostTableError, SessionInputs
+from nexusbt.contracts import STATUTORY, CostProfilePolicy, CostTableError, SessionInputs
 from nexusbt.execution import SimConfig, _step, step_session
 from nexusbt.execution._costs import (
     Components,
@@ -267,6 +267,25 @@ def test_statutory_booked_at_the_fill() -> None:
     both = SimConfig(cost_profile=CostProfilePolicy.BPS, bps={"buy": 5.0, "sell": 25.0})
     assert cash_after(both) == (9_952_048, [zero | {"bps": 4_995},
                                             zero | {"bps": 24_975, "tax": 17_982}])  # fmt: skip
+
+
+def test_buy_statutory_counts_in_the_allocation() -> None:
+    """A verified buy row's tax and fee are in the buy's need (5.6.7): 10,000,000 won all in at
+    10,000 with 7 bp of tax and 3 bp of fee buys 999 shares, 9,990,000 + 6,993 + 2,997 =
+    9,999,990, leaving 10; 1,000 would need 10,010,000."""
+    price, one = np.array([10_000.0]), np.ones(1, np.int64)
+    rates = np.zeros((1, len(STATUTORY)))
+    rates[0, STATUTORY.index(("buy", "tax"))] = 7.0
+    rates[0, STATUTORY.index(("buy", "other"))] = 3.0
+    state = AccountState.start(1, 10_000_000)
+    for t, weight in enumerate((1.0, None)):
+        target = None if weight is None else np.array([weight])
+        step = step_session(state, SessionInputs(t, price, price, price, one, 0, target,
+                                                 statutory_bps=rates), SimConfig())  # fmt: skip
+        state = step.state
+    (fill,) = [e for _, e in step.events if e.kind == "fill"]
+    paid = dict(fill.costs)
+    assert (fill.qty, paid["tax"], paid["other"], state.cash_minor) == (999, 6_993, 2_997, 10)
 
 
 def test_need_rounds_each_component() -> None:

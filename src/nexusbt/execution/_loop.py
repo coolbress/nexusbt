@@ -35,6 +35,7 @@ from nexusbt.accounting import (
     _state,
 )
 from nexusbt.contracts import (
+    STATUTORY,
     AccountingDataError,
     ActionsAt,
     BonusSharesTradablePolicy,
@@ -775,8 +776,10 @@ def _cost_rates(config: SimConfig, side: _state.I8, of: _state.I32,
         given = config.bps if isinstance(config.bps, dict) else {}
         rates[:, 0] = np.where(buying, float(given["buy"]), float(given["sell"]))
     if config.statutory and session.statutory_bps is not None:
-        cells = session.statutory_bps[of]  # STATUTORY: buy tax, buy other, sell tax, sell other
-        rates[:, 1:] = np.where(buying[:, None], cells[:, :2], cells[:, 2:])
+        cells = session.statutory_bps[of]
+        for col, part in ((1, "tax"), (2, "other")):
+            buy, sell = (STATUTORY.index((s, part)) for s in ("buy", "sell"))
+            rates[:, col] = np.where(buying, cells[:, buy], cells[:, sell])
     if config.cost_profile is not CostProfilePolicy.BPS and not rates.any():
         return None
     return rates

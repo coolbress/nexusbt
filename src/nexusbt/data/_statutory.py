@@ -31,6 +31,8 @@ def statutory_bps(instruments: pa.Table | None, ids: tuple[str, ...], dates: np.
     rows = [r for r in (_resource(TABLE) if rows is None else rows)
             if r["country"] == market and r["verified"] == "true"
             and (r["side"], r["component"]) in STATUTORY]  # fmt: skip
+    if not rows:  # no group to read: a pack without a venue table reads none
+        return None
     days = dates.astype("datetime64[D]").tolist()
     group = groups(instruments, ids, market, pack)
     out = np.zeros((len(days), len(ids), len(STATUTORY)))
