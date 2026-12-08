@@ -8,6 +8,7 @@ import dataclasses
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -17,8 +18,11 @@ from nexusbt.api import _inputs, _knobs, _pipeline, _record, _rerun
 from nexusbt.config import DEFAULTS, Each, _Code, _load_layers, _sleeves, check_bps
 from nexusbt.config._places import Place, plain
 from nexusbt.config.packs import load_pack
-from nexusbt.contracts import SnapshotError
+from nexusbt.contracts import CostProfilePolicy, SnapshotError
 from nexusbt.data import CapabilityRequest, DataConfig, _snapshot_markets
+from nexusbt.data._limits import _resource
+from nexusbt.data._statutory import TABLE
+from nexusbt.execution._costs import CostRow, check_coverage
 from nexusbt.execution._knobs import refuse_unapplied
 
 if TYPE_CHECKING:
@@ -132,6 +136,28 @@ def _sleeve(config: Config, market: str) -> None:
     _sleeves(cast("dict[str, dict[str, Any]]", values), config.markets, code)
 
 
+def _realistic_covered(config: Config, knobs: SimConfig, opened: Snapshot, market: str) -> None:
+    """E23 for a `realistic` run: the shipped table's `verified` rows must cover the run's
+    period in each of the market's price groups for commission on both sides and tax on a sale
+    (5.6.8, 4.7; #1085 Decisions 12 and 14). A user table is refused later."""
+    if config.values["costs"]["table"] != "default":
+        return
+    calendar = opened.calendar(market)
+    first, last = _inputs.period(config, calendar)
+    start, end = (calendar.dates[r].astype("datetime64[D]").item() for r in (first, last))
+    pack = load_pack((opened.markets[market].rules or "generic").split("@")[0])
+    venues = pack.get("costs", {}).get("table_market_groups")
+    named = [r["market"] for r in _resource(venues) if r["country"] == market] if venues else []
+    rows = [
+        CostRow(r["country"], r["market"], r["side"], r["component"], float(r["bps"]),
+                float(r["min_amount"]), date.fromisoformat(r["valid_from"]),
+                date.fromisoformat(r["valid_to"]) if r["valid_to"] else None,
+                r["verified"] == "true")
+        for r in _resource(TABLE)
+    ]  # fmt: skip
+    check_coverage(rows, market, list(dict.fromkeys(named)) or ["*"], start, end)
+
+
 def _pack(market: str, rules: str | None) -> dict[str, Any]:
     """The rules pack the market runs under; the generic one has no minor unit yet."""
     found = load_pack((rules or "generic").split("@")[0])
@@ -174,6 +200,10 @@ def prepare(
                         f" version runs one market, {market}"))  # fmt: skip
     outside += [(f"Strategy {s}=", f"Strategy({s}=) is set but this version does not apply it")
                 for s in ("costs", "execution") if getattr(strategy, s) is not None]  # fmt: skip
+    if knobs.cost_profile is CostProfilePolicy.REALISTIC:  # #1085 Decision 14: the rest first
+        others = dataclasses.replace(knobs, cost_profile=CostProfilePolicy.NONE)
+        refuse_unapplied(others, thin=True, also=outside)
+        _realistic_covered(config, knobs, opened, market)  # E23 names what the table lacks
     refuse_unapplied(knobs, thin=True, also=outside)  # Decision 46: all of them, before the run
     _refuse_unread(config)
     _sleeve(config, market)

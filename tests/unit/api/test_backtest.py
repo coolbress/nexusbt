@@ -39,6 +39,8 @@ from nexusbt.api._run import run_backtest
 from nexusbt.api._tables import decisions_table
 from nexusbt.data import table_value_hash
 from nexusbt.data._capabilities import FallbackRecord
+from nexusbt.data._limits import _resource
+from nexusbt.data._statutory import TABLE
 from nexusbt.execution import SimConfig, SimResult, StepResult, simulate
 from nexusbt.execution._orders import OrderEvent, Status
 from nexusbt.research._metrics import excess_rate
@@ -803,6 +805,40 @@ def test_what_backtest_does_not_take_yet(flat: Path, project: Path) -> None:
     assert not (project / "runs").exists()
 
 
+def test_realistic_with_unverified_tables_is_E23(  # noqa: N802 - the error's number
+    flat: Path, project: Path
+) -> None:
+    """#1085's criterion and Decisions 12 and 14: `realistic` with the shipped table, whose
+    rows are not verified (0 of 48), stops before the run with E23 naming each empty (country,
+    year, side, component); with a gap filled it would still be E18, as `realistic` is not
+    built (T4.5)."""
+    kr = {"defaults": {"start": "2019-01-07", "end": "2019-01-11"}, "data": {"path": str(flat)}}
+    with pytest.raises(c.CostTableError) as stopped:
+        run_backtest(strategy(), kr | {"costs": {"profile": "realistic"}}, {})
+    assert stopped.value.code == "E23"
+    assert stopped.value.parts["what"] == (
+        "the cost table has no rows for (KR, 2019, buy, commission), (KR, 2019, sell, commission),"
+        " (KR, 2019, sell, tax)")  # fmt: skip
+
+    def verified(name: str) -> list[dict[str, str]]:
+        rows = _resource(name)
+        return [r | {"verified": "true"} for r in rows] if name == TABLE else rows
+
+    # every row verified, with commission and a `*` sale tax added: the shipped table has no
+    # KONEX row, a price group of KR, so a verified copy alone still leaves a gap
+    with pytest.MonkeyPatch.context() as patch:
+        every = [{"country": "KR", "market": "*", "side": s, "component": k, "bps": "1",
+                  "min_amount": "0", "valid_from": "2000-01-01", "valid_to": "", "source": "-",
+                  "verified": "true"}
+                 for s, k in (("buy", "commission"), ("sell", "commission"),
+                              ("sell", "tax"))]  # fmt: skip
+        patch.setattr("nexusbt.api._prepare._resource",
+                      lambda n: verified(n) + every * (n == TABLE))  # fmt: skip
+        with pytest.raises(c.CapabilityError, match=re.escape("cost_profile='realistic'")):
+            run_backtest(strategy(), kr | {"costs": {"profile": "realistic"}}, {})
+    assert not (project / "runs").exists()
+
+
 def test_outside_thin_backtest_E18(  # noqa: N802 - plan T3.13c's name
     flat: Path, project: Path, tmp_path: Path
 ) -> None:
@@ -822,17 +858,13 @@ def test_outside_thin_backtest_E18(  # noqa: N802 - plan T3.13c's name
         "a second market is asked for (US)",
         "Strategy(costs=) is set",
         "order_type='limit'",
-        "cost_profile='realistic'",
     ):
         assert named in text
+    assert "realistic" not in text  # #1085 Decision 14: its E23 comes once these are fixed
     assert not (project / "runs").exists()  # a refusal records nothing: no row, no pin
     kr: dict[str, Any] = {"defaults": days, "data": {"path": str(flat)}}
-    for costs, named in [
-        ({"sensitivity": [0, 1]}, "cost_sensitivity=(0, 1)"),
-        ({"profile": "realistic"}, "cost_profile='realistic'"),
-    ]:
-        with pytest.raises(c.CapabilityError, match=re.escape(named)):
-            run_backtest(strategy(), kr | {"costs": costs}, {})
+    with pytest.raises(c.CapabilityError, match=re.escape("cost_sensitivity=(0, 1)")):
+        run_backtest(strategy(), kr | {"costs": {"sensitivity": [0, 1]}}, {})
     assert not (project / "runs").exists()
     with warnings.catch_warnings():  # the package has no data root: E30, `retention`
         warnings.filterwarnings("ignore", message="DataProfileWarning")

@@ -921,7 +921,7 @@ The thin backtest (#858, the owner, 2026-11-28): one market in a run (KR or US),
 - Acceptance: `tests/unit/execution/test_limits.py::test_resolution_order`, `::test_rule_boundary_2015_06_15`, `::test_limits_only_where_pack_defines`, `::test_unknown_tradability_block`, `::test_missing_tradability_dataset_E30`, `::test_computed_limits_on_grid` (G-57 (d)), `::test_market_rules_limit_source_order`.
 
 **T4.5 `feat(execution): realistic dated cost profile end to end`** · `M4` `execution` · M · Blocked by: T3.8 · §5.6.8, §4.7
-- Done means: with the verification table (a `verified=true` copy for tests), the KR 2014 and 2024 sell taxes are recorded as the table's different values.
+- Done means: with the verification table (a `verified=true` copy for tests), the KR 2014 and 2024 sell taxes are recorded as the table's different values; a `realistic` run's manifest `assumptions` carries "impact restarts each session: an order spread over sessions by the volume cap pays less impact than one fill of the same size" (5.6.8; #1085 Decisions 3, 11 and 16).
 - Acceptance: `tests/unit/execution/test_costs_dated.py::test_tax_by_date`, `::test_us_other_fees`, `::test_venue_group_mapping`.
 - Notes:
   - owner decides at the cut (#43 Decisions, outside review of 2026-11-03): whether KR taxes get an ETF transaction-tax exemption axis.
