@@ -238,3 +238,42 @@ def test_bps_booked_at_the_fill() -> None:
     assert (fill.qty, fill.cash_minor, dict(fill.costs)["bps"]) == (99, -99_099, 50)
     assert fill.cost_unrounded == pytest.approx(49.5495)
     assert bought.state.cash_minor == 851
+
+
+def test_statutory_booked_at_the_fill() -> None:
+    """5.6.8's statutory charges, under every profile but `realistic` while `statutory` is on
+    (#841, ADR 0057; #1085 Decision 5): the session's verified rate of the fill's side, its
+    own component; a buy with no buy row pays none."""
+    price, one = np.array([10_000.0]), np.ones(1, np.int64)
+    sale_tax = np.array([[0.0, 0.0, 18.0, 0.0]])  # STATUTORY: buy tax, buy other, sale's two
+
+    def cash_after(config: SimConfig) -> tuple[int, list[dict[str, int]]]:
+        state, paid = AccountState.start(1, 10_000_000), []
+        for t, weight in enumerate((1.0, None, 0.0, None)):
+            target = None if weight is None else np.array([weight])
+            inputs = SessionInputs(t, price, price, price, one, 0, target, statutory_bps=sale_tax)
+            step = step_session(state, inputs, config)
+            state = step.state
+            paid += [dict(e.costs) for _, e in step.events if e.kind == "fill"]
+        return state.cash_minor, paid
+
+    # `none`: 1,000 shares bought with no cost (none booked), sold for 10,000,000 less 18 bp,
+    # 18,000.
+    zero = dict.fromkeys(("commission", "tax", "spread", "impact", "other", "bps"), 0)
+    assert cash_after(SimConfig()) == (9_982_000, [{}, zero | {"tax": 18_000}])
+    assert cash_after(SimConfig(statutory=False)) == (10_000_000, [{}, {}])
+    # `bps` on top: 999 shares as in the test above, sold for 9,990,000 less 24,975 (25 bp)
+    # and 17,982 (18 bp): 5,005 + 9,947,043 = 9,952,048.
+    both = SimConfig(cost_profile=CostProfilePolicy.BPS, bps={"buy": 5.0, "sell": 25.0})
+    assert cash_after(both) == (9_952_048, [zero | {"bps": 4_995},
+                                            zero | {"bps": 24_975, "tax": 17_982}])  # fmt: skip
+
+
+def test_need_rounds_each_component() -> None:
+    """5.6.7: `need` rounds each cost component once, as the fill books it. One share at 1,001
+    won with 5 bp of `bps` and 5 bp of tax: 1,001 + 0.5005 -> 1 + 0.5005 -> 1, so 1,003, where
+    one rounding of the 10 bp would give 1,002."""
+    one, price = np.array([1]), np.array([1_001.0])
+    assert _step.need(one, price, 0, np.array([[5.0, 5.0]])).tolist() == [1_003]
+    assert _step.need(one, price, 0, np.array([[10.0]])).tolist() == [1_002]
+    assert _step.need(one, price, 0).tolist() == [1_001]

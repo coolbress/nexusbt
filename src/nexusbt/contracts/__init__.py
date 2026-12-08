@@ -547,6 +547,13 @@ class SessionInputs:
     volume: npt.NDArray[np.float64] | None = None
     # `None`: no price-limit rule, as a market whose rules pack has no `price_limits` (5.6.5).
     limits: PriceLimits | None = None
+    # 5.6.8's statutory charges, in bp, per instrument (rows) and `STATUTORY` (columns), from
+    # the verified rows of this session's date; `None`: no verified row covers the run.
+    statutory_bps: npt.NDArray[np.float64] | None = None
+
+
+#: The columns of `statutory_bps`: (side, component) of a statutory row of 4.7's cost table.
+STATUTORY = (("buy", "tax"), ("buy", "other"), ("sell", "tax"), ("sell", "other"))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -590,6 +597,8 @@ class MarketView:
     #: `None` without a limit rule. `no_limit`: (instruments, sessions) with a bar and no limit.
     price_limits: PriceLimits | None = None
     no_limit: tuple[int, int] = (0, 0)
+    #: `SessionInputs.statutory_bps`, one per session: (sessions, instruments, `STATUTORY`).
+    statutory_bps: npt.NDArray[np.float64] | None = None
 
 
 class EventSink(Protocol): ...
