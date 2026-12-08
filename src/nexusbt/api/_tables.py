@@ -225,10 +225,11 @@ def account_events_table(orders: pa.Table, result: SimResult, view: MarketView,
                 "amount_minor": sign * f["fill_value_minor"],
                 "amount_unrounded": sign * f["fill_qty"] * f["fill_price"] * scale,
             })  # fmt: skip
-            paid = sum(f[column] for column in COST_COLUMNS.values())
+            paid = sum(f[column] or 0 for column in COST_COLUMNS.values())  # null: 0, as daily's
             if paid:  # its cost: a row of the fill's chain, which feeds `costs` (5.9.1)
+                unrounded = -(f["cost_unrounded"] or 0.0)
                 found.append(found[-1] | {"kind": "cost", "amount_minor": -paid,
-                                          "amount_unrounded": -f["cost_unrounded"]})  # fmt: skip
+                                          "amount_unrounded": unrounded})  # fmt: skip
     cash = 0
     for seq, row in enumerate(found):
         moved = row["amount_minor"] if row["kind"] in _CASH else 0

@@ -821,7 +821,7 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                         raise NotImplementedError("a buy with cash below 0: blocked(collateral)")
                     bought = qty.copy()
                     at_cost, lots = dearer[of[buys]], session.lot[of[buys]]
-                    charged = None if rates is None else rates[buys]
+                    charged = _step.NO_COST if rates is None else rates[buys]
                     bought[buys] = _step.allocate(qty[buys], at_cost, lots, of[buys],
                                                   state.cash_minor, unit, charged)  # fmt: skip
                 fills = int(bought[row])
