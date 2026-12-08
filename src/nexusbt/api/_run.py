@@ -43,6 +43,7 @@ from nexusbt.data import (
     paid_before_ex_warned,
     paid_dates_moved,
     table_value_hash,
+    tradability_warned,
     unvalued_warned,
 )
 from nexusbt.data._capabilities import ex_is_record_said, unverified_said
@@ -133,6 +134,8 @@ def run_backtest(
         read_volume = got.knobs.tradability_rules == "zero_volume_only"
         view = market_view(opened, market, grid.start, grid.end, volume=read_volume)
         no_price = no_price_rows(opened, set(left) | view.no_price, said_e30)  # (4.4, #874)
+        if got.knobs.tradability_rules == "on":  # the preset reads no halt or limit (5.6.15)
+            tradability_warned(opened, view, said_e30)  # 5.6.5's E30s (#1086)
         start = AccountState.start(len(view.instruments), got.capital)
         result = simulate(found, view, got.knobs, start, None)
         paid_dates_moved(opened, int(result.state.booked_paid_moved.sum()), said_e30)
@@ -145,7 +148,8 @@ def run_backtest(
                            valued.turnovers, ruined=result.state.ruined)  # fmt: skip
         calendar = opened.calendar(market)
         said = _record.assumptions(got.sim, _lines(opened, market, calendar, view.assumptions),
-                                   market=market, user_functions=got.user_functions)  # fmt: skip
+                                   market=market, user_functions=got.user_functions,
+                                   limits="price_limits" in got.pack)  # fmt: skip
         exits = TerminalRule(got.knobs.delisting_policy, got.knobs.unknown_inclusion)
         used = policy_sources(result.state, view.delistings or (), exits)
         ruled, ends = _record.delisting_policies(*used)

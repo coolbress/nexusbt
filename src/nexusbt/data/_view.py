@@ -1,6 +1,7 @@
 """`market_view(snapshot, market, start, end)`: one market of a snapshot as the session loop's
 runner reads it (`contracts.MarketView`; #918). Nothing here decides a rule: the bars, the
-calendar, the lots, the halts, the delistings and the resolver, as the package gives them."""
+calendar, the lots, the halts, the price-limit facts, the delistings and the resolver, as the
+package gives them."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from nexusbt.contracts import AccountingDataError, CapabilityError, MarketView, 
 from nexusbt.data import _f13
 from nexusbt.data._actions import declaration, declared_pay_dates, with_declared_pay_dates
 from nexusbt.data._datasets import dataset
+from nexusbt.data._limits import price_limits
 from nexusbt_tds.actions import CASH_DISTRIBUTIONS, resolve
 
 if TYPE_CHECKING:
@@ -255,7 +257,11 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date,
     exits = _rows(manifest, "delistings")
     rows = () if exits is None else tuple(
         r for r in exits.to_pylist() if r[ID] in block.instrument_ids)  # fmt: skip
-    halts = _halts(_rows(manifest, "tradability_daily"), ids, block.dates)
+    daily = _rows(manifest, "tradability_daily")
+    halts = _halts(daily, ids, block.dates)
+    rules = load_pack((info.rules or market).split("@")[0])
+    limits, no_limit = price_limits(daily, _rows(manifest, "market_rules"), mine, ids,
+                                    block.dates, block.obs_status != -1, market, rules)  # fmt: skip
     before, at = _closes_before(snapshot, market, calendar.dates[:begin], ids)
     sessions = calendar.dates.astype("datetime64[D]").tolist()
     rows += _built_exits(mine, rows, sessions, info.complete_through_session,
@@ -269,5 +275,5 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date,
         close_price=block.values["close"], obs_status=block.obs_status,
         halted_full_day=halts, actions=_resolver(events), delistings=rows,
         close_before=before, close_before_session=at, no_price=block.no_price,
-        volume=block.values.get("volume"),
+        volume=block.values.get("volume"), price_limits=limits, no_limit=no_limit,
     )  # fmt: skip

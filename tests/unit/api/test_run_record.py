@@ -253,6 +253,21 @@ def test_assumptions_are_the_lines_true_of_the_run() -> None:
     ]  # fmt: skip
 
 
+def test_a_market_without_price_limits_says_so() -> None:
+    """3.9 (5), #1086 Decisions 3 and 7: a market whose rules pack has no `price_limits` says
+    so among the assumptions, with US's bands and breakers named; one with limits says
+    nothing of them."""
+    sim = {"withholding": None, "cash_rate_bps": 0}
+    found = {m: [s for s in _record.assumptions(sim, [], market=m, limits=m == "KR")
+                 if s.startswith("price limits")] for m in ("US", "JP", "KR")}  # fmt: skip
+    assert found == {
+        "US": ["price limits not modelled (US: none in rules pack; LULD bands and circuit"
+               " breakers not simulated)"],
+        "JP": ["price limits not modelled (JP: none in rules pack)"],
+        "KR": [],
+    }  # fmt: skip
+
+
 @pytest.mark.parametrize(
     ("rates", "said"),
     [({"KR": 0.0, "US": None}, "dividends pre-withholding"),

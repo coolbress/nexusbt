@@ -586,6 +586,10 @@ class MarketView:
     #: The bars read with a price of 0 or below, as `MarketBlock.no_price` names them (4.4).
     no_price: frozenset[tuple[str, str, str, int]] = frozenset()
     volume: npt.NDArray[np.float64] | None = None  # the raw bars' (`SessionInputs`)
+    #: 5.6.5's limit facts, each array one row per session (`SessionInputs.limits`'s rows);
+    #: `None` without a limit rule. `no_limit`: (instruments, sessions) with a bar and no limit.
+    price_limits: PriceLimits | None = None
+    no_limit: tuple[int, int] = (0, 0)
 
 
 class EventSink(Protocol): ...

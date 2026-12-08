@@ -17,6 +17,7 @@ from nexusbt.contracts import ExecutionAtPolicy, PriceLimits, SessionInputs, Sna
 from nexusbt.data._block import OBS_STATUS
 from nexusbt.execution import SimConfig, StepResult, step_session
 from nexusbt.execution import _orders as o
+from nexusbt.execution._knobs import refuse_unapplied
 from nexusbt.execution._loop import UNSTATED, UNSTATED_FIX
 from nexusbt.execution._orders import At, Side
 from nexusbt.execution._step import limit_block, limit_prices
@@ -230,3 +231,13 @@ def test_a_buy_at_a_limit_takes_no_cash() -> None:
     said = [(e.order_seq, e.kind, e.reason, e.qty) for p, e in result.events if p.name == "OPEN"]
     assert said == [(0, "blocked", "limit_up", 100), (1, "fill", None, 150)]
     assert result.state.cash_minor == 250_000
+
+
+def test_the_open_tolerance_is_the_knob() -> None:
+    """`[execution] kr_limit_tolerance` is read (appendix C, 5.6.5), not refused: an open of
+    64.70 with U = 65.00 is blocked at the default 0.005 (from 64.675) and fills at 0."""
+    refuse_unapplied(SimConfig(kr_limit_tolerance=0.0))
+    near = replace(bar(2, 64.70, 64.70, 64.70), limits=kr(50.0))
+    for tol, kind in ((0.005, "blocked"), (0.0, "fill")):
+        config = SimConfig(kr_limit_tolerance=tol)
+        assert told(step_session(due(50.0, config), near, config))[-1][1] == kind
