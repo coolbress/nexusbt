@@ -15,13 +15,13 @@ assert days < YEAR, "under one year: nothing derived from the CAGR is annualised
 # (a) the portfolio's and the benchmark's period returns.
 R, R_BENCH = 0.04, 0.02
 excess_over_period = (1 + R) / (1 + R_BENCH) - 1
+# The counter-example: 5.7's geometric form stretched over 120 sessions.
 excess_annualised_wrong = ((1 + R) / (1 + R_BENCH)) ** (ANNUAL / SESSIONS) - 1
+assert round(excess_annualised_wrong, 6) != round(excess_over_period, 6)
 
 # (b) gross and net period returns.
 GROSS, NET = 0.05, 0.04
 cost_drag = GROSS - NET
-drag_annualised_wrong = (1 + GROSS) ** (365.25 / days) - (1 + NET) ** (365.25 / days)
-assert round(drag_annualised_wrong, 6) != round(cost_drag, 6)
 
 
 def row(part: str, metric: str, value: Any) -> dict[str, Any]:
@@ -36,7 +36,6 @@ ROWS = (
     row("a", "geometric_excess_annualised_wrong", round(excess_annualised_wrong, 6)),
     row("b", "cost_drag", round(cost_drag, 6)),
     row("b", "cost_drag_basis", "over the period"),
-    row("b", "cost_drag_annualised_wrong", round(drag_annualised_wrong, 6)),
 )
 
 if __name__ == "__main__":

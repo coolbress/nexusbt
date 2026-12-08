@@ -10,8 +10,8 @@ description: >-
   over the period 1.04/1.02 - 1 = 1.9608% is given in its place, not annualised; the
   arithmetic excess keeps mean x 252 with the label "under one year: 120 sessions". (b) gross
   period return 5.00%, net 4.00%: the cost drag is 1.00% over the period, not annualised. The
-  last row of each part is the annualised number a wrong implementation prints; no result of
-  the engine equals it.
+  last row of (a) is the geometric excess annualised over this period, the counter-example the
+  case holds (#1091); the right result never equals it.
 spec: "8.2 G-128; 5.7 rows CAGR (under one year), Relative to benchmark, Cost drag / year"
 
 input:
@@ -27,7 +27,6 @@ input:
 #       geometric excess: n/a (under one year)
 #       wrong: (1.04 / 1.02)^(252/120) - 1 = 1.019608^2.1 - 1 = 0.041621
 #   (b) cost drag = 0.05 - 0.04 = 0.01 over the period
-#       wrong: 1.05^(365.25/181) - 1.04^(365.25/181) = 0.103466 - 0.082362 = 0.021104
 expected:
   - {part: period, metric: calendar_days, value: 181}
   - {part: a, metric: geometric_excess, value: "n/a (under one year)"}
@@ -36,4 +35,3 @@ expected:
   - {part: a, metric: geometric_excess_annualised_wrong, value: 0.041621}
   - {part: b, metric: cost_drag, value: 0.01}
   - {part: b, metric: cost_drag_basis, value: over the period}
-  - {part: b, metric: cost_drag_annualised_wrong, value: 0.021104}

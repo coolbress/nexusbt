@@ -261,9 +261,8 @@ def test_cases_v31_M3a_expected_present(case_id: str) -> None:  # noqa: N802 - s
     assert nan_as_text(rows) == nan_as_text(case["expected"])
 
 
-#: The v3.1 metrics cases (T3.Ge, spec 8.2), read by T3.13a, T3.20, T4.6 and T4.12. A tuple that
-#: grows with each pull request of the ticket until it holds G-62, G-110, G-125, G-128, G-136 and
-#: G-77's (b). One case a line, so a later pull request only adds lines.
+#: The v3.1 metrics cases (T3.Ge, spec 8.2), read by T3.13a, T3.20, T4.6 and T4.12: G-62, G-110,
+#: G-125, G-128, G-136 and G-77's (b), the three-session cash-rate case. One case a line.
 V31_METRICS = (
     "G-110",  # Calmar 2.001499 from the unrounded CAGR; no drawdown: n/a, ranked below
     "G-125",  # Sortino with no negative return: n/a (no downside); with one, 15.874508
