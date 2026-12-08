@@ -8,13 +8,18 @@ import datetime as dt
 from dataclasses import replace
 
 import numpy as np
+import numpy.typing as npt
 import pytest
 
 from nexusbt.accounting import AccountState
-from nexusbt.contracts import ExecutionAtPolicy, SessionInputs, SnapshotError
+from nexusbt.config.packs import load_pack
+from nexusbt.contracts import ExecutionAtPolicy, PriceLimits, SessionInputs, SnapshotError
 from nexusbt.data._block import OBS_STATUS
 from nexusbt.execution import SimConfig, StepResult, step_session
+from nexusbt.execution import _orders as o
 from nexusbt.execution._loop import UNSTATED, UNSTATED_FIX
+from nexusbt.execution._orders import At, Side
+from nexusbt.execution._step import limit_block, limit_prices
 
 pytestmark = pytest.mark.unit
 NAN = float("nan")
@@ -129,3 +134,99 @@ def test_no_price_at_the_close_or_no_instrument() -> None:
     halted = step_session(due(50.0, config), bar(2, NAN, NAN, 50.0, HALTED), config).state
     with pytest.raises(NotImplementedError, match="an accepted order of a name with no bar"):
         step_session(halted, bar(3, NAN, NAN, 50.0, NO_BAR), config)
+
+
+def kr(reference: float, previous: float = NAN, up: float = NAN, locked_up: int = -1,
+       liquidation: bool = False) -> PriceLimits:  # fmt: skip
+    """One name's limit facts at the pack's ratio of 0.30; -1: no lock flag."""
+
+    def one(x: float) -> npt.NDArray[np.float64]:
+        return np.array([x])
+
+    return PriceLimits(one(up), one(NAN), one(NAN), one(reference), one(previous), one(0.30),
+                       np.array([locked_up], np.int8), np.array([-1], np.int8),
+                       np.array([liquidation]))  # fmt: skip
+
+
+def test_price_limits_only_with_pack() -> None:
+    """5.6.5: the limit rule acts only where the session gives the limits, which a market whose
+    rules pack has `price_limits` does (KR) and US does not; the `zipline` preset turns it off.
+    The buy of 100 decided at 50.00 is due at an open of 65.00, U = 50.00 x 1.3."""
+    assert "price_limits" not in load_pack("US")
+    assert "price_limits" in load_pack("KR")
+    config, at_close = SimConfig(), SimConfig(at=ExecutionAtPolicy.CLOSE)
+    at_u = bar(2, 65.0, 65.0, 65.0)
+    filled = ("OPEN", "fill", None, 100)
+    assert told(step_session(due(50.0, config), at_u, config))[-1] == filled  # US: no rule
+    blocked = ("OPEN", "blocked", "limit_up", 100)
+    for limits in (kr(50.0), kr(NAN, previous=50.0)):  # the reference, else the previous close
+        result = step_session(due(50.0, config), replace(at_u, limits=limits), config)
+        assert (told(result)[-1], result.state.cash_minor) == (blocked, 1_000_000)
+    zipline = replace(config, tradability_rules="zero_volume_only")
+    traded = replace(at_u, limits=kr(50.0), volume=np.array([1_000.0]))
+    assert told(step_session(due(50.0, config), traded, zipline))[-1] == filled
+    # A given limit price comes first (65.00 < 70.00 x 0.995); liquidation trading has none.
+    for limits in (kr(50.0, up=70.0), kr(50.0, liquidation=True)):
+        result = step_session(due(50.0, config), replace(at_u, limits=limits), config)
+        [fill] = [e for _, e in result.events if e.kind == "fill"]
+        assert (fill.qty, fill.counted) == (100, "liquidation_trading_fills"
+                                            if limits.liquidation_trading[0] else None)  # fmt: skip
+    # At the close: the flag blocks below U and is not counted; a flag of false lets a close at
+    # U fill; without a flag the close at U blocks and is counted; a `no_trade` bar's own
+    # reason comes first and is not counted.
+    cases = [(kr(50.0, locked_up=1), 60.0, TRADED, "limit_up", None),
+             (kr(50.0, locked_up=0), 65.0, TRADED, None, None),
+             (kr(50.0), 65.0, TRADED, "limit_up", "limit_close_blocks"),
+             (kr(50.0), 65.0, NO_TRADE, "no_trade", None),
+             (kr(50.0, locked_up=1, liquidation=True), 60.0, TRADED, None,
+              "liquidation_trading_fills")]  # fmt: skip
+    for limits, close, status, reason, counted in cases:
+        inputs = replace(bar(2, NAN, close, close, status), limits=limits)
+        [event] = [e for p, e in step_session(due(50.0, at_close), inputs, at_close).events
+                   if p.name == "CLOSE_FILL"]  # fmt: skip
+        assert (event.reason, event.counted) == (reason, counted)
+
+
+def test_limit_block_by_side_tolerance_and_whole_prices() -> None:
+    """`_step.limit_block` for a buy, a cover, a sell and a short sale of one name. At the open
+    a limit blocks from `U (1 - tol)` and `D (1 + tol)` on (U 13,000, D 7,000, tol 0.005:
+    12,935 and 7,035) and the lock flags are not read; at the close the flags are. D = 1,300 x
+    0.7 is 909.99... in floats, and a close of 910 is still at it."""
+    sides = np.array([Side.BUY, Side.BUY_TO_COVER, Side.SELL, Side.SELL_SHORT], np.int8)
+    idx, locked, free = np.zeros(4, np.int32), np.array([1], np.int8), np.array([-1], np.int8)
+
+    def codes(price: float, up: float, down: float, at: At, lock: np.ndarray = free) -> list[int]:
+        found = limit_block(sides, idx, np.array([price]), np.array([up]), np.array([down]),
+                            lock, lock, at, 0.005)  # fmt: skip
+        return [int(x) for x in found]
+
+    assert codes(12_935.0, 13_000.0, 7_000.0, At.OPEN) == [1, 1, 0, 0]
+    assert codes(12_930.0, 13_000.0, 7_000.0, At.OPEN, locked) == [0, 0, 0, 0]
+    assert codes(7_035.0, 13_000.0, 7_000.0, At.OPEN) == [0, 0, 2, 2]
+    assert codes(7_040.0, 13_000.0, 7_000.0, At.OPEN) == [0, 0, 0, 0]
+    assert codes(10_000.0, 13_000.0, 7_000.0, At.CLOSE, locked) == [1, 1, 2, 2]
+    none = np.array([NAN])
+    up, down = limit_prices(none, none, none, np.array([1_300.0]), none, np.array([0.30]),
+                            np.array([False]))  # fmt: skip
+    assert down[0] < 910.0
+    assert codes(910.0, up[0], down[0], At.CLOSE) == [0, 0, 4, 4]
+
+
+def test_a_buy_at_a_limit_takes_no_cash() -> None:
+    """Two buys due at one open with 10,000.00 in cash: 100 of a name opening at U = 65.00,
+    blocked, and 150 of one at 50.00, 7,500.00, bought whole; were the blocked buy's 6,500.00
+    counted, 5.6.7's allocation would cut the other to 107."""
+    state = AccountState.start(2, 1_000_000)
+    for i, qty in ((0, 100), (1, 150)):
+        state = o.add(state, instrument_idx=i, side=Side.BUY, requested_qty=qty,
+                      decision_price=50.0, eligible_from_session=2)  # fmt: skip
+    two = np.array([65.0, 50.0])
+    none, flag = np.full(2, NAN), np.array([-1, -1], np.int8)  # the second name: no limits
+    limits = PriceLimits(none, none, none, np.array([50.0, NAN]), none, np.array([0.30, NAN]),
+                         flag, flag, np.zeros(2, np.bool_))  # fmt: skip
+    inputs = SessionInputs(2, two, two, two, np.ones(2, np.int64), 2, None,
+                           np.zeros(2, np.int8), limits=limits)  # fmt: skip
+    result = step_session(state, inputs, SimConfig())
+    said = [(e.order_seq, e.kind, e.reason, e.qty) for p, e in result.events if p.name == "OPEN"]
+    assert said == [(0, "blocked", "limit_up", 100), (1, "fill", None, 150)]
+    assert result.state.cash_minor == 250_000

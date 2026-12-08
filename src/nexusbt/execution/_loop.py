@@ -2,10 +2,11 @@
 
 Market orders at no cost: one fills at its phase's raw price, moved against the order by
 `slippage_bps` where a preset sets it (5.6.15), and not on a bar that is not
-`traded`, that is halted all day, or that has no such price (5.6.5, 5.6.4), where it records a
-`blocked` event and carries over. What a phase does not do yet raises `NotImplementedError`
+`traded`, that is halted all day, or that has no such price, nor at a price limit where the
+session gives them (5.6.5, 5.6.4), where it records a `blocked` event and carries over. What a
+phase does not do yet raises `NotImplementedError`
 where a run would otherwise go on wrongly, or is named in its function: the fill's `avg_cost`,
-the price limits (T3.5a), the volume cap (T3.5b), limit and stop orders (T3.6),
+the limits' price grid (T3.24), the volume cap (T3.5b), limit and stop orders (T3.6),
 costs, corporate actions and receivables, and a sleeve with shorts' ruin (T4.15a).
 """
 
@@ -737,6 +738,29 @@ def _bar_codes(session: SessionInputs, price: _state.F64, config: SimConfig) -> 
     return np.select(states, [3, 1, 2, 4], 0).astype(np.int8)
 
 
+def _limit_codes(state: AccountState, session: SessionInputs, config: SimConfig, at: At,
+                 price: _state.F64) -> _step.I8:  # fmt: skip
+    """Per order, `_step.limit_block`'s code: all 0 where the session has no limit rule (a
+    pack without `price_limits`) or the `zipline` preset turns it off (5.6.15). A session of
+    liquidation trading has no limit rule, its lock flags included."""
+    limits = session.limits
+    if limits is None or config.tradability_rules != "on":
+        return np.zeros(len(state.order_seq), np.int8)
+    free = limits.liquidation_trading
+    up, down = _step.limit_prices(limits.up_price, limits.down_price, limits.ratio,
+                                  limits.reference, limits.previous_close, limits.pack_ratio,
+                                  free)  # fmt: skip
+    locked_up, locked_down = (np.where(free, 0, f).astype(np.int8)
+                              for f in (limits.locked_up, limits.locked_down))  # fmt: skip
+    return _step.limit_block(state.order_side, state.order_instrument_idx, price, up, down,
+                             locked_up, locked_down, at, config.kr_limit_tolerance)  # fmt: skip
+
+
+#: `_step.limit_block`'s codes as 5.6.2's reasons, and the close's that `limit_close_blocks`
+#: counts (5.6.5).
+_LIMIT = {1: "limit_up", 2: "limit_down", 3: "limit_up", 4: "limit_down"}
+
+
 def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
     """`open` or `close_fill`: the market orders of that phase, each at the phase's raw price
     x (1 +/- `slippage_bps` / 1e4), a buy or a cover + and a sale - (5.6.15). With
@@ -750,6 +774,9 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                  state.order_eligible_from_session, state.order_remaining_qty, of)  # fmt: skip
         due = _step.fillable(*cells, np.ones(n), session.session, at) > 0
         qty = _step.fillable(*cells, np.where(block == 0, price, np.nan), session.session, at)
+        limited = _limit_codes(state, session, config, at, price)
+        qty = np.where(limited > 0, 0, qty)  # a buy so blocked takes no share of the cash
+        liquidation = None if session.limits is None else session.limits.liquidation_trading
         side, unit = state.order_side, session.minor_unit
         buys, bought = (side == Side.BUY) & (qty > 0), None
         slip = config.slippage_bps / 1e4
@@ -758,12 +785,16 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
         events = []
         for row in (int(r) for r in order if due[r]):
             seq, i = int(state.order_seq[row]), int(of[row])
-            why = _blocked(int(block[i]), at, session, i)
+            why, counted = _blocked(int(block[i]), at, session, i), None
+            if why is None and limited[row]:  # the bar's reasons first (#1086 Decisions, 1)
+                why = _LIMIT[int(limited[row])]
+                counted = "limit_close_blocks" if limited[row] > 2 else None
             if why is not None:  # 0 filled, and the order carries over (5.6.5)
                 waits = Status(int(state.order_status[row]))
                 left = int(state.order_remaining_qty[row])  # what carries over (#914, 21)
                 events.append(OrderEvent(seq, "blocked", why, left, waits,
-                                         quantities=o.quantities(state, row)))  # fmt: skip
+                                         quantities=o.quantities(state, row),
+                                         counted=counted))  # fmt: skip
                 continue
             fills, over = int(qty[row]), 0
             if side[row] == Side.SELL and fills > state.sellable_qty[i]:  # locked new shares
@@ -788,7 +819,10 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
             if fills:
                 state, event = o.fill(state, row, fills)
                 state = dataclasses.replace(state, cash_minor=left)
-                events.append(dataclasses.replace(event, price=float(paid[i]), cash_minor=entry))
+                event = dataclasses.replace(event, price=float(paid[i]), cash_minor=entry)
+                if liquidation is not None and liquidation[i]:  # 5.6.5's count
+                    event = dataclasses.replace(event, counted="liquidation_trading_fills")
+                events.append(event)
             if over:  # the part above `sellable_qty` carries over, as one `blocked` event
                 still = Status(int(state.order_status[row]))
                 events.append(OrderEvent(seq, "blocked", "not_sellable", over, still,

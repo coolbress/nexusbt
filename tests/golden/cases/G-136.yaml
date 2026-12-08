@@ -1,0 +1,37 @@
+# Golden case G-136 (spec 8.2): two listings of one issuer. Expected values are literals;
+# `check/G-136.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec
+# deviation").
+id: G-136
+description: >-
+  20 names selected at each of three decisions. At the first no two share an issuer; at the
+  second A and B share issuer X; at the third A, B and C do. The count at a decision is the
+  number of selected names whose `issuer_id` is that of another selected name: 0, 2, 3 (not
+  the number of pairs, and not the number of issuers). The line reads `selected names sharing
+  an issuer: median 2 · max 3 (of 20)`. Nothing is blocked: all 20 stay selected. Without
+  `issuer_id` in the package the line is left out.
+spec: "8.2 G-136; 5.7 row Shared issuer"
+
+input:
+  selected_per_decision: 20
+  decisions:
+    - {decision: 1, issuers: "20 distinct issuers"}
+    - {decision: 2, issuers: "A and B: X; the other 18 distinct"}
+    - {decision: 3, issuers: "A, B and C: X; the other 17 distinct"}
+
+# One row per value.
+#
+# Derivation, by hand (5.7):
+#   decision 1: no issuer appears twice -> 0
+#   decision 2: X appears twice -> A and B count -> 2 (one pair and one issuer: neither is it)
+#   decision 3: X appears three times -> A, B and C count -> 3
+#   median of 0, 2, 3 = 2; max = 3; selection size 20
+#   selected after the count: 20, 20, 20 (nothing blocked)
+expected:
+  - {decision: 1, metric: sharing_an_issuer, value: 0}
+  - {decision: 2, metric: sharing_an_issuer, value: 2}
+  - {decision: 3, metric: sharing_an_issuer, value: 3}
+  - {decision: 3, metric: selected, value: 20}
+  - {decision: all, metric: line, value: "selected names sharing an issuer: median 2 · max 3 (of 20)"}
+  - {decision: all, metric: line_without_issuer_id, value: null}

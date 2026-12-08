@@ -1,0 +1,42 @@
+# Golden case G-110 (spec 8.2): Calmar, and Calmar with no drawdown. Expected values are
+# literals; `check/G-110.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-110
+description: >-
+  Two valuation series of three dates each, zero costs, the first value NAV_0 at inception.
+  (a) falls to 90 and ends at 120 a year later: Calmar = CAGR / abs(MDD) = 2.001499, from the
+  unrounded CAGR. (b) never falls: MDD 0, so Calmar is "n/a (no drawdown)", not a number, and
+  under `select="calmar"` (b) ranks below (a), as every "n/a (no drawdown)" ranks below every
+  finite value.
+spec: "8.2 G-110; 5.7 rows CAGR, Maximum drawdown, Calmar; 6.3a select"
+
+input:
+  a:
+    - {session: "2019-01-02", nav: 100}
+    - {session: "2019-07-01", nav: 90}
+    - {session: "2020-01-02", nav: 120}
+  b:
+    - {session: "2019-01-02", nav: 100}
+    - {session: "2019-07-01", nav: 105}
+    - {session: "2020-01-02", nav: 110}
+
+# One row per value, numbers rounded to 6 places.
+#
+# Derivation, by hand (5.7):
+#   (a) D = 2019-01-02 -> 2020-01-02 = 365 days, not under one year
+#       CAGR = 1.2^(365.25/365) - 1: ln 1.2 = 0.182322; x 1.000685 = 0.182446;
+#            e^0.182446 = 1.200150 -> 0.200150 (unrounded 0.2001499)
+#       MDD: peaks 100, 100, 120; 90/100 - 1 = -0.10 is the lowest
+#       Calmar = 0.2001499 / 0.10 = 2.001499 (the rounded CAGR would give 2.001500)
+#   (b) peaks 100, 105, 110: every NAV is its own peak, MDD = 0 -> "n/a (no drawdown)"
+#       select="calmar": (a) 2.001499 is finite, (b) is n/a -> order a, b
+expected:
+  - {part: a, metric: calendar_days, value: 365}
+  - {part: a, metric: cagr, value: 0.20015}
+  - {part: a, metric: max_drawdown, value: -0.1}
+  - {part: a, metric: calmar, value: 2.001499}
+  - {part: b, metric: max_drawdown, value: 0.0}
+  - {part: b, metric: calmar, value: "n/a (no drawdown)"}
+  - {part: select_calmar, metric: order, value: [a, b]}

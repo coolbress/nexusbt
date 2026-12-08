@@ -458,6 +458,28 @@ class ActionsAt:
 
 
 @dataclass(frozen=True, slots=True)
+class PriceLimits:
+    """One session's price-limit facts of a market whose rules pack has `price_limits` (5.6.5),
+    one cell per instrument of the market block; a float NaN is a null. `up_price`,
+    `down_price`, `ratio` and `reference` are `tradability_daily`'s `up_limit_price`,
+    `down_limit_price`, `price_limit_ratio` and `reference_price`; `previous_close` the raw
+    close the reference falls back to; `pack_ratio` the ratio of `market_rules`' `price_limit`,
+    else of the pack's table, for that market and date. `locked_up` and `locked_down`: 1 true,
+    0 false, -1 null or the column absent. `liquidation_trading`: `admin_status` is
+    `liquidation_trading`, a session without limits."""
+
+    up_price: npt.NDArray[np.float64]
+    down_price: npt.NDArray[np.float64]
+    ratio: npt.NDArray[np.float64]
+    reference: npt.NDArray[np.float64]
+    previous_close: npt.NDArray[np.float64]
+    pack_ratio: npt.NDArray[np.float64]
+    locked_up: npt.NDArray[np.int8]
+    locked_down: npt.NDArray[np.int8]
+    liquidation_trading: npt.NDArray[np.bool_]
+
+
+@dataclass(frozen=True, slots=True)
 class SessionInputs:
     """One session of one market as the session loop reads it (5.6.3), one cell per instrument
     of the market block. `session` is its position in the market's calendar. `open_price` and
@@ -523,6 +545,8 @@ class SessionInputs:
     # The bars' raw volume (NaN: none given), read only under the `zipline` preset's
     # tradability (5.6.15).
     volume: npt.NDArray[np.float64] | None = None
+    # `None`: no price-limit rule, as a market whose rules pack has no `price_limits` (5.6.5).
+    limits: PriceLimits | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
