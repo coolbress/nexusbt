@@ -44,6 +44,7 @@ permissions:
 
 jobs:
   ci:
+    if: ${{ !(github.event.action == 'edited' && github.event.pull_request.state == 'closed') }}
     uses: coolbress/plinth/.github/workflows/python-ci.yml@05cd5d63e4f2e31698e307531a3313bf63b56c9e
     with:
       # pyproject declares `requires-python = ">=3.13"` and `.python-version` is
