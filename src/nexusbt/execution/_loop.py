@@ -741,16 +741,19 @@ def _bar_codes(session: SessionInputs, price: _state.F64, config: SimConfig) -> 
 def _limit_codes(state: AccountState, session: SessionInputs, config: SimConfig, at: At,
                  price: _state.F64) -> _step.I8:  # fmt: skip
     """Per order, `_step.limit_block`'s code: all 0 where the session has no limit rule (a
-    pack without `price_limits`) or the `zipline` preset turns it off (5.6.15)."""
+    pack without `price_limits`) or the `zipline` preset turns it off (5.6.15). A session of
+    liquidation trading has no limit rule, its lock flags included."""
     limits = session.limits
     if limits is None or config.tradability_rules != "on":
         return np.zeros(len(state.order_seq), np.int8)
+    free = limits.liquidation_trading
     up, down = _step.limit_prices(limits.up_price, limits.down_price, limits.ratio,
                                   limits.reference, limits.previous_close, limits.pack_ratio,
-                                  limits.liquidation_trading)  # fmt: skip
+                                  free)  # fmt: skip
+    locked_up, locked_down = (np.where(free, 0, f).astype(np.int8)
+                              for f in (limits.locked_up, limits.locked_down))  # fmt: skip
     return _step.limit_block(state.order_side, state.order_instrument_idx, price, up, down,
-                             limits.locked_up, limits.locked_down, at,
-                             config.kr_limit_tolerance)  # fmt: skip
+                             locked_up, locked_down, at, config.kr_limit_tolerance)  # fmt: skip
 
 
 #: `_step.limit_block`'s codes as 5.6.2's reasons, and the close's that `limit_close_blocks`

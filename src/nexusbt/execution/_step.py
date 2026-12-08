@@ -71,16 +71,20 @@ def limit_block(side: I8, instrument_idx: I32, price: F64, up: F64, down: F64, l
     `limit_down`, a sell or a short sale; 3 and 4 the same where the close at the limit stands
     for a lock flag the row does not give, which `limit_close_blocks` counts. At the open, an
     open near the limit, `O >= U (1 - tol)` or `O <= D (1 + tol)`; at the close, the lock flag,
-    else `C >= U` or `C <= D`. A NaN limit blocks nothing."""
+    else `C >= U` or `C <= D`. A NaN limit blocks nothing. A computed limit off a whole price
+    by float error (1,300 x 0.7 = 909.99...) still meets the price at it: each comparison
+    leaves 1e-9 of the limit to the blocked side, 5.6.4a's margin for a whole unit."""
     p, u, d = price[instrument_idx], up[instrument_idx], down[instrument_idx]
     buys = (side == Side.BUY) | (side == Side.BUY_TO_COVER)
     if phase_at == At.OPEN:
-        high, low = p >= u * (1 - tol), p <= d * (1 + tol)
+        u, d = u * (1 - tol), d * (1 + tol)
+    high, low = p >= u - 1e-9 * np.abs(u), p <= d + 1e-9 * np.abs(d)
+    if phase_at == At.OPEN:
         code = np.select([buys & high, ~buys & low], [1, 2], 0)
     else:
         lu, ld = locked_up[instrument_idx], locked_down[instrument_idx]
-        blocks = [buys & (lu == 1), buys & (lu == -1) & (p >= u),
-                  ~buys & (ld == 1), ~buys & (ld == -1) & (p <= d)]  # fmt: skip
+        blocks = [buys & (lu == 1), buys & (lu == -1) & high,
+                  ~buys & (ld == 1), ~buys & (ld == -1) & low]  # fmt: skip
         code = np.select(blocks, [1, 3, 2, 4], 0)
     out: I8 = code.astype(np.int8)
     return out
