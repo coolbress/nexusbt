@@ -27,7 +27,7 @@ class Place(StrEnum):
 #: The keys 3.11 gives a path or a folder to: only their default or empty value is shown.
 PATHS = frozenset({
     "data.root", "data.path", "runs.dir", "live.book_dir", "live.orders_dir",
-    "costs.table", "costs.provisional_table",
+    "costs.table", "costs.bps_table",
 })  # fmt: skip
 #: A string with a path's shape, under any other key: a separator, `~` first, a data file's end.
 _A_PATH = re.compile(r"[/\\]|^~|\.(csv|parquet)$", re.IGNORECASE)

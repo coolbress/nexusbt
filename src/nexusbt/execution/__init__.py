@@ -41,8 +41,9 @@ class SimConfig:
     intraday_proceeds: str = "next_phase"
     money_rounding: object = None
     settlement: str = "immediate"
-    cost_profile: c.CostProfilePolicy = c.CostProfilePolicy.PROVISIONAL
-    provisional_bps: object = None
+    cost_profile: c.CostProfilePolicy = c.CostProfilePolicy.NONE
+    bps: object = None
+    statutory: bool = True
     slippage_bps: float = 0.0
     impact_y: float = 0.5
     impact_a2: float = 0.5
@@ -73,7 +74,7 @@ class SimConfig:
     tiebreak: c.TiebreakPolicy = c.TiebreakPolicy.HASH
     band_entries: c.BandEntriesPolicy = c.BandEntriesPolicy.SKIP
     on_missing: str = "drop"
-    provisional_table: str | None = None
+    bps_table: str | None = None
     shorting: bool = False
     max_gross: float = 1.0
     max_net: tuple[float, float] = (-1.0, 1.0)

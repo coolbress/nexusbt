@@ -354,9 +354,10 @@ SCHEMA: dict[str, dict[str, tuple[Any, Check]]] = {
         "cost_reserve_bps": (0.0, num(0, 500)), "intraday_proceeds": fixed("next_phase"),
     },
     "costs": {
-        "profile": policy(CostProfilePolicy.PROVISIONAL), "table": ("default", STR),
-        "sensitivity": ([0, 1, 2], list_of(ANY)), "provisional_table": (None, STR),
-        "provisional_bps": (PACK, per_market(whole(fields(buy=GE0, sell=GE0), "buy", "sell"))),
+        "profile": policy(CostProfilePolicy.NONE), "statutory": (True, BOOL),
+        "table": ("default", STR), "sensitivity": ([0, 1, 2], list_of(ANY)),
+        "bps": (None, per_market(whole(fields(buy=GE0, sell=GE0), "buy", "sell"))),
+        "bps_table": (None, STR),
         "impact_y": (0.5, GE0),
         "impact_a2": (0.5, num(0, 2, gt=True)), "impact_a3": (1.0, num(0, 2, gt=True)),
         "min_half_spread_bps": (PACK, per_market(GE0)), "max_half_spread_bps": (200, GE0),
@@ -581,6 +582,19 @@ def _ties(values: dict[str, dict[str, Any]], code: Mapping[str, Any]) -> None:
             _raise(f"{key} = {value!r} {what}", key, fix, why, value=value, code=code)
 
 
+def _bps_per_market(costs: Mapping[str, Any], markets: tuple[str, ...], code: _Code) -> None:
+    """`bps` without a table and with no value for a market of the run is E16 before the run:
+    the engine holds no cost number of its own (#1085 Decisions, 11; ADR 0057)."""
+    if costs["profile"] != CostProfilePolicy.BPS or costs["bps_table"] is not None:
+        return
+    missing = [x for x in markets if x not in (costs["bps"] or {})]
+    if missing:
+        what = f"[costs] profile = 'bps' has no [costs.bps] value for {', '.join(missing)}"
+        fix = f"add [costs.bps] {missing[0]} = {{buy = <bp>, sell = <bp>}}, or set bps_table"
+        why = "the engine holds no cost numbers of its own"
+        _raise(what, "[costs] bps", fix, why, value=costs["bps"], code=code)
+
+
 def _iso(value: Any) -> Any:
     """TOML dates as the 3.11 "YYYY-MM-DD" strings, inside lists and tables too."""
     if isinstance(value, list | dict):
@@ -713,6 +727,7 @@ def _load_layers(
         _raise(what, "[account]", fix, why, value="cash", at="[account] type")
     _segments(values, code)
     _ties(values, code)
+    _bps_per_market(values["costs"], m, code)
     d = values["defaults"]
     if d["clock"] is None and m:
         d["clock"] = f"{m[0]}_close"  # the first market by UTF-8 bytes (5.1.3, R3-18)

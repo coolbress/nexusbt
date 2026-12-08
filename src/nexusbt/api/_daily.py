@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 _COSTS = {"cost_commission": "commission_minor", "cost_tax": "tax_minor",
           "cost_spread": "spread_cost_minor", "cost_impact": "impact_cost_minor",
           "cost_other": "other_cost_minor",
-          "cost_provisional": "provisional_cost_minor"}  # fmt: skip
+          "cost_bps": "bps_cost_minor"}  # fmt: skip
 
 
 def daily_table(events: pa.Table, orders: pa.Table, result: SimResult, view: MarketView,

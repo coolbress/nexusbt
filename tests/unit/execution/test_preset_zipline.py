@@ -491,7 +491,7 @@ BESIDE: dict[str, Any] = {
     "execution.cost_reserve_bps": 0.0, "execution.min_trade_value": 0,
     "execution.min_trade_weight": 0.0, "execution.rebalance_band": 0.1,
     "execution.band_mode": "edge", "settlement.model": "immediate", "costs.profile": "none",
-    "costs.sensitivity": [0, 1], "delisting.scenarios": False,
+    "costs.statutory": True, "costs.sensitivity": [0, 1], "delisting.scenarios": False,
     "delisting.policy": "observed_only", "dividends.withholding": {"KR": 0.0},
     "corporate_actions.rights": "lapse", "corporate_actions.unsupported": "fail",
     "corporate_actions.bonus_shares_tradable": "at_ex", "portfolio.tiebreak": "id",

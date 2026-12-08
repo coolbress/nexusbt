@@ -30,11 +30,11 @@ ZIPLINE_ONLY = {
     "sizing_rounding": "trunc_toward_zero", "slippage_bps": 5.0, "price_grid": "off",
     "scenarios": "off", "short_bans": "off", "tif": "gtc", "exits": "none",
 }  # fmt: skip
-#: The loop charges no cost (M1b): `none` asks for what runs, as does the default (#918
-#: Decisions, 3). 5.6.8 reads these knobs only under `realistic`, or under `provisional`.
+#: The loop charges no cost (M1b): the default `none` asks for what runs (#918 Decisions, 3;
+#: #1085 Decisions, 5). 5.6.8 reads these knobs only under `realistic`, or under `bps`.
 _REALISTIC_ONLY = frozenset({"impact_y", "impact_a2", "impact_a3", "spread_estimator",
                              "min_half_spread_bps", "max_half_spread_bps"})  # fmt: skip
-_PROVISIONAL_ONLY = frozenset({"provisional_bps", "provisional_table"})
+_BPS_ONLY = frozenset({"bps", "bps_table"})
 #: The preset's values of knobs the loop does not read: its commission and same-bar volume cap
 #: act once T3.8 and T3.5b are in (5.6.15), and the rest switch off or name what does not run.
 _PARITY_LATER = {
@@ -47,18 +47,19 @@ _PARITY_LATER = {
 
 
 def _runs_as_set(name: str, config: SimConfig) -> bool:
-    """A knob away from its default that asks for what the loop does: a profile at no cost,
-    or a cost knob of a profile the run does not use (5.6.8). Or a value of `_PARITY_LATER` in
-    a run that has all of them, the preset's own knobs and the close fill."""
+    """A knob away from its default that asks for what the loop does: a cost knob of a
+    profile the run does not use (5.6.8), or `statutory` off, since no shipped statutory row is
+    verified (#1085 Decisions, 1). Or a value of `_PARITY_LATER` in a run that has all of
+    them, the preset's own knobs and the close fill."""
     preset = ZIPLINE_ONLY | _PARITY_LATER | {"at": "close"}
     if name in _PARITY_LATER and all(getattr(config, k) == v for k, v in preset.items()):
         return True
     profile = config.cost_profile
-    if name == "cost_profile":
-        return profile in (CostProfilePolicy.PROVISIONAL, CostProfilePolicy.NONE)
     if name in _REALISTIC_ONLY:  # `realistic` itself stops
         return profile != CostProfilePolicy.REALISTIC
-    return name in _PROVISIONAL_ONLY and profile == CostProfilePolicy.NONE
+    if name in _BPS_ONLY:  # and so does `bps`
+        return profile != CostProfilePolicy.BPS
+    return name == "statutory"
 
 
 DASH, MINUS = chr(0x2013), chr(0x2212)  # the appendix's "no such knob" cell, and its minus sign
@@ -97,8 +98,9 @@ KNOBS: tuple[tuple[str, str, str, str, str], ...] = (
     ("money_rounding", "integer minor units per entry, half-up", "same", "(fixed)",
      "5.6.1, 5.6.8"),
     ("settlement", "immediate", "immediate", "[settlement] model (reserved)", "5.6.7"),
-    ("cost_profile", "provisional", "per_share(0.001)", "[costs] profile", "5.6.8"),
-    ("provisional_bps", "KR 5/25, US 5/5", DASH, "[costs.provisional_bps]", "5.6.8"),
+    ("cost_profile", "none", "per_share(0.001)", "[costs] profile", "5.6.8"),
+    ("bps", "none (the user's value per market)", DASH, "[costs.bps]", "5.6.8"),
+    ("statutory", "true", "false", "[costs] statutory", "5.6.8, 5.6.15"),
     ("slippage_bps (on price)", "0", "5 (FixedBasisPoints)", "(preset only)", "5.6.15"),
     ("impact_y, impact_a2, impact_a3", "0.5, 0.5, 1.0", DASH, "[costs]", "5.6.8"),
     ("spread_estimator", "abdi_ranaldo", DASH, "(fixed)", "5.6.8"),
@@ -132,7 +134,7 @@ KNOBS: tuple[tuple[str, str, str, str, str], ...] = (
      "[execution]", "5.6.7"),
     ("tiebreak", "hash (fixed salt, independent of date)", "id", "[portfolio] tiebreak", "3.7"),
     ("band_entries, on_missing", "skip, drop", DASH, "[portfolio], top(on_missing=)", "5.5.3"),
-    ("provisional_table", "none", DASH, "[costs] provisional_table", "5.6.8 [V31-27]"),
+    ("bps_table", "none", DASH, "[costs] bps_table", "5.6.8 [V31-27]"),
     ("shorting", "enabled = false", "negative holdings allowed", "[shorting] enabled", "5.6"),
     ("max_gross, max_net", f"1.0, [{MINUS}1, 1] (closed interval ∋ 0)", "none", "[shorting]",
      "5.5.2"),

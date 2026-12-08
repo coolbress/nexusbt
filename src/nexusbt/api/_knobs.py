@@ -22,7 +22,7 @@ KNOBS = {f"execution.{k}": k for k in (
     "min_trade_value", "min_trade_weight", "rebalance_band", "band_mode", "adv_window",
     "adv_min_obs", "kr_limit_tolerance", "unknown_tradability", "cost_reserve_bps",
 )} | {f"costs.{k}": k for k in (
-    "provisional_bps", "provisional_table", "impact_y", "impact_a2", "impact_a3",
+    "bps", "statutory", "bps_table", "impact_y", "impact_a2", "impact_a3",
     "min_half_spread_bps", "max_half_spread_bps",
 )} | {f"corporate_actions.{k}": k for k in (
     "rights", "unsupported", "bonus_shares_tradable", "decimal_ratio",

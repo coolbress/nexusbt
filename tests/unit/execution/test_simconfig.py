@@ -29,22 +29,23 @@ DEFAULTS = {
     "unknown_tradability": "assume_tradable", "cash_negative_allowed": False,
     "sizing_rounding": "floor_lot",
     "cash_allocation": "proportional_actual_cost_then_fill_ratio_desc", "cost_reserve_bps": 0,
-    "intraday_proceeds": "next_phase", "settlement": "immediate", "cost_profile": "provisional",
-    "slippage_bps": 0, "impact_y": 0.5, "impact_a2": 0.5, "impact_a3": 1.0,
+    "intraday_proceeds": "next_phase", "settlement": "immediate", "cost_profile": "none",
+    "bps": None, "statutory": True, "slippage_bps": 0, "impact_y": 0.5, "impact_a2": 0.5,
+    "impact_a3": 1.0,
     "spread_estimator": "abdi_ranaldo", "max_half_spread_bps": 200,
     "cost_sensitivity": (0, 1, 2), "rights": "lapse", "unsupported": "fail",
     "bonus_shares_tradable": "at_pay_date", "decimal_ratio": "exclude_instrument",
     "delisting_policy": "observed_then_policy", "unknown_inclusion": "conservative",
     "exits": None, "fill_resolution": "1d", "max_bar_participation": 0.10, "price_grid": "on",
     "min_trade_value": 0, "min_trade_weight": 0, "rebalance_band": None, "band_mode": "edge",
-    "tiebreak": "hash", "band_entries": "skip", "on_missing": "drop", "provisional_table": None,
+    "tiebreak": "hash", "band_entries": "skip", "on_missing": "drop", "bps_table": None,
     "shorting": False, "max_gross": 1.0, "max_net": (-1, 1), "borrow_bps": 0,
     "collateral_ratio": 0.5, "short_rebate_bps": 0, "cash_rate_bps": 0, "account_type": "cash",
     "debit_rate_bps": 0, "ruin_policy": "stop_new_orders",
 }  # fmt: skip
 #: Given per market, from the pack, or in words: `None` until the ticket that reads each.
 UNRESOLVED = {
-    "money_rounding", "provisional_bps", "min_half_spread_bps", "withholding", "taxes",
+    "money_rounding", "min_half_spread_bps", "withholding", "taxes",
     "scenarios", "market_rules", "money_rounding_rules", "exposure_stage", "day_count",
     "initial_margin", "maintenance_margin", "short_bans",
 }  # fmt: skip
@@ -56,11 +57,11 @@ def test_knobs_match_appendix_C() -> None:  # noqa: N802 - plan T3.4's name
             for line in appendix.splitlines() if line.startswith("| ")]  # fmt: skip
     assert rows[0] == _knobs.HEADER
     assert tuple(rows[1:]) == _knobs.KNOBS  # every row, in the appendix's order and words
-    assert len(_knobs.KNOBS) == 59
+    assert len(_knobs.KNOBS) == 60
     # One field per knob, in that order; a row may name several, some with a note in brackets.
     names = [re.sub(r" \(.*\)", "", name) for row in _knobs.KNOBS for name in row[0].split(", ")]
     assert [f.name for f in dataclasses.fields(SimConfig)] == names
-    assert len(names) == 72
+    assert len(names) == 73
     config = SimConfig()
     assert {n: getattr(config, n) for n in DEFAULTS} == DEFAULTS
     assert {n for n in names if n not in DEFAULTS} == UNRESOLVED
@@ -103,7 +104,7 @@ def test_unapplied_knob_stops_before_the_run() -> None:
         "CapabilityError [E18]",
         "  layer  config — SimConfig cost_profile, min_trade_value, rebalance_band",
         "  what   cost_profile='realistic' is set but this version does not apply it (default"
-        " 'provisional'); set it back to 'provisional' or wait for the ticket that adds it",
+        " 'none'); set it back to 'none' or wait for the ticket that adds it",
         "         min_trade_value=1000000.0 is set but this version does not apply it (default"
         " 0.0); set it back to 0.0 or wait for the ticket that adds it",
         "         rebalance_band=0.1 is set but this version does not apply it (default None);"
@@ -126,14 +127,15 @@ def test_unapplied_knob_stops_before_the_run() -> None:
             step_session(start, one, config)
     read = SimConfig(tif="day", max_age_sessions=5, cost_reserve_bps=10)
     assert step_session(start, one, read).state.order_requested_qty.tolist() == [9_990]
-    # #918 Decisions, 3: the loop charges no cost, so `none` runs (G-12, G-15, G-17, G-45 set
-    # it), and so does a cost knob of a profile not in use (5.6.8); one in use stops.
-    none, bps = CostProfilePolicy.NONE, {"KR": (5.0, 25.0)}
-    unused = SimConfig(cost_profile=none, provisional_bps=bps, provisional_table="t")
-    for runs in (SimConfig(cost_profile=none), SimConfig(impact_y=0.3, max_half_spread_bps=50.0),
-                 unused):  # fmt: skip
+    # #918 Decisions, 3: the loop charges no cost, so the default `none` runs, and so does a
+    # cost knob of a profile not in use (5.6.8), and `statutory` off: no shipped statutory row
+    # is verified (#1085 Decisions, 1 and 5). A profile that charges stops, with its knobs.
+    bps = {"KR": (5.0, 25.0)}
+    for runs in (SimConfig(impact_y=0.3, max_half_spread_bps=50.0),
+                 SimConfig(bps=bps, bps_table="t"), SimConfig(statutory=False)):  # fmt: skip
         assert step_session(start, one, runs).state.order_requested_qty.tolist() == [10_000]
-    for name, stops in (("provisional_bps", SimConfig(provisional_bps=bps)),
+    for name, stops in (("cost_profile, bps", SimConfig(cost_profile=CostProfilePolicy.BPS,
+                                                        bps=bps)),
                         ("cost_profile, impact_y", SimConfig(cost_profile=realistic,
                                                              impact_y=0.3))):  # fmt: skip
         with pytest.raises(CapabilityError, match=f"layer  config — SimConfig {name}\n"):

@@ -164,7 +164,7 @@ def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketVie
     return cells | {
         "fill_qty": event.qty, "fill_price": event.price, "fill_value_minor": abs(event.cash_minor),
         **dict.fromkeys(("commission_minor", "tax_minor", "spread_cost_minor",
-                         "impact_cost_minor", "other_cost_minor", "provisional_cost_minor"), 0),
+                         "impact_cost_minor", "other_cost_minor", "bps_cost_minor"), 0),
         "cost_unrounded": 0.0, "fill_resolution": "1d",
         "fill_rule": {Phase.OPEN: "open", Phase.CLOSE_FILL: close_rule}[phase],
         "arrival_price": arrival,

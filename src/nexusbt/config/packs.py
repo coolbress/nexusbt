@@ -175,10 +175,6 @@ def _rounding(v: Any) -> bool:
     return v["mode"] in set(RoundingModePolicy) and _num(1, int_=True)(v["unit"])
 
 
-def _bps(v: Any) -> bool:
-    return isinstance(v, dict) and set(v) == {"buy", "sell"} and all(map(_num(0), v.values()))
-
-
 COMPONENTS = ("proceeds", "commission", "tax", "dividend_withholding", "cash_in_lieu", "borrow_fee")
 # section → key → (required, check), the 4.7 pack; a section left out is absent from the pack.
 PACK_SCHEMA: dict[str, dict[str, tuple[bool, Ok]]] = {
@@ -189,8 +185,7 @@ PACK_SCHEMA: dict[str, dict[str, tuple[bool, Ok]]] = {
         "minor_unit": (False, _num(0, int_=True)), "benchmark_hint": (False, _is(str)),
     },
     "price_limits": {"table": (True, _table), "open_tolerance": (True, _num(0, 0.05))},
-    "costs": {"provisional_bps": (False, _bps), "min_half_spread_bps": (True, _num(0)),
-              "table_market_groups": (False, _table)},
+    "costs": {"min_half_spread_bps": (True, _num(0)), "table_market_groups": (False, _table)},
     "tradability": {"unknown_status_before": (True, _match(r"(\d{4}-\d\d-\d\d)?"))},
     "orders": {"lot_size": (True, _num(1, int_=True))},
     "grid":{"tick_table": (False, _table), "base_unit": (False, _num(1e-12))},
