@@ -89,13 +89,12 @@ def test_G15() -> None:  # noqa: N802 - plan T3.4's name
 
 
 def test_G01() -> None:  # noqa: N802 - plan T3.5c's name
-    """G-01: a buy of 990 decided at a close fills at the next session's open. The loop books
-    no cost (#912 Decisions; #841: with no cost setting a run books none, and M1b builds no
-    cost code), and the case holds the provisional 5 bp buy cost of 4,950 won. So a cell no
-    cost reaches is compared as it is, and cash and value as the case's value plus the cost
-    the case has booked by then; when #841 rewrites the case they are plain equalities."""
+    """G-01: a buy of 990 decided at a close fills at the next session's open, under the
+    default cost profile `none`: no cost is booked (#1085 Decisions, 1; ADR 0057), so every
+    cell of the case is a plain equality with the loop's states and events."""
     case = yaml.safe_load((CASES / "G-01.yaml").read_text(encoding="utf-8"))
     settings, placed = case["settings"], case["settings"]["execution"]
+    assert settings["costs"] == {"profile": "none"}  # SimConfig's default
     config = SimConfig(at=ExecutionAtPolicy(placed["at"]), tif=placed["tif"],
                        order_type=OrderTypePolicy(placed["order"]))  # fmt: skip
     weights = {t["decision"]: t["weight"] for t in case["input"]["targets"]}
@@ -111,20 +110,19 @@ def test_G01() -> None:  # noqa: N802 - plan T3.5c's name
             fills = [e for p, e in result.events if p is phase and e.kind == "fill"]
             seen[day, phase.name.lower()] = (result.after[phase], fills, result.value_minor)
         state = result.state
-    cost = 0  # what the case has booked so far and the loop has not
     for row in case["expected"]:
         after, fills, value = seen[row["session"], row["phase"]]
-        cost += row["cost_minor"] or 0
+        assert row["cost_minor"] in (None, 0)
         assert row["order_qty"] in (None, int(after.order_requested_qty[0]))
         if row["fill_qty"] is not None:
             [fill] = fills
             assert (fill.qty, fill.price, -fill.cash_minor) == (
                 row["fill_qty"], row["fill_price"], row["notional_minor"])  # fmt: skip
         assert int(after.qty[0]) == row["qty"]
-        assert after.cash_minor == row["cash_minor"] + cost
-        assert row["value_minor"] in (None, value - cost)
-    assert (len(case["expected"]), cost) == (4, 4_950)
-    # By hand, without the cost: 10,000,000 - 990 x 10,000, and 990 x 10,200 + 100,000.
+        assert after.cash_minor == row["cash_minor"]
+        assert row["value_minor"] in (None, value)
+    assert len(case["expected"]) == 4
+    # By hand: 10,000,000 - 990 x 10,000, and 990 x 10,200 + 100,000.
     assert (state.cash_minor, result.value_minor) == (100_000, 10_198_000)
 
 

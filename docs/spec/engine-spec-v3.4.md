@@ -2787,7 +2787,7 @@ A field the milestone cannot measure yet (no cache before T6.4 and T6.12, no fit
 
 | id | case | id | case |
 |---|---|---|---|
-| G-01 | market buy at the open, provisional costs | G-16 | 2:1 split + pending order and stop price adjustment + fractional-share cash |
+| G-01 | market buy at the open, no cost of the run's own (`none`, #1085) | G-16 | 2:1 split + pending order and stop price adjustment + fractional-share cash |
 | G-02 | limit buy, open below the limit (price O) | G-17 | 1:10 reverse split, fractional-share cash |
 | G-03 | limit through vs touch | G-18 | stock dividend, new shares locked until the pay date |
 | G-04 | stop sell, gap at the open | G-19 | cash dividend, entitlement at the ex-date, cash on the pay date |
