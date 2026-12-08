@@ -1,0 +1,32 @@
+# Golden case G-125 (spec 8.2): Sortino with no downside. Expected values are literals;
+# `check/G-125.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec
+# deviation").
+id: G-125
+description: >-
+  Two series of daily returns. (a) 0.01, 0.00, 0.02: no return is negative, the denominator
+  is 0, and Sortino is "n/a (no downside)", not a number. (b) the same with -0.01 added:
+  target 0, no risk-free rate subtracted, the squared shortfalls averaged over all four
+  observations, so Sortino = 0.005 / 0.005 x sqrt(252) = 15.874508 (15.87 printed), with the
+  label "under one year: 4 sessions" of the volatility row.
+spec: "8.2 G-125; 5.7 rows Sortino, Volatility (the under-one-year label)"
+
+input:
+  a: [0.01, 0.00, 0.02]
+  b: [0.01, 0.00, 0.02, -0.01]
+
+# One row per value, numbers rounded to 6 places.
+#
+# Derivation, by hand (5.7):
+#   (a) min(r, 0) = 0, 0, 0 -> mean of squares 0 -> "n/a (no downside)"
+#   (b) mean = (0.01 + 0 + 0.02 - 0.01) / 4 = 0.005
+#       min(r, 0)^2 = 0, 0, 0, 0.0001; / 4 = 0.000025; sqrt = 0.005
+#       Sortino = 0.005 / 0.005 x sqrt(252) = 15.874508
+#       four returns span under one year -> label "under one year: 4 sessions"
+expected:
+  - {part: a, metric: sortino, value: "n/a (no downside)"}
+  - {part: b, metric: mean, value: 0.005}
+  - {part: b, metric: downside_deviation, value: 0.005}
+  - {part: b, metric: sortino, value: 15.874508}
+  - {part: b, metric: label, value: "under one year: 4 sessions"}

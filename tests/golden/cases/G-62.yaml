@@ -1,0 +1,49 @@
+# Golden case G-62 (spec 8.2): benchmark alignment. Expected values are literals;
+# `check/G-62.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec
+# deviation").
+id: G-62
+description: >-
+  One index as the benchmark, one sleeve, K = 1,000,000, inception at d0. The benchmark is
+  built on the portfolio's own valuation dates d0, d1, d2 (the same date set), its first value
+  is the initial weight x K = 1,000,000 at inception, and the first return of both series is
+  on d1, the next valuation day. Index 1,000, 1,010, 999.9 -> benchmark 1,000,000, 1,010,000,
+  999,900, returns 1% and -1%. Portfolio 1,000,000, 1,020,000, 1,009,800 -> returns 2% and -1%.
+  Excess 1% and 0%, tracking error 0.112250, IR 11.224972.
+spec: "8.2 G-62; 5.7 rows Benchmark, Relative to benchmark"
+
+input:
+  capital: 1000000
+  benchmark_weight: 1
+  index:
+    - {date: d0, value: 1000}
+    - {date: d1, value: 1010}
+    - {date: d2, value: 999.9}
+  portfolio:
+    - {date: d0, nav: 1000000}  # inception
+    - {date: d1, nav: 1020000}
+    - {date: d2, nav: 1009800}
+
+# One row per value, numbers rounded to 6 places.
+#
+# Derivation, by hand (5.7):
+#   benchmark = 1 x 1,000,000 x index / index(d0): 1,000,000, 1,010,000, 999,900
+#   benchmark returns: 1,010,000 / 1,000,000 - 1 = 0.01; 999,900 / 1,010,000 - 1 = -0.01
+#   portfolio returns: 1,020,000 / 1,000,000 - 1 = 0.02; 1,009,800 / 1,020,000 - 1 = -0.01
+#   excess = 0.02 - 0.01 = 0.01; -0.01 - (-0.01) = 0
+#   mean excess 0.005; std (ddof = 1) = sqrt((0.005^2 + 0.005^2) / 1) = 0.0070711
+#   tracking error = 0.0070711 x sqrt(252) = 0.0070711 x 15.874508 = 0.112250
+#   IR = 0.005 x 252 / 0.112250 = 1.26 / 0.112250 = 11.224972
+expected:
+  - {metric: date_set, value: [d0, d1, d2]}
+  - {metric: first_return_date, value: d1}
+  - {metric: benchmark_d0, value: 1000000}
+  - {metric: benchmark_d1, value: 1010000}
+  - {metric: benchmark_d2, value: 999900}
+  - {metric: benchmark_return_d1, value: 0.01}
+  - {metric: benchmark_return_d2, value: -0.01}
+  - {metric: excess_d1, value: 0.01}
+  - {metric: excess_d2, value: 0.0}
+  - {metric: tracking_error, value: 0.11225}
+  - {metric: information_ratio, value: 11.224972}
