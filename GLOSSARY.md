@@ -25,7 +25,7 @@ This file explains in plain words the terms the spec defines in its terms table 
 - **Fallback**: a defined engine behaviour when a profile or column is missing. Always warned (E30) and recorded in the manifest; never hidden.
 - **Edition**: removed 2026-11-27 (#752). It was `strict` (default; only values whose lineage has no vendor input or after-the-fact publication) or `compare` (vendor values included, for comparison); the engine reads no edition, and TDS's `editions` field left with #752's 12e.
 - **Market**: a key of TDS `markets` (for example `KR` = XKRX/KRW, `US` = XNYS/USD). Never hard-coded. A **supported market** has a market rules pack (`resources/markets/<M>.toml`).
-- **Market rules pack**: per-market rules — price limits, tick grid, rounding, provisional costs, settlement and short-sale ban dates, margin seeds. Seeds marked unverified are reported as such.
+- **Market rules pack**: per-market rules — price limits, tick grid, rounding, the spread floor, settlement and short-sale ban dates, margin seeds. Seeds marked unverified are reported as such.
 - **Session**: one trading day of a market calendar. `ts_open` and `ts_close` are the real instants; the date is a label.
 - **Availability time** (`ts_available`): the first UTC instant an observation may be used. A date-only value is known before its market's next session opens and is used from its date's close decision (spec 5.1.4).
 - **Decision time** (`decision_ts`): the instant a decision is taken and recorded; its orders fill only in a session that opens after it.
@@ -75,7 +75,8 @@ This file explains in plain words the terms the spec defines in its terms table 
 - **Money**: integer minor units (KRW 1 won, USD 1 cent), rounded once per entry. The NAV and P&L bridge closes every day.
 - **Entitlement / receivable**: a right created by holding at the ex-date / an entitlement whose amount is known. Cash arrives on the pay date, or on the date the user's declaration gives when there is none (spec 5.6.11).
 - **Terminal value**: what a delisted holding receives — observed-inclusive, observed-exclusive or policy basis — applied once, together with any distribution just before delisting.
-- **Provisional costs**: fixed basis-point costs used until cost tables are verified.
+- **Cost profile** (`[costs] profile`): which costs a run books. `none` (the default) books no commission, spread or impact; `bps` books the user's fixed basis points; `realistic` books verified commission and tax tables with spread and impact (ADR 0057).
+- **Statutory charges** (`[costs] statutory`): charges the law sets for everyone (the KR securities transaction tax, the US Section 31 fee), booked on top of the profile where the engine's dated row is verified; under `realistic` the table's own rows are those charges.
 - **Fill record**: per fill, the decision resolution (`fill_resolution`), the rule (`fill_rule`), decision price and arrival price.
 - **Event truth**: `orders` and `account_events` are the source of truth; every other table is derived from them.
 - **Attribution**: returns split into local, FX and cross terms and into cost components. The exposure table (`exposures.parquet`) is holdings exposure, not segment exposure.

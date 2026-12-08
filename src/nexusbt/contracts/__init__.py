@@ -253,9 +253,9 @@ class UnknownTradabilityPolicy(StrEnum):
 class CostProfilePolicy(StrEnum):
     """`[costs] profile` (5.6.8)."""
 
-    PROVISIONAL = "provisional"
-    REALISTIC = "realistic"
     NONE = "none"
+    BPS = "bps"
+    REALISTIC = "realistic"
 
 
 class TaxesProfilePolicy(StrEnum):
@@ -700,7 +700,6 @@ class CapabilityError(NexusBTError, code="E18"): ...
 class DataAvailabilityError(NexusBTError, code="E19"): ...
 class FxStaleError(NexusBTError, code="E20", kinds=("fail", "warning")): ...
 class StatisticUnavailable(NexusBTError, code="E21", kinds=("notice",)): ...
-class ProvisionalCostWarning(NexusBTError, code="E22", kinds=("warning",)): ...
 class CostTableError(NexusBTError, code="E23"): ...
 class ImpureFunctionWarning(NexusBTError, code="E24", kinds=("warning",)): ...
 class StaleMarkWarning(NexusBTError, code="E25", kinds=("warning",)): ...
@@ -825,8 +824,7 @@ _EXAMPLES: dict[str, tuple[str, str, str, str, str, str, str]] = {
     "E19": ("", "", "the execution session 2020-03-03 for KR is not in snapshot s1 (complete through 2020-03-02)", "market KR, snapshot s1", "orders for a session the data has not reached would guess prices", "run again after the next data refresh", "nexusbt doctor; tds check snap --level full"),  # noqa: E501
     "E20": ("", "USDKRW", "latest USDKRW available at 2020-03-02 is 9 days old", "fx_rates USDKRW", "a stale rate misstates the cash needed", "[fx] max_stale_days_decision = 9 (recorded) or use a snapshot with newer fx_rates", "spec 5.1.5 and 3.11 [fx]; tds check snap --level full"),  # noqa: E501
     "E21": ("", "DSR", "DSR n/a (12 sessions)", "series returns of run r1 (T = 12, needs 30)", "the statistic needs more observations", "run longer than 30 sessions or add candidates to the study", "spec 6.3"),  # noqa: E501
-    "E22": ("", "costs", "costs are provisional fixed bps (KR buy 5/sell 25, US 5/5)", "[costs] profile", "real costs depend on a verified table", "[costs] profile='realistic' after the cost table is verified", "spec 5.6.8"),  # noqa: E501
-    "E23": ("", "costs", "the cost table has no rows for (KR, 2001, sell, tax)", "costs/*.csv", "realistic costs need every component", "use provisional, or add verified rows to costs/*.csv", "spec 5.6.8"),  # noqa: E501
+    "E23": ("", "costs", "the cost table has no rows for (KR, 2001, sell, tax)", "costs/*.csv", "realistic costs need every component", "use bps(), or add verified rows to costs/*.csv", "spec 5.6.8"),  # noqa: E501
     "E24": ("strategy.py:20", "my_score", "my_score reads global 'weights'; the engine cannot check what it contains", "function my_score", "a hidden input breaks reruns and checks", "pass weights as nx.param(...)", "spec 3.7"),  # noqa: E501
     "E25": ("", "A1", "A1 is valued at a price 25 sessions old", "instrument A1, 2020-02-01 → 2020-03-02", "the mark may be far from a tradable price", "exclude A1 from the universe, or check trading_status for A1 with tds check (the mark is the last valid close, 5.6.3)", "spec 5.6.3; tds check snap --level full"),  # noqa: E501
     "E26": ("", "book b1", "orders for decision d1 already exist in book b1 (state version 4); showing them", "book b1", "the same orders must not be sent twice", "nothing to do; the existing batch is shown, not sent again", "spec 5.9.6"),  # noqa: E501
@@ -878,7 +876,6 @@ _EXAMPLE_LAYERS: dict[str, str] = {
     "E19": f"data — {_data('calendar_sessions', 'session_date')}",
     "E20": f"data — {_data('fx_rates', 'ts_available')}",
     "E21": "data — run r1 / series returns / T = 12 (needs 30)",
-    "E22": "config — nexusbt.toml [costs] profile = 'provisional'",
     "E23": "config — nexusbt.toml [costs] profile = 'realistic'",
     "E24": "your code — strategy.py:20 in my_score", "E25": f"data — {_data('bars', 'close')}",
     "E26": "config — argument book='b1'",

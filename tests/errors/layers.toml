@@ -20,7 +20,6 @@ E18 = { outside_v1 = "config", not_in_snapshot = "data" }
 E19 = "data"
 E20 = "data"
 E21 = "data"
-E22 = "config"
 E23 = "config"
 E24 = "your code"
 E25 = "data"

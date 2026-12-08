@@ -142,7 +142,7 @@ def test_manifest_holds_resolved_value_and_place(toml: Any) -> None:
     assert found["config"]["benchmarks.KR"] == {"value": "auto", "place": "default"}
 
     # Decision 12: what the market's rules pack gives
-    for key in ("account.initial_margin", "costs.provisional_bps", "rounding.KR"):
+    for key in ("account.initial_margin", "costs.min_half_spread_bps", "rounding.KR"):
         assert found["config"][key] == {"value": "<rules pack>", "place": "default"}
 
 

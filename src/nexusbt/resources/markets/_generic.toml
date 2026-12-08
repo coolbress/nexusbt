@@ -7,7 +7,7 @@ calendar_ids = []   # any calendar; currency and minor_unit come from the snapsh
 
 # no [price_limits]: no price limits
 
-[costs]   # no provisional_bps: [costs.provisional_bps] <MARKET> is required
+[costs]
 min_half_spread_bps = 5
 
 [grid]   # no tick_table, no base_unit: the currency's minor unit is the grid (F-15)

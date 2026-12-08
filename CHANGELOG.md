@@ -54,8 +54,19 @@ versions follow [Semantic Versioning](https://semver.org/).
   (`ConfigError`, E16), where before it was taken, ignored, and gave the term a graph hash of
   its own (#638). Code that writes another value gets E16: write `dtype="float64"` or leave
   `dtype` out; the graph hash of either is as before.
+- A run books no commission, spread or impact unless costs are set (#1085, ADR 0057):
+  `[costs] profile` defaults to `none`. The profile `provisional` is renamed `bps` and the
+  packs hold no number for it: `[costs.provisional_bps] <MARKET>` becomes `[costs.bps]
+  <MARKET>`, required for each market of the run under `bps` (E16 before the run), and
+  `[costs] provisional_table` becomes `bps_table`. The cost component `provisional` is `bps`:
+  the columns `orders.provisional_cost_minor` and `daily.cost_provisional` are
+  `bps_cost_minor` and `cost_bps`. The new `[costs] statutory` (default `true`, `false` under
+  `preset="zipline"`) books the verified statutory charges; no shipped row is verified yet.
+  A file that names a `provisional` key gets E16.
 
 ### Removed
+- `ProvisionalCostWarning` (E22), with the `provisional` profile (#1085); the number is not
+  reused.
 - `nx.Panel`, `nx.Label` and `nexusbt.pipeline.Fund`, the config tables `[panels]` and
   `[fund]`, and the reading of `dictionary/columns`' `is_label` (#752). A `nexusbt.toml`
   that still has `[panels]` or `[fund]` is refused (E16); remove the table. A package's

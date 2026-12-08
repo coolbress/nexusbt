@@ -354,9 +354,10 @@ SCHEMA: dict[str, dict[str, tuple[Any, Check]]] = {
         "cost_reserve_bps": (0.0, num(0, 500)), "intraday_proceeds": fixed("next_phase"),
     },
     "costs": {
-        "profile": policy(CostProfilePolicy.PROVISIONAL), "table": ("default", STR),
-        "sensitivity": ([0, 1, 2], list_of(ANY)), "provisional_table": (None, STR),
-        "provisional_bps": (PACK, per_market(whole(fields(buy=GE0, sell=GE0), "buy", "sell"))),
+        "profile": policy(CostProfilePolicy.NONE), "statutory": (True, BOOL),
+        "table": ("default", STR), "sensitivity": ([0, 1, 2], list_of(ANY)),
+        "bps": (None, per_market(whole(fields(buy=GE0, sell=GE0), "buy", "sell"))),
+        "bps_table": (None, STR),
         "impact_y": (0.5, GE0),
         "impact_a2": (0.5, num(0, 2, gt=True)), "impact_a3": (1.0, num(0, 2, gt=True)),
         "min_half_spread_bps": (PACK, per_market(GE0)), "max_half_spread_bps": (200, GE0),
@@ -592,6 +593,24 @@ def _iso(value: Any) -> Any:
 
 def _per_market(value: Any, market: str, default: Any = None) -> Any:
     return value.get(market, default) if isinstance(value, dict) else getattr(value, "value", value)
+
+
+def check_bps(config: Config, markets: Sequence[str]) -> None:
+    """`bps` without a table and with no value for a market of the run is E16 before the run,
+    once the run's markets are known: the engine holds no cost number of its own (#1085
+    Decisions, 11; ADR 0057)."""
+    costs = config.values["costs"]
+    if costs["profile"] != CostProfilePolicy.BPS or costs["bps_table"] is not None:
+        return
+    missing = [x for x in markets if x not in (costs["bps"] or {})]
+    if missing:
+        what = f"[costs] profile = 'bps' has no [costs.bps] value for {', '.join(missing)}"
+        fix = f"add [costs.bps] {missing[0]} = {{buy = <bp>, sell = <bp>}}, or set bps_table"
+        why = "the engine holds no cost numbers of its own"
+        places = config.given.get("costs.bps", ())
+        at = places[-1][0] if places else Place.FILE  # the place errors name, as `_sleeve`'s
+        code = _Code() if at is Place.FILE else _Code({"costs": {"bps": costs["bps"]}}, at)
+        _raise(what, "[costs] bps", fix, why, value=costs["bps"], code=code)
 
 
 def check_long_short(config: Config, market: str, long_weight: float, short_weight: float) -> None:

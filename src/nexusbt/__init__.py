@@ -79,7 +79,6 @@ from nexusbt.contracts import Param as Param
 from nexusbt.contracts import PayDateEstimatedWarning as PayDateEstimatedWarning
 from nexusbt.contracts import PretrainedLeakError as PretrainedLeakError
 from nexusbt.contracts import PretrainedOverlapWarning as PretrainedOverlapWarning
-from nexusbt.contracts import ProvisionalCostWarning as ProvisionalCostWarning
 from nexusbt.contracts import ReconcileMismatch as ReconcileMismatch
 from nexusbt.contracts import ReplayError as ReplayError
 from nexusbt.contracts import SegmentNotice as SegmentNotice

@@ -41,6 +41,7 @@ ZIPLINE: Mapping[str, Any] = {
     "execution.band_mode": BandModePolicy.EDGE,
     "settlement.model": "immediate",
     "costs.profile": "per_share(0.001)",  # charged from T3.8
+    "costs.statutory": False,  # zipline books no statutory charge (#1085 Decisions, 5)
     "costs.sensitivity": [],
     "delisting.scenarios": False,
     "delisting.policy": DelistingPolicy.LAST_PRICE,  # its own value (#924 Decisions, 2)
