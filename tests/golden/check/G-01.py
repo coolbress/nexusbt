@@ -1,4 +1,4 @@
-"""G-01 by arithmetic only (spec 8.2): market buy at the open, provisional costs.
+"""G-01 by arithmetic only (spec 8.2): market buy at the open, no cost of the run's own.
 
 Run it: `uv run python tests/golden/check/G-01.py` prints one row per session and phase.
 No loops, classes or engine imports (`tests/golden/test_handcalc_self.py`). Exact decimals,
@@ -11,7 +11,6 @@ from typing import Any
 
 CAPITAL = 10_000_000  # won, minor unit 1
 WEIGHT = Decimal("0.99")
-BUY_BPS = 5
 CLOSE_0102, OPEN_0103, CLOSE_0103, CLOSE_0106 = 10_000, 10_000, 10_100, 10_200
 
 
@@ -25,9 +24,10 @@ def floor(x: Decimal) -> int:
 
 # 2020-01-02 close decision (5.6.7): V is the cash, T = floor_lot(w x V / P), lot 1.
 target = floor(WEIGHT * CAPITAL / CLOSE_0102)
-# 2020-01-03 open (5.6.4, 5.6.8): the fill amount and the provisional cost, each rounded once.
+# 2020-01-03 open (5.6.4): the fill amount, rounded once. 5.6.8 under the default profile
+# `none`: no commission, spread or impact, and a buy pays no statutory charge (#1085, ADR 0057).
 notional = half_up(Decimal(target * OPEN_0103))
-cost = half_up(Decimal(notional) * BUY_BPS / 10_000)
+cost = 0
 assert notional + cost <= CAPITAL, "G-01 is not a cash-shortfall case (that is G-12)"
 cash = CAPITAL - notional - cost
 # close_mark (5.6.3 (6)): holding x raw close + cash.
