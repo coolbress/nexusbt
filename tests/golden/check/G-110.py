@@ -34,8 +34,17 @@ b_mdd = min(B0 / B0 - 1, B1 / max(B0, B1) - 1, B2 / max(B0, B1, B2) - 1)
 b_calmar = calmar((B2 / B0) ** (365.25 / days) - 1, b_mdd)
 
 # select="calmar" (6.3a): an n/a ranks below every finite value.
+# The key is the rank alone, highest Calmar first; the parts' names never break a tie.
 CALMAR = {"b": b_calmar, "a": a_calmar}
-order = sorted(CALMAR, key=lambda part: (isinstance(CALMAR[part], str), part))
+
+
+def rank(part: str) -> tuple[int, float]:
+    value = CALMAR[part]
+    return (1, 0.0) if isinstance(value, str) else (0, -value)
+
+
+order = sorted(CALMAR, key=rank)
+assert order != sorted(CALMAR, key=lambda part: -rank(part)[0]), "n/a first gives b, a"
 
 
 def row(part: str, metric: str, value: Any) -> dict[str, Any]:
