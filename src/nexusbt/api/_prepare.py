@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from nexusbt.accounting._state import round_minor
 from nexusbt.api import _inputs, _knobs, _pipeline, _record, _rerun
-from nexusbt.config import DEFAULTS, Each, _Code, _load_layers, _sleeves
+from nexusbt.config import DEFAULTS, Each, _Code, _load_layers, _sleeves, check_bps
 from nexusbt.config._places import Place, plain
 from nexusbt.config.packs import load_pack
 from nexusbt.contracts import SnapshotError
@@ -165,6 +165,7 @@ def prepare(
     layers = [(place, given), *([(place, also)] if also else [])]
     config, opened, markets = _settings(strategy, layers)
     market = markets[0]
+    check_bps(config, markets)  # E16 first: a setting to fix, before what this version lacks
     knobs = _knobs.loop_knobs(config, market)
     outside = []
     if len(markets) > 1:

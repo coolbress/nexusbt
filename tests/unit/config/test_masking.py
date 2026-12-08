@@ -54,7 +54,7 @@ def test_the_seven_path_keys_show_only_a_default_or_empty_value(
     # written out, so a key dropped from PATHS fails here; without a path's shape, since a
     # folder's name can be a person's. `data.root` has to be a folder that is there
     seven = ("data.root", "data.path", "runs.dir", "live.book_dir", "live.orders_dir",
-             "costs.table", "costs.provisional_table")  # fmt: skip
+             "costs.table", "costs.bps_table")  # fmt: skip
     assert set(seven) == PATHS
     (tmp_path / "someone").mkdir()
     (tmp_path / "someone" / "LATEST").write_text("one", encoding="utf-8")

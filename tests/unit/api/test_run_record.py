@@ -150,10 +150,10 @@ def test_a_literal_decimal_ratio_is_recorded_in_the_policies(
 def test_no_field_of_the_manifest_shows_a_path(tmp_path: Path, table: str) -> None:
     """A knob's or a parameter's value is masked as `config` masks it (#919 Decisions, 11
     and 15): the table of a path key whatever its shape."""
-    text = f'[costs]\nprofile = "none"\nprovisional_table = "{table}"\n'
+    text = f'[costs]\nprofile = "none"\nbps_table = "{table}"\n'
     config = configured(tmp_path, text)
-    sim = _record.sim_config(SimConfig(provisional_table=table), config, "KR")
-    assert sim["provisional_table"] == "<local path>"
+    sim = _record.sim_config(SimConfig(bps_table=table), config, "KR")
+    assert sim["bps_table"] == "<local path>"
     got = _record.manifest_fields(config, sim, "KR", {"file": "~/mine.csv", "n": 3}, None)
     assert got["params"] == {"file": "<local path>", "n": 3}
     written = json.dumps(got)
