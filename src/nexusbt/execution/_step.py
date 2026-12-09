@@ -103,9 +103,15 @@ def fill_order(side: I8, purpose: I8, instrument_idx: I32) -> I64:
 
 #: No cost: one component of 0 bp, which every candidate reads.
 NO_COST: F64 = np.zeros((1, 1))
+#: No commission (0 bp, a minimum of 0), no impact (a coefficient of 0, so no ADV is read) and
+#: nothing filled before in the session: one value every candidate reads.
+NO_COMMISSION: F64 = np.zeros((1, 2))
+NO_IMPACT: F64 = np.zeros(1)
+NO_ADV: F64 = np.full(1, np.nan)
+NONE_BEFORE: I64 = np.zeros(1, np.int64)
 
 
-def ahead(qty: I64, instrument_idx: I32) -> I64:
+def _ahead(qty: I64, instrument_idx: I32) -> I64:
     """Per candidate, the quantity of the candidates of its instrument before it in the given
     order: what one allocation step has already put on that instrument and side, which its
     `Q_before` adds to the session's (5.6.7, accumulating)."""
@@ -117,8 +123,8 @@ def ahead(qty: I64, instrument_idx: I32) -> I64:
 
 
 def need(qty: I64, price: F64, minor_unit: int, cost_bps: F64 = NO_COST, *,
-         commission: F64 | None = None, impact: F64 | None = None, adv: F64 | None = None,
-         a2: float = 0.5, q_before: I64 | None = None) -> I64:  # fmt: skip
+         commission: F64 = NO_COMMISSION, impact: F64 = NO_IMPACT, adv: F64 = NO_ADV,
+         a2: float = 0.5, q_before: I64 = NONE_BEFORE) -> I64:  # fmt: skip
     """`need_i(q) = round_minor(q x O_i) + sum_c round_minor(cost_ic(q))` in minor units, each
     an entry rounded once as the fill books it (5.6.7, 5.6.1); `cost_bps` holds a row per
     candidate (or one row for all) and a column per component of 5.6.8 proportional to the
@@ -129,41 +135,45 @@ def need(qty: I64, price: F64, minor_unit: int, cost_bps: F64 = NO_COST, *,
     `max(minimum, N x bp / 1e4)`; `impact`, per candidate `κ P Y sigma^a3` in the currency's unit,
     times `Q_after (Q_after / ADV)^a2 - Q_before (Q_before / ADV)^a2` with `adv` and `a2`, and
     `q_before` the quantity the session has already filled of that instrument and side (5.6.8,
-    #311; 0 where not given)."""
+    #311). Each takes a row per candidate or one for all; the defaults charge nothing."""
+    n = len(qty)
     read: F64 = np.where(qty > 0, price, 0.0)
     amount: F64 = qty * read * 10.0**minor_unit
     costs: I64 = _state.round_minor(amount[:, None] * cost_bps / 1e4).sum(axis=1)
-    if commission is not None:
-        charged = np.maximum(commission[:, 1] * 10.0**minor_unit, amount * commission[:, 0] / 1e4)
-        costs = costs + _state.round_minor(np.where(qty > 0, charged, 0.0))
-    if impact is not None:
-        if adv is None or not (adv[qty > 0] > 0).all():  # NaN is not above 0
+    charged = np.maximum(commission[:, 1] * 10.0**minor_unit, amount * commission[:, 0] / 1e4)
+    costs = costs + _state.round_minor(np.where(qty > 0, charged, 0.0))
+    coefficient = np.broadcast_to(impact, n)
+    moving = (qty > 0) & (coefficient != 0)
+    if moving.any():
+        days = np.broadcast_to(adv, n)
+        if not (days[moving] > 0).all():  # NaN is not above 0
             raise AssertionError("an impact without a positive ADV to read it against")
-        start = np.zeros(len(qty)) if q_before is None else q_before.astype(np.float64)
+        safe = np.where(moving, days, 1.0)
+        start = np.broadcast_to(q_before, n).astype(np.float64)
         after = start + qty
-        moved = after * (after / adv) ** a2 - start * (start / adv) ** a2
-        paid = np.where(qty > 0, impact * moved, 0.0) * 10.0**minor_unit
+        moved = after * (after / safe) ** a2 - start * (start / safe) ** a2
+        paid = np.where(moving, coefficient * moved, 0.0) * 10.0**minor_unit
         costs = costs + _state.round_minor(paid)
     return _state.round_minor(amount) + costs
 
 
 def allocate(fillable_qty: I64, price: F64, lot: I64, instrument_idx: I32, cash_minor: int,
-             minor_unit: int, cost_bps: F64 = NO_COST, *, commission: F64 | None = None,
-             impact: F64 | None = None, adv: F64 | None = None, a2: float = 0.5,
-             q_before: I64 | None = None) -> I64:  # fmt: skip
+             minor_unit: int, cost_bps: F64 = NO_COST, *, commission: F64 = NO_COMMISSION,
+             impact: F64 = NO_IMPACT, adv: F64 = NO_ADV, a2: float = 0.5,
+             q_before: I64 = NONE_BEFORE) -> I64:  # fmt: skip
     """5.6.7's buy cash allocation, per buy candidate (its fillable quantity `f_i`, its fill
     price and its lot): (1) `k = min(1, cash / sum need_i(f_i))` and `q_i = floor_lot(k x f_i)`;
     (2) while `sum need_i(q_i)` is above the cash, the candidate with the highest fill ratio
     `q_i / f_i`, the lowest instrument on a tie, gives up one lot. The cash left is not spent
     on another share. The costs are `need`'s; a candidate's `Q_before` is the session's
-    (`q_before`) and the quantities of the candidates of its instrument before it (`ahead`),
+    (`q_before`) and the quantities of the candidates of its instrument before it (`_ahead`),
     so splitting an order does not lower the total. It ends: each turn takes a lot away, and
     no share needs no cash; cash below 0 buys nothing."""
     cash = max(cash_minor, 0)
-    session = np.zeros(len(fillable_qty), np.int64) if q_before is None else q_before
+    session = np.broadcast_to(q_before, len(fillable_qty))
 
     def total(qty: I64) -> int:
-        start = session + ahead(qty, instrument_idx)
+        start = session + _ahead(qty, instrument_idx)
         return int(need(qty, price, minor_unit, cost_bps, commission=commission, impact=impact,
                         adv=adv, a2=a2, q_before=start).sum())  # fmt: skip
 

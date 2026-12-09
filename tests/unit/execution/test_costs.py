@@ -391,7 +391,7 @@ def test_allocation_reads_the_session_q_before() -> None:
     whole = int(_step.need(np.array([900]), price, 0, **kw)[0])
     split, pair = np.array([400, 500]), np.zeros(2, np.int32)
     both: dict[str, Any] = {"impact": np.full(2, 10.0), "adv": np.full(2, 10_000.0)}
-    two = _step.need(split, two_prices, 0, q_before=_step.ahead(split, pair), **both)
+    two = _step.need(split, two_prices, 0, q_before=np.array([0, 400]), **both)  # 500 after 400
     assert int(two.sum()) == whole == 900_000 + 2_700  # 10 x 900 x 0.3
     # The allocation does the same: two candidates of 450 of one instrument, with the cash
     # that 450 + 450 would need each at `Q_before` 0 (10 x 450 x sqrt(0.045) = 954.6, 955
@@ -400,7 +400,7 @@ def test_allocation_reads_the_session_q_before() -> None:
     cash = int(_step.need(halves, two_prices, 0, **both).sum())
     assert cash == 901_910
     got = _step.allocate(halves, two_prices, np.ones(2, np.int64), pair, cash, 0, **both)
-    paid = _step.need(got, two_prices, 0, q_before=_step.ahead(got, pair), **both)
+    paid = _step.need(got, two_prices, 0, q_before=np.array([0, int(got[0])]), **both)
     assert int(got.sum()) < 900
     assert int(paid.sum()) <= cash
 
