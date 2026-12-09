@@ -291,6 +291,8 @@ SIZING_RISK = (
     "G-81",  # vol_target's k from four terms; the fourth keeps a short sale from being blocked
     "G-82",  # group_caps: a sector of 0.75 cut by 2/3 to 0.166667 a name; <unknown> group counted
     "G-83",  # stop_risk: 1% over 5% = 0.2, capped at 0.1; twelve names scaled to 0.083333
+    "G-84",  # drawdown_brake: braked at DD 0.227273, back by the shadow index at DDs 0.090909
+    "G-85",  # regime: off 0.3 -> 0.075 a name, cash 0.70; unknown with on_unknown="on": unchanged
 )
 
 

@@ -1,0 +1,58 @@
+# Golden case G-84 (spec 8.2): the drawdown brake's round trip and the shadow index. Expected
+# values are literals; `check/G-84.py` reaches them by arithmetic only (and prints them as a
+# table), and `tests/golden/test_handcalc_self.py` compares the two. An implementation pull
+# request does not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens
+# the golden ticket ("spec deviation").
+id: G-84
+description: >-
+  `drawdown_brake(off=0.20, on=0.10)`, six decisions with decision NAV 100, 110, 95, 85, then
+  85 and 85 (the book is in cash while braked). (a) At the fourth decision DD = 1 - 85/110 =
+  0.227273 >= 0.20: braked, m = 0, the book is sold at the next open. The shadow index runs 100,
+  110, 95, 85, 92, 100: at the fifth DDs = 1 - 92/110 = 0.163636 > 0.10, so m = 0 continues; at
+  the sixth DDs = 1 - 100/110 = 0.090909 <= 0.10, so m = 1 and the NAV peak is reset to 85.
+  Two decisions with m = 0, one round trip. (b) A name C holding 0.5 of the shadow is delisted
+  between the fourth and fifth decisions, its terminal return -1 disclosed after the fourth: the
+  shadow's return that session is 0.5 x (-1) with the other 0.5 unchanged, S = 85 x 0.5 = 42.5,
+  and DDs at the fifth decision is 1 - 42.5/110 = 0.613636, so m = 0 continues (with the missing
+  value read as 0 the shadow would go 85 to 92 and look like a recovery). If the terminal value
+  is disclosed only after the fifth decision, that decision uses 0 and counts 1 missing value
+  and the loss is applied at the first decision after the disclosure, the sixth. 8.2 gives no
+  shadow value for that variant (its "85 to 92" is the path of (a)), so its shadow and DDs
+  cells are empty; m stays 0 because the brake is on.
+spec: "8.2 G-84; 5.5.2a `drawdown_brake` (NAV drawdown, shadow index S, `DDs`, the NAV peak reset at re-entry, delisting inside the shadow, INV-01)"
+
+# The shadow's values 92 and 100 at the fifth and sixth decisions are 8.2's, with zero costs
+# (equal to the NAV before the brake). 8.2's (b) does not give the sixth decision's values.
+input:
+  off: 0.20
+  on: 0.10
+  nav: [100, 110, 95, 85, 85, 85]
+  shadow: [100, 110, 95, 85, 92, 100]
+  part_b: {c_weight: 0.5, terminal_return: -1, other_weight: 0.5, other_return: 0}
+
+# One row per decision. `peak` = P_d, the highest NAV up to the decision; `dd` = 1 - V/P;
+# `dds` = 1 - S / its highest; `state` after the decision's evaluation; `peak_after` the NAV
+# peak the next decision starts from (reset to the NAV at re-entry); `missing_count` the missing
+# terminal values counted at the decision; `applied_at` the decision at which a loss not known
+# at its own decision is applied.
+#
+# Derivation, by hand (5.5.2a), off 0.20, on 0.10:
+#   1: NAV 100, S 100 -> DD 0, normal, m 1
+#   2: 110 -> peak 110, DD 0, normal, m 1
+#   3: 95 -> DD = 1 - 95/110 = 0.136364 < 0.20, normal, m 1
+#   4: 85 -> DD = 1 - 85/110 = 0.227273 >= 0.20 -> braked, m 0; NAV stays 85 (cash)
+#   5: S = 92, DDs = 1 - 92/110 = 0.163636 > 0.10 -> still braked, m 0
+#   6: S = 100, DDs = 1 - 100/110 = 0.090909 <= 0.10 -> normal, m 1, peak_after = 85
+#   m = 0 at decisions 4 and 5: 2 decisions; one round trip
+#   (b) S5 = 85 x (1 + 0.5 x (-1) + 0.5 x 0) = 42.5; DDs = 1 - 42.5/110 = 0.613636 -> m 0
+#   (b, late) the missing return counted as 0 and 1 missing value; the brake is on -> m 0;
+#   the loss is applied at decision 6; no shadow value is given, so none is written
+expected:
+  - {part: a, decision: 1, nav: 100.0, shadow: 100.0, peak: 100.0, dd: 0.0, dds: 0.0, state: normal, m: 1, peak_after: 100.0, missing_count: 0, applied_at: null}
+  - {part: a, decision: 2, nav: 110.0, shadow: 110.0, peak: 110.0, dd: 0.0, dds: 0.0, state: normal, m: 1, peak_after: 110.0, missing_count: 0, applied_at: null}
+  - {part: a, decision: 3, nav: 95.0, shadow: 95.0, peak: 110.0, dd: 0.136364, dds: 0.136364, state: normal, m: 1, peak_after: 110.0, missing_count: 0, applied_at: null}
+  - {part: a, decision: 4, nav: 85.0, shadow: 85.0, peak: 110.0, dd: 0.227273, dds: 0.227273, state: braked, m: 0, peak_after: 110.0, missing_count: 0, applied_at: null}
+  - {part: a, decision: 5, nav: 85.0, shadow: 92.0, peak: 110.0, dd: 0.227273, dds: 0.163636, state: braked, m: 0, peak_after: 110.0, missing_count: 0, applied_at: null}
+  - {part: a, decision: 6, nav: 85.0, shadow: 100.0, peak: 110.0, dd: 0.227273, dds: 0.090909, state: normal, m: 1, peak_after: 85.0, missing_count: 0, applied_at: null}
+  - {part: b, decision: 5, nav: 85.0, shadow: 42.5, peak: 110.0, dd: 0.227273, dds: 0.613636, state: braked, m: 0, peak_after: 110.0, missing_count: 0, applied_at: null}
+  - {part: b_late, decision: 5, nav: 85.0, shadow: null, peak: 110.0, dd: 0.227273, dds: null, state: braked, m: 0, peak_after: 110.0, missing_count: 1, applied_at: 6}
