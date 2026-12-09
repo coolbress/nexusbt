@@ -305,6 +305,15 @@ def test_adv_brings_a_split_to_the_sessions_units() -> None:
     unknown = {**split, "share_factor": None, "ratio_new_per_old": None, "ratio_num": None,
                "ratio_den": None}  # fmt: skip
     assert _adv_of(volume, [TRADED] * 21, 20, (unknown,)) == (2_000.0, 5)
+    # A cash dividend in the window changes no share count (5.3.4: volume takes the
+    # `split_and_total` events only): the volumes stay as they were.
+    dividend = {"event_id": "D", "instrument_id": "X", "kind": "cash_dividend",
+                "ts_effective": day, "ts_announced": day - dt.timedelta(days=30),
+                "ts_terms_available": day - dt.timedelta(days=30), "status": "effective",
+                "revision_of": None, "cash_per_share": 10.0, "ratio_num": None,
+                "ratio_den": None, "pay_date": day.date(), "pay_date_status": None,
+                "currency": None, "gross_or_net": None}  # fmt: skip
+    assert _adv_of(volume, [TRADED] * 21, 20, (dividend,)) == (1_250.0, 20)
 
 
 def test_market_view_holds_the_adv_window_before_the_run(tmp_path: Path) -> None:
