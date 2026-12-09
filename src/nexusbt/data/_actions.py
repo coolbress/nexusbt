@@ -6,7 +6,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pyarrow as pa
@@ -22,16 +22,40 @@ if TYPE_CHECKING:
     from nexusbt_tds.manifest import Manifest
 
 
-def resolved_actions(manifest: Manifest, market: str, cutoff: object) -> ResolvedActions:
+class ActionRows:
+    """The rows of one package's `corporate_actions`, per market, read from the files once
+    and kept (#621): a package's files do not change after it is opened, so each cutoff
+    resolves the same rows it would have read again."""
+
+    def __init__(self, manifest: Manifest) -> None:
+        self._manifest = manifest
+        self._tables: tuple[pa.Table, pa.Table] | Literal[False] | None = False  # False: unread
+        self._by_market: dict[str, pa.Table] = {}
+
+    def of(self, market: str) -> pa.Table | None:
+        """`market`'s events with the package's pay-date declaration applied (analysis);
+        None where the package has no `corporate_actions` or no `instruments`."""
+        if self._tables is False:
+            events = _rows(self._manifest, dataset(self._manifest.data, "corporate_actions"))
+            instruments = _rows(self._manifest, dataset(self._manifest.data, "instruments"))
+            self._tables = None if events is None or instruments is None else (events, instruments)
+        if self._tables is None:
+            return None
+        if market not in self._by_market:
+            events, instruments = self._tables
+            ids = instruments.filter(pc.equal(instruments["market"], market))[ID]
+            self._by_market[market] = with_declared_pay_dates(
+                self._manifest, events.filter(pc.is_in(events[ID], ids)), analysis=True
+            )
+        return self._by_market[market]
+
+
+def resolved_actions(rows: ActionRows, market: str, cutoff: object) -> ResolvedActions:
     """The chains of `market`'s instruments at `cutoff`: an aware datetime, a numpy
     `datetime64` in UTC (as `Calendar.ready`), or None for the whole package (+inf)."""
-    events = _rows(manifest, dataset(manifest.data, "corporate_actions"))
-    instruments = _rows(manifest, dataset(manifest.data, "instruments"))
-    if events is None or instruments is None:
+    mine = rows.of(market)
+    if mine is None:
         return ResolvedActions({})
-    ids = instruments.filter(pc.equal(instruments["market"], market))[ID]
-    mine = with_declared_pay_dates(manifest, events.filter(pc.is_in(events[ID], ids)),
-                                   analysis=True)  # fmt: skip
     return ResolvedActions(resolve(mine, _at(cutoff)).chains)
 
 
