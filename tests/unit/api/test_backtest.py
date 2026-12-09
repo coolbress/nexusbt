@@ -1072,17 +1072,15 @@ def test_headline_assumed_names_the_order_settlement_and_dividends(
 
 def test_fill_cap_place_reads_the_assumption_sentence(week: tuple[str, str]) -> None:
     """3.9 rule 5 and 5.6.6 (#1087 Decisions, 2): under the default cap, the headline's
-    `assumed` names it in 3.9's example form, and the details' `assumptions` prints 5.6.6's
-    sentence, once, in the fill cap's place, after the settlement and before what the data
-    added; `no fill cap` is gone from both."""
+    `assumed` and the details' `assumptions` print the session form of 3.9's templates, the
+    details' once, in the fill cap's place, after the settlement and before what the data
+    added; 5.6.6's whole sentence is the manifest's, and `no fill cap` is gone from both."""
     head, details = week
-    assert places(head)["assumed"].endswith("· fill qty capped by realized session volume"
-                                            " (ex-post)")  # fmt: skip
+    said = "fill qty capped by realized session volume (ex-post)"
+    assert places(head)["assumed"].endswith(f"· {said}")
     (line,) = lined(details, "assumptions")
-    sentence = ("fill quantity capped by realized session volume (ex-post bound); full-session"
-                " volume used for open fills")  # fmt: skip
-    assert f" · immediate settlement · {sentence} · gross " in line
-    assert line.count(sentence) == 1
+    assert f" · immediate settlement · {said} · gross " in line
+    assert line.count("capped by") == 1
     assert "no fill cap" not in head + details
 
 

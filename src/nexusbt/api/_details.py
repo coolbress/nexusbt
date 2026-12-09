@@ -125,7 +125,7 @@ def _assumptions(manifest: Mapping[str, Any]) -> str:
     cash = "cash earns 0%" if not rate else f"cash {_later('cash')}"
     tax = "pre-tax" if manifest["config"]["taxes.profile"]["value"] == "none" else "taxes booked"
     withheld = withholding_said(dict.fromkeys(manifest["markets"], sim["withholding"]))
-    own = [cash, withheld, tax, "immediate settlement", fill_cap_said(sim)]
+    own = [cash, withheld, tax, "immediate settlement", fill_cap_said(sim, short=True)]
     gross = f"gross {_later('gross')}"
     said = manifest["assumptions"]
     # a preset run's cash sentence is not among `_OWN`, so it prints here (#923 Decision 2);

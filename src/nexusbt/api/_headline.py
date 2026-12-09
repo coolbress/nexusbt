@@ -47,9 +47,9 @@ OWN_NONE = "own costs not set"
 #: 5.6.11's header sentence of a run with 0 withholding in every market.
 WITHHELD_NONE = "dividends pre-withholding"
 #: The fill cap's place (3.9 rule 5): 5.6.6's assumption sentence under the default cap, the
-#: manifest's and the details', and the headline's name for it, the form 3.9's example
-#: prints; `no fill cap` where no cap acts (#901), the `zipline` preset's run, whose same-bar
-#: cap is not built (#1087 Decisions, 9).
+#: manifest's, and the session form of 3.9's templates for it, which the headline's `assumed`
+#: and the details' `assumptions` print; `no fill cap` where no cap acts (#901), the
+#: `zipline` preset's run, whose same-bar cap is not built (#1087 Decisions, 9).
 FILL_CAP = ("fill quantity capped by realized session volume (ex-post bound); full-session"
             " volume used for open fills")  # fmt: skip
 FILL_CAP_SHORT = "fill qty capped by realized session volume (ex-post)"
@@ -223,7 +223,7 @@ def withholding_said(rates: Mapping[str, Any]) -> str:
 def fill_cap_said(sim: Mapping[str, Any], *, short: bool = False) -> str:
     """The fill cap's place: 5.6.6's sentence where the default cap acts
     (`capacity_basis = lagged_adv`, `volume_cap = "session"`, the only mode built; #1087
-    Decisions, 2), the headline's `short` name of it; else `no fill cap`."""
+    Decisions, 2), or `short` the first screen's form of it (3.9); else `no fill cap`."""
     if sim["capacity_basis"] != "lagged_adv":
         return NO_FILL_CAP
     return FILL_CAP_SHORT if short else FILL_CAP
