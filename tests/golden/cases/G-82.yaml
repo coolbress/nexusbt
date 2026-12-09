@@ -1,0 +1,39 @@
+# Golden case G-82 (spec 8.2): `group_caps`. Expected values are literals; `check/G-82.py`
+# reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py` compares the two. An
+# implementation pull request does not change this file (`tests/repo/test_golden_guard.py`); a
+# wrong value reopens the golden ticket ("spec deviation").
+id: G-82
+description: >-
+  `group_caps(by=sector, max=0.5)` on four names at 0.25 each, three of them in sector X. X
+  holds 0.75 over 0.5, so m = 0.5 / 0.75 = 2/3 and each of its names is cut to 0.166667; the
+  fourth name is not in X and stays at 0.25; the cut share goes to cash, 0.25, with no
+  redistribution. In part (b) the fourth name has no classification: it goes into the group
+  `<unknown>`, which holds 0.25 under the cap, so its weight stays and the count of names
+  without a classification is 1.
+spec: "8.2 G-82; 5.5.2 `risk.group_caps` (`m = max / G_g` for the names of a group over the cap; a missing classification is grouped in `<unknown>` and the count reported; no redistribution)"
+
+# 8.2's row does not say which classification the fourth name has; (a) gives it its own sector
+# and (b) none, so both readings are held. The weights are the same.
+input:
+  cap: 0.5
+  names: {A: [X, 0.25], B: [X, 0.25], C: [X, 0.25], D: [Y or none, 0.25]}
+
+# One row per name and part; `group` the name's group, `m` its multiplier, `unknown_count` the
+# names without a classification (a count the report carries).
+#
+# Derivation, by hand (5.5.2):
+#   X: 3 x 0.25 = 0.75 > 0.5 -> m = 0.5 / 0.75 = 0.666667; 0.25 x 0.666667 = 0.166667 each
+#   (a) D in its own group: 0.25 <= 0.5 -> m = 1, weight 0.25
+#   (b) D without a classification: group <unknown>, 0.25 <= 0.5 -> m = 1, weight 0.25; count 1
+#   cash = 1 - 3 x 0.166667 - 0.25 = 0.25 in both
+expected:
+  - {part: a, instrument: A, group: X, m: 0.666667, weight: 0.166667, unknown_count: 0}
+  - {part: a, instrument: B, group: X, m: 0.666667, weight: 0.166667, unknown_count: 0}
+  - {part: a, instrument: C, group: X, m: 0.666667, weight: 0.166667, unknown_count: 0}
+  - {part: a, instrument: D, group: Y, m: 1.0, weight: 0.25, unknown_count: 0}
+  - {part: a, instrument: cash, group: null, m: null, weight: 0.25, unknown_count: 0}
+  - {part: b, instrument: A, group: X, m: 0.666667, weight: 0.166667, unknown_count: 1}
+  - {part: b, instrument: B, group: X, m: 0.666667, weight: 0.166667, unknown_count: 1}
+  - {part: b, instrument: C, group: X, m: 0.666667, weight: 0.166667, unknown_count: 1}
+  - {part: b, instrument: D, group: "<unknown>", m: 1.0, weight: 0.25, unknown_count: 1}
+  - {part: b, instrument: cash, group: null, m: null, weight: 0.25, unknown_count: 1}
