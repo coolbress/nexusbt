@@ -244,11 +244,12 @@ SPLIT = {"event_id": "S", "instrument_id": "X", "kind": "split", "ratio_num": 2,
 def _adv_of(volume: list[float], status: list[int], t: int,
             rows: tuple[dict[str, object], ...] = ()) -> tuple[float, int]:  # fmt: skip
     """X's `adv` and `adv_sessions` in session `t` (a calendar position) of a view that starts
-    there, the sessions before it held as the view's rows before its first (5.6.6)."""
+    there, the sessions before it held as the view's rows before its first (5.6.6), two more
+    than the window reaches, so a window read one session too far shows."""
     days = tuple(dt.date(2020, 1, 1) + dt.timedelta(days=k) for k in range(len(volume)))
     opens = tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in days)
     table = pa.Table.from_pylist(list(rows)) if rows else None
-    low, cell = max(0, t - 20), [[v] for v in volume]
+    low, cell = max(0, t - 22), [[v] for v in volume]
     view = MarketView(
         market="KR", snapshot_id="s", producer="p", currency="KRW", minor_unit=0,
         calendar=days, ts_open=opens, first=t, instruments=("X",), lot=np.ones(1, np.int64),
@@ -281,8 +282,10 @@ def test_adv_counts_traded_and_no_trade_sessions() -> None:
 def test_adv_reads_twenty_sessions_before_the_run() -> None:
     """G-10's session 3 (5.6.6): 20 sessions of 10,000 shares, then session 2's 3,000; the window
     of session 3 is the 20 before it, -17..2, so ADV = (19 x 10,000 + 3,000) / 20 = 9,650. The
-    rows before the run's first session hold the window."""
-    volume = [10_000.0] * 21 + [3_000.0, 10_000.0]  # sessions -19..1, 2, 3 at positions 0..22
+    rows before the run's first session hold the window. Sessions -19 and -18 (positions 0 and
+    1, outside the window) and session 3 itself trade 1 share: a window read one too far, or
+    moved one later, gives another ADV."""
+    volume = [1.0, 1.0, *[10_000.0] * 19, 3_000.0, 1.0]  # positions 0..22
     assert _adv_of(volume, [TRADED] * 23, 22) == (9_650.0, 20)
 
 
