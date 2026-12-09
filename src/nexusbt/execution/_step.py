@@ -196,3 +196,37 @@ def cash_amounts(side: I8, qty: I64, price: F64, minor_unit: int) -> I64:
     read: F64 = np.where(qty > 0, price, 0.0)  # 0 x infinity is not a number, and warns
     amount: F64 = sign * qty * read * 10.0**minor_unit
     return _state.round_minor(amount)
+
+
+#: `volume_cap`'s reasons: what held an order back, by 5.6.6's names.
+CAP_REASONS = {1: "adv", 2: "bar_volume", 3: "capacity_unknown"}
+
+
+def volume_cap(qty: I64, side: I8, instrument_idx: I32, order: I64, adv: F64,
+               adv_sessions: I64, volume: F64, lot: I64, eta: float, psi: float,
+               min_obs: int) -> tuple[I64, I8]:  # fmt: skip
+    """5.6.6, per order: how much of `qty` the session's volume cap lets fill, and what held
+    the rest back. Per instrument, `floor_lot(min(eta x ADV, psi x volume))`, shared by the
+    orders of one physical direction (buys and covers; sells and short sales), which take it
+    in `order` (5.6.3). The reason is 0 where the cap left the order whole, else 1 `adv` or 2
+    `bar_volume`, the smaller term (`adv` where they are equal); 3 `capacity_unknown` where
+    fewer than `min_obs` sessions hold the ADV or the session's bar has no volume: none fills."""
+    adv_term, bar_term = eta * adv, psi * volume
+    known = (adv_sessions >= max(min_obs, 1)) & np.isfinite(adv_term) & np.isfinite(bar_term)
+    smaller = np.where(known, np.minimum(adv_term, bar_term), 0.0)
+    cap = _shares.floor_lot(np.maximum(smaller, 0.0), lot)
+    term = np.where(adv_term <= bar_term, 1, 2)
+    buying = (side == Side.BUY) | (side == Side.BUY_TO_COVER)
+    used = np.zeros((len(adv), 2), np.int64)
+    take, reason = np.zeros(len(qty), np.int64), np.zeros(len(qty), np.int8)
+    for row in (int(r) for r in order):
+        i, d = int(instrument_idx[row]), 0 if buying[row] else 1
+        if qty[row] <= 0:
+            continue
+        if not known[i]:
+            reason[row] = 3
+            continue
+        take[row] = min(int(qty[row]), max(int(cap[i]) - int(used[i, d]), 0))
+        used[i, d] += take[row]
+        reason[row] = term[i] if take[row] < qty[row] else 0
+    return take, reason

@@ -7,6 +7,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+import shutil
 import warnings
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,7 @@ from nexusbt.execution import SimResult, StepResult
 from nexusbt.execution import _orders as o
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.hash import write_hashes
+from uncapped import UNCAPPED, uncapped
 
 pytestmark = pytest.mark.unit
 
@@ -90,13 +92,17 @@ def run(package: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def saved(package: Path, project: Path) -> Path:
-    """A daily top-2 backtest of `package`'s week of 2019-01-07, saved in `project`."""
+    """A daily top-2 backtest of `package`'s week of 2019-01-07, saved in `project`, from a
+    copy whose volume no order comes near (the volume cap is not what these tests read)."""
     family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
     (project / "nexusbt.toml").write_text(family, encoding="utf-8")
     strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
                            rebalance=nx.daily(), portfolio=nx.top(2))  # fmt: skip
-    given = {"defaults": {"start": "2019-01-07", "end": "2019-01-11"},
-             "data": {"path": str(package)}}  # fmt: skip
+    deep = shutil.copytree(package, project / "data")
+    uncapped(deep)
+    given: dict[str, dict[str, Any]] = {
+        "defaults": {"start": "2019-01-07", "end": "2019-01-11"}, "data": {"path": str(deep)},
+        "execution": UNCAPPED}  # fmt: skip
     with pytest.MonkeyPatch.context() as patch, warnings.catch_warnings():
         patch.chdir(project)  # its `runs/`
         patch.delenv("NEXUSBT_DATA_ROOT", raising=False)

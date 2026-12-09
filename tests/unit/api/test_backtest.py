@@ -47,6 +47,7 @@ from nexusbt.research._metrics import excess_rate
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.actions import resolve
 from nexusbt_tds.hash import write_hashes
+from uncapped import UNCAPPED, uncapped
 
 pytestmark = pytest.mark.unit
 
@@ -177,10 +178,13 @@ def test_series_is_empty_with_no_decision() -> None:
 
 
 def four_kr(at: Path, start: dt.date) -> Path:
-    """A KR package of four names, `start` to 2019-03-29."""
-    return make_snapshot(
+    """A KR package of four names, `start` to 2019-03-29, its volume above every order here
+    (the volume cap is `test_capacity.py`'s and the golden cases')."""
+    root = make_snapshot(
         at, preset="small", markets=("KR",), n_kr=4, start=start, end=dt.date(2019, 3, 29)
     )
+    uncapped(root)
+    return root
 
 
 @pytest.fixture(scope="module")
@@ -231,6 +235,7 @@ def waiting(at: Path, kind: str, ex: dt.date, *earlier: Any, **terms: float) -> 
     and one of `kind` at `ex`, its terms public only on 2019-06-01, after any run's end."""
     make_snapshot(at, preset="small", markets=("KR",), n_kr=1,
                   start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    uncapped(at)
     data = json.loads((at / "tds.json").read_text(encoding="utf-8"))
     files = {d["name"]: d["files"] for d in data["datasets"]}
     for name in ("bars_1d", "corporate_actions"):
@@ -252,8 +257,10 @@ def waiting(at: Path, kind: str, ex: dt.date, *earlier: Any, **terms: float) -> 
 
 
 def enter(folder: Path, patch: pytest.MonkeyPatch) -> Path:
-    """Makes `folder` the working folder, whose `runs/` the runs go to."""
+    """Makes `folder` the working folder, whose `runs/` the runs go to; one ADV session is
+    enough there (`uncapped`)."""
     family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
+    family += "".join(f"[execution]\n{k} = {v}\n" for k, v in UNCAPPED.items())
     (folder / "nexusbt.toml").write_text(family, encoding="utf-8")
     patch.chdir(folder)
     patch.delenv("NEXUSBT_DATA_ROOT", raising=False)
@@ -287,7 +294,7 @@ def run(root: Path, signal: Any = nx.Price.close.latest, **settings: Any) -> Any
         rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
     )  # fmt: skip
     days = {"start": "2019-01-07", "end": "2019-01-11"}
-    given = {"defaults": days | settings, "data": {"path": str(root)}}
+    given = {"defaults": days | settings, "data": {"path": str(root)}, "execution": UNCAPPED}
     with warnings.catch_warnings():  # the package has no data root: E30, `retention`
         warnings.filterwarnings("ignore", message="DataProfileWarning")
         warnings.filterwarnings("ignore", message=".*no entry file")
@@ -1227,7 +1234,9 @@ def backtested(
         rebalance=nx.daily(), portfolio=nx.top(nx.param(2, name="n")),
     )  # fmt: skip
     window = days or {"start": "2019-01-07", "end": "2019-01-11"}
-    given = {"defaults": window, "data": {"path": str(root)}} | (settings or {})
+    given: dict[str, dict[str, Any]] = {"defaults": window, "data": {"path": str(root)},
+                                        "execution": UNCAPPED}  # fmt: skip
+    given |= settings or {}
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="DataProfileWarning")
         warnings.filterwarnings("ignore", message=".*no entry file")
@@ -1778,7 +1787,7 @@ def test_a_bps_run_books_its_cost_and_says_so(moving: Path, project: Path) -> No
     the first screen, the details and the manifest name the user's bp."""
     days = {"start": "2019-01-07", "end": "2019-01-11"}
     given: dict[str, dict[str, Any]] = {
-        "defaults": days, "data": {"path": str(moving)},
+        "defaults": days, "data": {"path": str(moving)}, "execution": UNCAPPED,
         "costs": {"profile": "bps", "bps": {"KR": {"buy": 5, "sell": 25}}},
     }  # fmt: skip
     with warnings.catch_warnings():  # the package has no data root: E30, `retention`
