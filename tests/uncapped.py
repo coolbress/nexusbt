@@ -15,20 +15,16 @@ from nexusbt_tds.hash import write_hashes
 
 #: The `[execution]` keys such a run is given: one ADV session is enough.
 UNCAPPED = {"adv_min_obs": 1}
-#: How many times the generator's volume the package holds.
-TIMES = 10**9
 
 
 def uncapped(root: Path) -> Path:
-    """`root`'s bars with their volume times `TIMES`, the package's hashes written again."""
+    """`root`'s bars with their volume times 10^9, the package's hashes written again."""
     data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
-    for dataset in data["datasets"]:
-        if dataset["name"] != "bars_1d":
-            continue
+    for dataset in (d for d in data["datasets"] if d["name"] == "bars_1d"):
         for f in dataset["files"]:
             table = pq.read_table(part := root / f["path"])
             at = table.schema.get_field_index("volume")
-            scaled = pc.multiply(table["volume"], pa.scalar(float(TIMES)))
+            scaled = pc.multiply(table["volume"], pa.scalar(1e9))
             table = table.set_column(at, "volume", scaled.cast(table.schema.field(at).type))
             pq.write_table(table, part)
             f.update(bytes=part.stat().st_size, rows=table.num_rows)

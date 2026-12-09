@@ -651,10 +651,10 @@ def _capped_run(given: dict[str, Any], bars: list[dict[str, Any]],
     return rows
 
 
-def _expected(case_rows: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[Any]:
-    """The rows' columns that the case's rows give, minus its own arithmetic's `smaller_term`."""
-    return [{k: row[k] for k in want if k not in ("smaller_term", "line")}
-            for want, row in zip(case_rows, rows, strict=True)]  # fmt: skip
+def _matches(case_rows: list[dict[str, Any]], rows: list[dict[str, Any]]) -> None:
+    """The rows equal the case's in every column it gives but its own arithmetic's."""
+    want = [{k: v for k, v in r.items() if k not in ("smaller_term", "line")} for r in case_rows]
+    assert [{k: row[k] for k in w} for w, row in zip(want, rows, strict=True)] == want
 
 
 def test_G10() -> None:  # noqa: N802 - plan T3.5b's name
@@ -663,8 +663,7 @@ def test_G10() -> None:  # noqa: N802 - plan T3.5b's name
     of 9,650 that holds session 2's low volume; each remainder carried over (INV-18)."""
     case = yaml.safe_load((CASES / "G-10.yaml").read_text(encoding="utf-8"))
     rows = _capped_run(case["input"], case["input"]["bars"], 1)
-    want = [{k: v for k, v in r.items() if k not in ("smaller_term",)} for r in case["expected"]]
-    assert _expected(case["expected"], rows) == want
+    _matches(case["expected"], rows)
     assert [r["capacity_bound_reason"] for r in rows] == ["adv", "bar_volume", None]
 
 
@@ -672,23 +671,17 @@ def test_G56_bar_volume_cap() -> None:  # noqa: N802 - plan T3.5b's name
     """G-56: a day of 2,000 shares lets 200 of a 50,000-share buy fill (`bar_volume`) and the
     49,800 carry over; the next ADV, 950,100, caps session 2 at 47,505 (`adv`). The contrast's
     full volume fills the whole order, a cap equal to the order binding nothing (5.6.6)."""
-    case = yaml.safe_load((CASES / "G-56.yaml").read_text(encoding="utf-8"))
-    given = case["input"]
+    given = (case := yaml.safe_load((CASES / "G-56.yaml").read_text(encoding="utf-8")))["input"]
     assert given["settings"]["volume_cap"] == "session"  # the default, the only mode built
     for line, part in given["lines"].items():
         expected = [r for r in case["expected"] if r["line"] == line]
-        rows = _capped_run(given, part["bars"], 1)[: len(expected)]
-        want = [{k: v for k, v in r.items() if k not in ("smaller_term", "line")}
-                for r in expected]  # fmt: skip
-        assert _expected(expected, rows) == want, line
+        _matches(expected, _capped_run(given, part["bars"], 1)[: len(expected)])
 
 
 def test_G11() -> None:  # noqa: N802 - #1086's name
     """G-11: a new listing whose window holds nine sessions in session 11 (the halted one out,
     the no-trade one in at 0) is `blocked(capacity_unknown)` and carries over; with the tenth
     in session 12, ADV 9,000 caps it at 450 and the 100 fill (5.6.6)."""
-    case = yaml.safe_load((CASES / "G-11.yaml").read_text(encoding="utf-8"))
-    given = case["input"]
+    given = (case := yaml.safe_load((CASES / "G-11.yaml").read_text(encoding="utf-8")))["input"]
     assert given["order"]["decision_session"] == 10
-    rows = _capped_run(given, given["bars"], 11)
-    assert _expected(case["expected"], rows) == case["expected"]
+    _matches(case["expected"], _capped_run(given, given["bars"], 11))
