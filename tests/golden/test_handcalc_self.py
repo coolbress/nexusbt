@@ -281,6 +281,24 @@ def test_cases_v31_metrics_expected_present(case_id: str) -> None:
     assert nan_as_text(rows) == nan_as_text(case["expected"])
 
 
+#: The sizing and risk cases of M3a (T3.Gr, spec 8.2), read by T3.27 to T3.30: G-78 to G-87, a
+#: tuple that grows with each pull request of the ticket until it holds all ten. G-95, the
+#: hand-calculated sizers, has its own test. One case a line.
+SIZING_RISK = (
+    "G-78",  # inverse_vol: sigma 0.10, 0.20 -> 2/3, 1/3; the shorthand and the sizer agree
+    "G-79",  # ERC with a diagonal covariance: 4/7, 2/7, 1/7, a third of the risk each
+    "G-80",  # ERC with a correlated pair: 0.292893 twice and 0.414214; 150 of 252 rows: E43
+)
+
+
+@pytest.mark.parametrize("case_id", SIZING_RISK)
+def test_case_G78_to_G87_expected_present(case_id: str) -> None:  # noqa: N802 - spec 10.1's name
+    case, rows = _case(case_id)
+    assert case["id"] == case_id
+    assert case["expected"], f"{case_id} has no expected rows"
+    assert nan_as_text(rows) == nan_as_text(case["expected"])
+
+
 def test_nan_as_text_tells_nan_apart() -> None:
     assert nan_as_text([{"v": (1.0, math.nan)}]) == [{"v": [1.0, "NaN"]}]
     assert nan_as_text([math.nan]) != nan_as_text([0.0])
