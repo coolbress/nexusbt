@@ -129,6 +129,24 @@ def _closes_before(snapshot: Snapshot, market: str, dates: np.ndarray,
     return close, session
 
 
+def _volumes_before(snapshot: Snapshot, market: str, dates: np.ndarray,
+                    ids: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+    """`ids`' raw volume and the block's state codes on the sessions `dates`, a row a session:
+    NaN and -1 (no bar) for a name the block over those sessions does not hold."""
+    volume = np.full((len(dates), len(ids)), np.nan)
+    status = np.full((len(dates), len(ids)), -1, np.int8)
+    if not len(dates):
+        return volume, status
+    past = snapshot.market_block(market, ("volume",), dates)
+    columns = {name: k for k, name in enumerate(past.instrument_ids)}
+    rows = np.searchsorted(dates, past.dates)
+    for j, name in enumerate(ids):
+        if name in columns:
+            volume[rows, j] = past.values["volume"][:, columns[name]]
+            status[rows, j] = past.obs_status[:, columns[name]]
+    return volume, status
+
+
 def _names(snapshot: Snapshot, market: str, ids: tuple[str, ...]) -> tuple[
     pa.Table | None, str, dict[str, Any], np.ndarray, tuple[str, ...]
 ]:  # fmt: skip
@@ -236,11 +254,11 @@ def delisted_in_period(
 
 
 def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date,
-                volume: bool = False) -> MarketView:  # fmt: skip
+                volume: bool = False, adv_window: int = 20) -> MarketView:  # fmt: skip
     """`market`'s sessions from `start` to `end` of a snapshot opened for `backtest` (4.3:
     raw bars with `obs_status`, `corporate_actions`, `delistings`). `volume`: the bars'
-    volume too, which only the `zipline` preset's tradability reads (5.6.15); a package that
-    holds none then stops with E18, and is not asked for it otherwise."""
+    volume too, and that of the `adv_window` sessions before `start` that 5.6.6's ADV reads;
+    a package that holds none then stops with E18, and is not asked for it otherwise."""
     if "backtest" not in snapshot.capabilities.features:
         raise ValueError("open the snapshot with required=CapabilityRequest({'backtest'})")
     manifest, info = snapshot._manifest, snapshot.markets[market]
@@ -269,6 +287,8 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date,
     limits, no_limit = price_limits(daily, _rows(manifest, "market_rules"), mine, ids,
                                     block.dates, block.obs_status != -1, market, rules)  # fmt: skip
     before, at = _closes_before(snapshot, market, calendar.dates[:begin], ids)
+    window = calendar.dates[max(0, begin - adv_window) : begin]
+    past = _volumes_before(snapshot, market, window, ids) if volume else (None, None)
     sessions = calendar.dates.astype("datetime64[D]").tolist()
     rows += _built_exits(mine, rows, sessions, info.complete_through_session,
                          block, before, at)  # fmt: skip
@@ -281,6 +301,7 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date,
         close_price=block.values["close"], obs_status=block.obs_status,
         halted_full_day=halts, actions=_resolver(events), delistings=rows,
         close_before=before, close_before_session=at, no_price=block.no_price,
-        volume=block.values.get("volume"), price_limits=limits, no_limit=no_limit,
+        volume=block.values.get("volume"), volume_before=past[0], status_before=past[1],
+        price_limits=limits, no_limit=no_limit,
         statutory_bps=statutory_bps(mine, ids, block.dates, market, rules),
     )  # fmt: skip

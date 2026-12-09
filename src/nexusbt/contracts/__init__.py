@@ -545,6 +545,11 @@ class SessionInputs:
     # The bars' raw volume (NaN: none given), read only under the `zipline` preset's
     # tradability (5.6.15).
     volume: npt.NDArray[np.float64] | None = None
+    # 5.6.6's `ADV_t` per instrument, the mean of the t-based adjusted volume over the sessions
+    # of t-20..t-1 that count, and how many count (`adv_min_obs` reads it); NaN and 0 where
+    # none does. `None` where the bars' volume is not read.
+    adv: npt.NDArray[np.float64] | None = None
+    adv_sessions: npt.NDArray[np.int64] | None = None
     # `None`: no price-limit rule, as a market whose rules pack has no `price_limits` (5.6.5).
     limits: PriceLimits | None = None
     # 5.6.8's statutory charges, in bp, per instrument (rows) and `STATUTORY` (columns), from
@@ -593,6 +598,11 @@ class MarketView:
     #: The bars read with a price of 0 or below, as `MarketBlock.no_price` names them (4.4).
     no_price: frozenset[tuple[str, str, str, int]] = frozenset()
     volume: npt.NDArray[np.float64] | None = None  # the raw bars' (`SessionInputs`)
+    #: With `volume`, the raw volume and the block's state codes of the sessions just before
+    #: `first`, as many as 5.6.6's ADV window reaches (fewer at the calendar's start): row k is
+    #: calendar position `first - len(volume_before) + k`.
+    volume_before: npt.NDArray[np.float64] | None = None
+    status_before: npt.NDArray[np.int8] | None = None
     #: 5.6.5's limit facts, each array one row per session (`SessionInputs.limits`'s rows);
     #: `None` without a limit rule. `no_limit`: (instruments, sessions) with a bar and no limit.
     price_limits: PriceLimits | None = None

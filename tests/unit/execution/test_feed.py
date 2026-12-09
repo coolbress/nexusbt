@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import math
 from pathlib import Path
 
 import numpy as np
@@ -231,3 +232,111 @@ def test_feed_gives_each_session_and_its_history(tmp_path: Path) -> None:
     again.inputs(2, AccountState.start(3, 0))
     with pytest.raises(AssertionError, match="out of turn"):
         again.inputs(3, AccountState.start(3, 0))
+
+
+TRADED, NO_TRADE, HALTED, NO_BAR = 0, 1, 2, -1  # the block's state codes
+SPLIT = {"event_id": "S", "instrument_id": "X", "kind": "split", "ratio_num": 2, "ratio_den": 1,
+         "ratio_new_per_old": 2.0, "price_factor": 0.5, "share_factor": 2.0,
+         "affects": "split_and_total", "factor_method": "ratio",
+         "pay_date_status": "not_applicable", "status": "effective"}  # fmt: skip
+
+
+def _adv_of(volume: list[float], status: list[int], t: int,
+            rows: tuple[dict[str, object], ...] = ()) -> tuple[float, int]:  # fmt: skip
+    """X's `adv` and `adv_sessions` in session `t` (a calendar position) of a view that starts
+    there, the sessions before it held as the view's rows before its first (5.6.6), two more
+    than the window reaches, so a window read one session too far shows."""
+    days = tuple(dt.date(2020, 1, 1) + dt.timedelta(days=k) for k in range(len(volume)))
+    opens = tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in days)
+    table = pa.Table.from_pylist(list(rows)) if rows else None
+    low, cell = max(0, t - 22), [[v] for v in volume]
+    view = MarketView(
+        market="KR", snapshot_id="s", producer="p", currency="KRW", minor_unit=0,
+        calendar=days, ts_open=opens, first=t, instruments=("X",), lot=np.ones(1, np.int64),
+        open_price=np.full((len(days) - t, 1), 10_000.0),
+        close_price=np.full((len(days) - t, 1), 10_000.0),
+        obs_status=np.array([[s] for s in status[t:]], np.int8), halted_full_day=None,
+        actions=lambda ts: ResolvedActions({} if table is None else resolve(table, ts).chains),
+        volume=np.array(cell[t:]), volume_before=np.array(cell[low:t]),
+        status_before=np.array([[s] for s in status[low:t]], np.int8),
+    )  # fmt: skip
+    got = Feed(view).inputs(t, AccountState.start(1, 0))
+    assert got.adv is not None
+    assert got.adv_sessions is not None
+    return float(got.adv[0]), int(got.adv_sessions[0])
+
+
+def test_adv_counts_traded_and_no_trade_sessions() -> None:
+    """G-11 (5.6.6): listed at position 1, halted at 4, held with no trades at 6, 10,000 shares
+    on every other bar to session 11. Session 11's window, 1..10, holds 9 sessions that count,
+    the halted one out and the no-trade one in at 0 (80,000 / 9); session 12's holds 10, ADV
+    (9 x 10,000 + 0) / 10 = 9,000. The session itself is never in it (INV-01): session 12's
+    own volume of 1 changes nothing."""
+    volume = [math.nan, 10_000, 10_000, 10_000, 0, 10_000, 0, *[10_000] * 5, 1]
+    status = [NO_BAR, *[TRADED] * 3, HALTED, TRADED, NO_TRADE, *[TRADED] * 6]
+    adv, counted = _adv_of(volume, status, 11)
+    assert counted == 9
+    assert math.isclose(adv, 80_000 / 9)
+    assert _adv_of(volume, status, 12) == (9_000.0, 10)
+
+
+def test_adv_reads_twenty_sessions_before_the_run() -> None:
+    """G-10's session 3 (5.6.6): 20 sessions of 10,000 shares, then session 2's 3,000; the window
+    of session 3 is the 20 before it, -17..2, so ADV = (19 x 10,000 + 3,000) / 20 = 9,650. The
+    rows before the run's first session hold the window. Sessions -19 and -18 (positions 0 and
+    1, outside the window) and session 3 itself trade 1 share: a window read one too far, or
+    moved one later, gives another ADV."""
+    volume = [1.0, 1.0, *[10_000.0] * 19, 3_000.0, 1.0]  # positions 0..22
+    assert _adv_of(volume, [TRADED] * 23, 22) == (9_650.0, 20)
+
+
+def test_adv_brings_a_split_to_the_sessions_units() -> None:
+    """5.6.6's t-based volume (5.3.3, 5.3.4): a 2-for-1 split effective at position 15 doubles the
+    volumes before it, 1,000 shares then 2,000, so ADV is 2,000 over the 20 sessions, not 1,250.
+    A null `volume` on a traded bar is no observation (#1087 Decisions, 1); nor is a cell an
+    event without a quantity factor leaves unadjustable (4.6)."""
+    volume = [1_000.0] * 15 + [2_000.0] * 6
+    day = dt.datetime(2020, 1, 16, tzinfo=dt.UTC)
+    split = {**SPLIT, "ex_date": day.date(), "ts_effective": day,
+             "ts_announced": day - dt.timedelta(days=30)}  # fmt: skip
+    assert _adv_of(volume, [TRADED] * 21, 20, (split,)) == (2_000.0, 20)
+    assert _adv_of(volume, [TRADED] * 21, 20) == (1_250.0, 20)  # without the event
+    holed = [*volume[:3], math.nan, *volume[4:]]
+    assert _adv_of(holed, [TRADED] * 21, 20, (split,)) == (2_000.0, 19)
+    unknown = {**split, "share_factor": None, "ratio_new_per_old": None, "ratio_num": None,
+               "ratio_den": None}  # fmt: skip
+    assert _adv_of(volume, [TRADED] * 21, 20, (unknown,)) == (2_000.0, 5)
+    # A cash dividend in the window changes no share count (5.3.4: volume takes the
+    # `split_and_total` events only): the volumes stay as they were.
+    dividend = {"event_id": "D", "instrument_id": "X", "kind": "cash_dividend",
+                "ts_effective": day, "ts_announced": day - dt.timedelta(days=30),
+                "ts_terms_available": day - dt.timedelta(days=30), "status": "effective",
+                "revision_of": None, "cash_per_share": 10.0, "ratio_num": None,
+                "ratio_den": None, "pay_date": day.date(), "pay_date_status": None,
+                "currency": None, "gross_or_net": None}  # fmt: skip
+    assert _adv_of(volume, [TRADED] * 21, 20, (dividend,)) == (1_250.0, 20)
+
+
+def test_market_view_holds_the_adv_window_before_the_run(tmp_path: Path) -> None:
+    """With the volume read, the view holds the raw volume and states of the sessions before its
+    first that the ADV window reaches (5.6.6): a run from 2020-01-06, calendar position 2, holds
+    positions 0 and 1, the bars' own cells."""
+    root = make_snapshot(tmp_path, preset="small", markets=("KR",), n_kr=3,
+                         start=dt.date(2020, 1, 1), end=dt.date(2020, 2, 28))  # fmt: skip
+    snapshot = open_snapshot(DataConfig(path=root),
+                             required=CapabilityRequest(frozenset({"backtest"})))  # fmt: skip
+    view = market_view(snapshot, "KR", dt.date(2020, 1, 6), dt.date(2020, 1, 10), volume=True)
+    days = np.array(view.calendar[:2], dtype="datetime64[D]")
+    block = snapshot.market_block("KR", ("volume",), days)
+    assert block.instrument_ids == view.instruments
+    assert view.volume_before is not None
+    assert view.status_before is not None
+    assert np.array_equal(view.volume_before, block.values["volume"], equal_nan=True)
+    assert np.array_equal(view.status_before, block.obs_status)
+    inputs = Feed(view).inputs(2, AccountState.start(3, 0))
+    assert inputs.adv_sessions is not None
+    assert inputs.adv_sessions.tolist() == ((block.obs_status == 0) | (block.obs_status == 1)
+                                            ).sum(axis=0).tolist()  # fmt: skip
+    plain = market_view(snapshot, "KR", dt.date(2020, 1, 6), dt.date(2020, 1, 10))
+    assert (plain.volume_before, Feed(plain).inputs(2, AccountState.start(3, 0)).adv) == (
+        None, None)  # fmt: skip
