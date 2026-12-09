@@ -288,6 +288,9 @@ SIZING_RISK = (
     "G-78",  # inverse_vol: sigma 0.10, 0.20 -> 2/3, 1/3; the shorthand and the sizer agree
     "G-79",  # ERC with a diagonal covariance: 4/7, 2/7, 1/7, a third of the risk each
     "G-80",  # ERC with a correlated pair: 0.292893 twice and 0.414214; 150 of 252 rows: E43
+    "G-81",  # vol_target's k from four terms; the fourth keeps a short sale from being blocked
+    "G-82",  # group_caps: a sector of 0.75 cut by 2/3 to 0.166667 a name; <unknown> group counted
+    "G-83",  # stop_risk: 1% over 5% = 0.2, capped at 0.1; twelve names scaled to 0.083333
 )
 
 

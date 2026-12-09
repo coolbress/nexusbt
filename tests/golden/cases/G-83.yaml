@@ -1,0 +1,33 @@
+# Golden case G-83 (spec 8.2): `size.stop_risk`. Expected values are literals;
+# `check/G-83.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec
+# deviation").
+id: G-83
+description: >-
+  `stop_risk(risk_pct=0.01, stop_pct=0.05)` gives each name w = 0.01 / 0.05 = 0.2. (a) With
+  `max_weight` 0.1 each name is capped to 0.1, and the sum stays under 1, so nothing is scaled.
+  (b) Twelve names without a cap: the sum is 0.2 x 12 = 2.4 over 1, so every weight is
+  multiplied by 1 / 2.4 and each name gets 0.083333.
+spec: "8.2 G-83; 5.5.1a `size.stop_risk` (`w_i = risk_pct / stop_pct`; after the `max_weight` cap, multiplied by `1 / sum w` when `sum w > 1`)"
+
+# 8.2's row gives no name count for (a); four names is this case's own (any count up to ten
+# gives the same 0.1 each, since 0.1 x 10 = 1).
+input:
+  risk_pct: 0.01
+  stop_pct: 0.05
+  parts:
+    a: {names: 4, max_weight: 0.1}
+    b: {names: 12, max_weight: null}
+
+# One row per part; `w_raw` is risk_pct / stop_pct, `scale` the factor 1 / sum w when the sum is
+# over 1 (1 otherwise), `weight_each` the weight each name ends with, `sum` their sum.
+#
+# Derivation, by hand (5.5.1a):
+#   w_raw = 0.01 / 0.05 = 0.2
+#   (a) min(0.2, 0.1) = 0.1; four names sum 0.4 <= 1 -> scale 1; weight 0.1
+#   (b) no cap: 0.2 each; twelve names sum 2.4 > 1 -> scale 1 / 2.4 = 0.416667
+#       weight 0.2 / 2.4 = 0.083333; sum 12 x 0.083333 = 1
+expected:
+  - {part: a, w_raw: 0.2, scale: 1.0, weight_each: 0.1, sum: 0.4}
+  - {part: b, w_raw: 0.2, scale: 0.416667, weight_each: 0.083333, sum: 1.0}
