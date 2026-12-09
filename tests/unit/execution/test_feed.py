@@ -275,7 +275,8 @@ def test_adv_counts_traded_and_no_trade_sessions() -> None:
     volume = [math.nan, 10_000, 10_000, 10_000, 0, 10_000, 0, *[10_000] * 5, 1]
     status = [NO_BAR, *[TRADED] * 3, HALTED, TRADED, NO_TRADE, *[TRADED] * 6]
     adv, counted = _adv_of(volume, status, 11)
-    assert (adv, counted) == (pytest.approx(80_000 / 9), 9)  # type: ignore[comparison-overlap]
+    assert counted == 9
+    assert math.isclose(adv, 80_000 / 9)
     assert _adv_of(volume, status, 12) == (9_000.0, 10)
 
 
