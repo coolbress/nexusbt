@@ -683,3 +683,67 @@ def test_G11() -> None:  # noqa: N802 - #1086's name
     given = (case := yaml.safe_load((CASES / "G-11.yaml").read_text(encoding="utf-8")))["input"]
     assert given["order"]["decision_session"] == 10
     _matches(case["expected"], _capped_run(given, given["bars"], 11))
+
+
+def _listing_run(given: dict[str, Any], adv_min_obs: int) -> list[dict[str, Any]]:
+    """G-113 under one `adv_min_obs`: the name's two sessions through the feed and the loop,
+    the first its listing session (`listed_on` with `listed_on_censored` false), with no
+    reference price, no close before it and no session before it; per session, U and D,
+    the order's event, `new_listing`, the fill and the run's `new_listing_blocks`."""
+    bars, placed, name = given["bars"], given["order"], given["instrument"]
+    first = dt.date.fromisoformat(name["first_listed"])
+    ratio, tol = _pack_limit(name["market"], first)
+    assert (ratio, tol, given["costs"]) == (0.30, given["kr_limit_tolerance"], {"profile": "none"})
+    assert [b["obs_status"] for b in bars] == ["traded", "traded"]
+    days = (first, first + dt.timedelta(days=1))
+    cell = {k: np.array([[float(b[k])] for b in bars]) for k in ("open", "close", "volume")}
+    nan = np.full((2, 1), np.nan)
+    limits = c.PriceLimits(nan, nan, nan, nan, nan, np.full((2, 1), ratio),
+                           np.full((2, 1), -1, np.int8), np.full((2, 1), -1, np.int8),
+                           np.zeros((2, 1), np.bool_))  # fmt: skip
+    view = c.MarketView(
+        market="KR", snapshot_id="s", producer="p", currency="KRW", minor_unit=0,
+        calendar=days, ts_open=tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC)
+                                     for d in days),
+        first=0, instruments=(name["id"],), lot=np.ones(1, np.int64), open_price=cell["open"],
+        close_price=cell["close"], obs_status=np.zeros((2, 1), np.int8), halted_full_day=None,
+        actions=lambda ts: c.ResolvedActions({}), volume=cell["volume"], price_limits=limits,
+        listing_session=np.zeros(1, np.int64),
+    )  # fmt: skip
+    state = o.add(AccountState.start(1, given["capital_minor"]), instrument_idx=0,
+                  side=o.Side[placed["side"].upper()], requested_qty=placed["requested_qty"],
+                  decision_price=float(bars[0]["open"]), at=o.At[placed["at"].upper()],
+                  eligible_from_session=0)  # fmt: skip
+    feed, rows, blocks = execution._feed.Feed(view), [], 0
+    for t in range(2):
+        inputs = feed.inputs(t, state)
+        result = step_session(state, inputs, SimConfig(adv_min_obs=adv_min_obs))
+        feed.seen(result)
+        state, got = result.state, inputs.limits
+        assert got is not None
+        up, down = _step.limit_prices(got.up_price, got.down_price, got.ratio, got.reference,
+                                      got.previous_close, got.pack_ratio,
+                                      got.liquidation_trading)  # fmt: skip
+        said = [e for _, e in result.events if e.order_seq == 0]
+        blocks += sum(e.kind == "blocked" and bool(e.new_listing) for e in said)
+        assert len({e.new_listing for e in said}) == 1  # every event of the session alike
+        told = _told(result, 0)
+        rows.append({"adv_min_obs": adv_min_obs, "session": t + 1,
+                     "up_limit": None if math.isnan(up[0]) else up[0],
+                     "down_limit": None if math.isnan(down[0]) else down[0],
+                     "event": told["event"], "new_listing": said[0].new_listing,
+                     "fill_qty": told["fill_qty"], "fill_price": told["fill_price"],
+                     "new_listing_blocks": blocks})  # fmt: skip
+    return rows
+
+
+def test_G113() -> None:  # noqa: N802 - plan T3.5b's case
+    """G-113: a new listing's first session has no U or D, and its open buy is
+    `blocked(capacity_unknown)` with `new_listing` true; the next session takes U and D from
+    the first close, and the carried buy fills under `adv_min_obs = 1` or is blocked again
+    under 10, `new_listing` false (#1087 Decisions, 4). `new_listing_blocks` counts the first
+    session's block alone."""
+    case = yaml.safe_load((CASES / "G-113.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    rows = [r for n in given["variants"]["adv_min_obs"] for r in _listing_run(given, n)]
+    assert rows == case["expected"]
