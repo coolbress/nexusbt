@@ -306,6 +306,14 @@ def test_case_G78_to_G87_expected_present(case_id: str) -> None:  # noqa: N802 -
     assert nan_as_text(rows) == nan_as_text(case["expected"])
 
 
+def test_case_G95_expected_present() -> None:  # noqa: N802 - spec 10.1's name
+    """G-95, the hand-calculated sizers: score (rank, raw), vol_parity, equal + cash_floor."""
+    case, rows = _case("G-95")
+    assert case["id"] == "G-95"
+    assert case["expected"], "G-95 has no expected rows"
+    assert nan_as_text(rows) == nan_as_text(case["expected"])
+
+
 def test_nan_as_text_tells_nan_apart() -> None:
     assert nan_as_text([{"v": (1.0, math.nan)}]) == [{"v": [1.0, "NaN"]}]
     assert nan_as_text([math.nan]) != nan_as_text([0.0])
