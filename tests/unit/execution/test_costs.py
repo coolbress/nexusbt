@@ -10,13 +10,19 @@ import csv
 import math
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
+import yaml
 
 from nexusbt.accounting import AccountState
+from nexusbt.api import _record
+from nexusbt.api._knobs import loop_knobs
+from nexusbt.config import _load_layers
 from nexusbt.contracts import STATUTORY, CostProfilePolicy, CostTableError, SessionInputs
 from nexusbt.execution import SimConfig, _step, step_session
+from nexusbt.execution import _orders as o
 from nexusbt.execution._costs import (
     Components,
     CostRow,
@@ -30,9 +36,11 @@ from nexusbt.execution._costs import (
     sigma,
     statutory,
 )
+from nexusbt.execution._sizing import target_shares
 
 pytestmark = pytest.mark.unit
 TABLE = Path(__file__).parents[3] / "src" / "nexusbt" / "resources" / "costs" / "default_v1.csv"
+GOLDEN = Path(__file__).parents[2] / "golden" / "cases"
 
 
 def test_trim_order_highest_fill_ratio_first() -> None:
@@ -296,3 +304,134 @@ def test_need_rounds_each_component() -> None:
     assert _step.need(one, price, 0, np.array([[5.0, 5.0]])).tolist() == [1_003]
     assert _step.need(one, price, 0, np.array([[10.0]])).tolist() == [1_002]
     assert _step.need(one, price, 0).tolist() == [1_001]
+
+
+def _g41() -> tuple[dict[str, Any], float, float]:
+    """G-41's facts by name, and its sigma and half spread from its bars: closes of 1,000 at
+    the even sessions -20..0 and 1,020 at the odd ones, flat bars (5.6.8)."""
+    case = yaml.safe_load((GOLDEN / "G-41.yaml").read_text(encoding="utf-8"))
+    closes = np.array([1_000.0 if s % 2 == 0 else 1_020.0 for s in range(-20, 1)])
+    spread, floored = half_spread_bps(closes, closes, closes, 5.0, 200.0)
+    assert not floored  # 20 pairs, each term 0: S = 0, so the clip gives the floor's value
+    return {r["fact"]: r["value"] for r in case["expected"]}, sigma(closes), spread
+
+
+def test_G41_affordable_lots_never_negative_cash() -> None:  # noqa: N802 - the plan's name
+    """G-41 (5.6.7, 5.6.8): the allocation sizes with the actual cost function, the minimum
+    commission and the square-root impact included, so 995 shares are bought, 314 won is left
+    and 5 are cancelled; sized without the minimum, 996 would leave cash at -691."""
+    facts, sd, spread = _g41()
+    price, lot, where = np.array([1_000.0]), np.ones(1, np.int64), np.zeros(1, np.int32)
+    costs: dict[str, Any] = {"cost_bps": np.array([[spread]]), "adv": np.array([10_000.0]),
+                             "impact": np.array([1.0 * 1_000 * 0.5 * sd])}  # fmt: skip
+    minimum = np.array([[1.5, 1_000.0]])
+    assert _step.need(np.array([1_000]), price, 0, commission=minimum,
+                      **costs).tolist() == [facts["need_full_order_minor"]]  # fmt: skip
+    got = _step.allocate(np.array([1_000]), price, lot, where, 1_000_000, 0, commission=minimum,
+                         **costs)  # fmt: skip
+    assert got.tolist() == [facts["fill_qty"]]
+    q = int(got[0])
+    paid = realistic(q * 1_000.0, commission_bps=1.5, min_amount=1_000.0, tax_bps=0.0,
+                     other_bps=0.0, half_spread_bps=spread,
+                     impact_cost=impact(1_000.0, sd, 10_000.0, 0, q)).minor(0)  # fmt: skip
+    assert (q * 1_000, paid["commission"], paid["spread"], paid["impact"]) == (
+        facts["notional_minor"], facts["commission_minor"], facts["spread_minor"],
+        facts["impact_minor"])  # fmt: skip
+    left = 1_000_000 - q * 1_000 - sum(paid.values())
+    assert left == facts["cash_after_minor"] >= 0
+    state = o.add(AccountState.start(1, 1_000_000), instrument_idx=0, side=o.Side.BUY,
+                  requested_qty=1_000, decision_price=1_000.0, eligible_from_session=1)  # fmt: skip
+    state, _ = o.move(state, 0, o.Status.ACCEPTED)
+    state, _ = o.fill(state, 0, q)
+    state, event = o.qty_cancelled(state, 0, 1_000 - q, "insufficient_cash")
+    assert (event.qty, o.Status(int(state.order_status[0])).name) == (
+        facts["cancelled_qty"], facts["status"])  # fmt: skip
+    assert f"{event.kind}({event.reason})" == facts["event"]
+    # The counter-example: without the minimum the allocation buys 996, whose true need is
+    # above the cash by 691.
+    free = _step.allocate(np.array([1_000]), price, lot, where, 1_000_000, 0,
+                          commission=np.array([[1.5, 0.0]]), **costs)  # fmt: skip
+    true = _step.need(free, price, 0, commission=minimum, **costs)
+    assert (int(free[0]), 1_000_000 - int(true[0])) == (996, -691)
+
+
+def test_cost_reserve_default_zero_recorded(tmp_path: Path) -> None:
+    """5.6.7: the executable weight `w' = w (1 - cost_reserve_bps / 1e4)` with the reserve 0 by
+    default, and recorded in the manifest's `sim_config`: all of V at 50 buys 200 shares."""
+    (path := tmp_path / "nexusbt.toml").write_text("", encoding="utf-8")
+    config = _load_layers(path, run=[], markets={"KR": "KRW"})
+    knobs = loop_knobs(config, "KR")
+    assert knobs.cost_reserve_bps == 0
+    assert _record.sim_config(knobs, config, "KR")["cost_reserve_bps"] == 0
+    assert target_shares(np.array([1.0]), 10_000, np.array([50.0]), np.ones(1, np.int64),
+                         0, knobs.cost_reserve_bps).tolist() == [200]  # fmt: skip
+
+
+def _costed(n: int) -> dict[str, Any]:
+    """n candidates' costs: `κ P Y sigma` = 1,000 x 0.5 x 0.02 = 10 won (1,000 won a share),
+    ADV 10,000, a2 0.5, and a commission of 1.5 bp with a minimum of 1,000 won (5.6.8)."""
+    return {"impact": np.full(n, 10.0), "adv": np.full(n, 10_000.0),
+            "commission": np.tile([1.5, 1_000.0], (n, 1))}  # fmt: skip
+
+
+def test_allocation_reads_the_session_q_before() -> None:
+    """5.6.7: the impact in `need` is evaluated with the session's `Q_before` of the same
+    instrument and side (#311). 400 shares after 500 filled this session pay the marginal
+    impact 10 x (900 x 0.3 - 500 x 0.2236...) = 1,581.9..., not 10 x 400 x 0.2 = 800; two
+    candidates of one instrument in one step accumulate, so 400 + 500 needs what 900 alone
+    does; a session starts at 0 (`q_before` not given)."""
+    one, price, two_prices = np.array([400]), np.array([1_000.0]), np.full(2, 1_000.0)
+    kw: dict[str, Any] = {"impact": np.array([10.0]), "adv": np.array([10_000.0])}
+    alone = _step.need(one, price, 0, **kw).tolist()
+    after = _step.need(one, price, 0, q_before=np.array([500]), **kw).tolist()
+    assert (alone, after) == ([400_000 + 800], [400_000 + 1_582])
+    whole = int(_step.need(np.array([900]), price, 0, **kw)[0])
+    split, pair = np.array([400, 500]), np.zeros(2, np.int32)
+    both: dict[str, Any] = {"impact": np.full(2, 10.0), "adv": np.full(2, 10_000.0)}
+    two = _step.need(split, two_prices, 0, q_before=_step.ahead(split, pair), **both)
+    assert int(two.sum()) == whole == 900_000 + 2_700  # 10 x 900 x 0.3
+    # The allocation does the same: two candidates of 450 of one instrument, with the cash
+    # that 450 + 450 would need each at `Q_before` 0 (10 x 450 x sqrt(0.045) = 954.6, 955
+    # each: 901,910), do not get 900: together they need 902,700, so fewer are bought.
+    halves = np.array([450, 450])
+    cash = int(_step.need(halves, two_prices, 0, **both).sum())
+    assert cash == 901_910
+    got = _step.allocate(halves, two_prices, np.ones(2, np.int64), pair, cash, 0, **both)
+    paid = _step.need(got, two_prices, 0, q_before=_step.ahead(got, pair), **both)
+    assert int(got.sum()) < 900
+    assert int(paid.sum()) <= cash
+
+
+def test_allocation_never_takes_cash_below_zero() -> None:
+    """5.6.7, INV-06: four candidates of different names, 250 shares at 1,000 won each, so
+    each fits 1,000,000 won alone (250,000 + the minimum 1,000 + 10 x 250 x sqrt(0.025) =
+    395.3, so 251,395) and the four do not (1,005,580): k = 0.99445 buys 248 each, which need
+    248,000 + 1,000 + 390.6 -> 391 = 249,391, 997,564 in all. What is bought, every cost
+    counted, needs no more than the cash, so the fills leave it at 0 or above; the same over
+    200 seeded draws of quantities, prices and cash."""
+    where, lots = np.arange(4, dtype=np.int32), np.ones(4, np.int64)
+    wanted, price = np.full(4, 250), np.full(4, 1_000.0)
+    assert _step.need(wanted[:1], price[:1], 0, **_costed(1)).tolist() == [251_395]
+    got = _step.allocate(wanted, price, lots, where, 1_000_000, 0, **_costed(4))
+    assert got.tolist() == [248, 248, 248, 248]
+    assert int(_step.need(got, price, 0, **_costed(4)).sum()) == 997_564
+    rng = np.random.default_rng(1087)
+    for _ in range(200):
+        wanted = rng.integers(1, 3_000, 4)
+        price = rng.integers(500, 5_000, 4).astype(np.float64)
+        cash = int(rng.integers(1_000, 2 * int((wanted * price).sum())))
+        got = _step.allocate(wanted, price, lots, where, cash, 0, **_costed(4))
+        assert ((got >= 0) & (got <= wanted)).all()
+        assert int(_step.need(got, price, 0, **_costed(4)).sum()) <= cash
+
+
+def test_allocation_exact_fit_and_one_short() -> None:
+    """5.6.7 (2): with costs on, an order of q shares with cash equal to their need buys q, and
+    with one minor unit less buys q - 1; the search ends with no tolerance letting a short
+    buy through."""
+    price, lot, where = np.array([1_000.0]), np.ones(1, np.int64), np.zeros(1, np.int32)
+    exact = int(_step.need(np.array([700]), price, 0, **_costed(1))[0])
+    assert exact == 700_000 + 1_000 + 1_852  # 10 x 700 x sqrt(0.07) = 1,852.0
+    for cash, bought in ((exact, 700), (exact - 1, 699)):
+        got = _step.allocate(np.array([700]), price, lot, where, cash, 0, **_costed(1))
+        assert got.tolist() == [bought]
