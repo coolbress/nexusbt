@@ -32,7 +32,8 @@ input:
   variants: {adv_min_obs: [1, 10]}
 
 # One row per variant and session. `new_listing_blocks` is the run's count after that session;
-# `new_listing` is null where 8.2 says nothing of it (see #1080 "Not sure yet").
+# `new_listing` is the session's order event's: true in the first session, false after it,
+# never null (5.6.5; #1087 Decisions, 4, 2026-12-09).
 #
 # Derivation, to be recomputed by hand (a person's own check is still owed, 8.2):
 #   (a) session 1: no reference_price and no previous close -> no U, D; no session before it ->
@@ -45,6 +46,6 @@ input:
 #       adv_min_obs 10: 1 < 10 -> blocked(capacity_unknown) again
 expected:
   - {adv_min_obs: 1, session: 1, up_limit: null, down_limit: null, event: blocked(capacity_unknown), new_listing: true, fill_qty: 0, fill_price: null, new_listing_blocks: 1}
-  - {adv_min_obs: 1, session: 2, up_limit: 33800, down_limit: 18200, event: null, new_listing: null, fill_qty: 100, fill_price: 30000, new_listing_blocks: 1}
+  - {adv_min_obs: 1, session: 2, up_limit: 33800, down_limit: 18200, event: null, new_listing: false, fill_qty: 100, fill_price: 30000, new_listing_blocks: 1}
   - {adv_min_obs: 10, session: 1, up_limit: null, down_limit: null, event: blocked(capacity_unknown), new_listing: true, fill_qty: 0, fill_price: null, new_listing_blocks: 1}
-  - {adv_min_obs: 10, session: 2, up_limit: 33800, down_limit: 18200, event: blocked(capacity_unknown), new_listing: null, fill_qty: 0, fill_price: null, new_listing_blocks: 1}
+  - {adv_min_obs: 10, session: 2, up_limit: 33800, down_limit: 18200, event: blocked(capacity_unknown), new_listing: false, fill_qty: 0, fill_price: null, new_listing_blocks: 1}
