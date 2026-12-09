@@ -19,14 +19,14 @@ ONE = np.ones(1, np.int64)
 
 
 def _cap(qty: list[int], side: list[Side], volume: float = 10_000.0, adv: float = 10_000.0,
-         sessions: int = 20) -> tuple[list[int], list[int]]:  # fmt: skip
+         sessions: int = 20, lot: int = 1) -> tuple[list[int], list[int]]:  # fmt: skip
     """`_step.volume_cap` on one instrument at the defaults (0.05, 0.10, 10 sessions), the
     orders taken in the order given."""
     n = len(qty)
     took, why = _step.volume_cap(
         np.array(qty, np.int64), np.array(side, np.int8), np.zeros(n, np.int32),
         np.arange(n, dtype=np.int64), np.array([adv]), np.array([sessions], np.int64),
-        np.array([volume]), ONE, 0.05, 0.10, 10,
+        np.array([volume]), np.array([lot], np.int64), 0.05, 0.10, 10,
     )  # fmt: skip
     return took.tolist(), why.tolist()
 
@@ -45,6 +45,8 @@ def test_the_cap_is_shared_per_direction_in_the_processing_order() -> None:
     # (`capacity_unknown`; #1087 Decisions, 1).
     assert _cap([100], [Side.BUY], sessions=9) == ([0], [3])
     assert _cap([100], [Side.BUY], volume=math.nan) == ([0], [3])
+    # floor_lot: 0.05 x 9,650 = 482.5 shares in lots of 100 is a cap of 400.
+    assert _cap([1_000], [Side.BUY], adv=9_650.0, lot=100) == ([400], [1])
 
 
 def _buy(cash: int = 100_000_000, **more: Tif) -> AccountState:
@@ -54,10 +56,9 @@ def _buy(cash: int = 100_000_000, **more: Tif) -> AccountState:
                  **more)  # fmt: skip
 
 
-def _session(n: int, volume: float, weight: float | None = None) -> SessionInputs:
+def _session(n: int, volume: float) -> SessionInputs:
     price = np.array([10_000.0])
-    target = None if weight is None else np.array([weight])
-    return SessionInputs(n, price, price, price, ONE, 0, target, np.zeros(1, np.int8),
+    return SessionInputs(n, price, price, price, ONE, 0, None, np.zeros(1, np.int8),
                          volume=np.array([volume]), adv=np.array([10_000.0]),
                          adv_sessions=np.array([20], np.int64))  # fmt: skip
 
@@ -100,14 +101,12 @@ def test_a_sale_the_cap_and_the_sellable_quantity_both_hold_back() -> None:
     assert o.quantities(result.state, 0) == (1_200, 400, 100, 700)
 
 
-def test_a_lot_above_one_floors_the_cap() -> None:
-    # floor_lot (5.6.6): 0.05 x 9,650 = 482.5 shares in lots of 100 is a cap of 400.
-    took, why = _step.volume_cap(
-        np.array([1_000], np.int64), np.array([Side.BUY], np.int8), np.zeros(1, np.int32),
-        np.zeros(1, np.int64), np.array([9_650.0]), np.array([20], np.int64),
-        np.array([10_000.0]), np.array([100], np.int64), 0.05, 0.10, 10,
-    )  # fmt: skip
-    assert (took.tolist(), why.tolist()) == ([400], [1])
+def test_orders_at_the_open_and_the_close_in_one_session_stop() -> None:
+    # One cap a session (5.6.6) across the two fill phases is not built: such a session stops.
+    both = o.add(_buy(), instrument_idx=0, side=Side.BUY, requested_qty=100,
+                 decision_price=10_000.0, at=o.At.CLOSE, eligible_from_session=1)  # fmt: skip
+    with pytest.raises(NotImplementedError, match="share one volume cap"):
+        step_session(both, _session(1, 10_000.0), SimConfig())
 
 
 def test_a_gtc_order_carries_the_rest_to_the_next_session() -> None:
