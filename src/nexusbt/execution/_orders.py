@@ -79,6 +79,7 @@ class OrderEvent:
     counted: str | None = None
     costs: tuple[tuple[str, int], ...] = ()
     cost_unrounded: float = 0.0
+    capacity_bound_reason: str | None = None  # a fill's, where the volume cap held it (5.6.6)
 
 
 def quantities(state: AccountState, row: int) -> tuple[int, int, int, int]:

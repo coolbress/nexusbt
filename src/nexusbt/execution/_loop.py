@@ -802,10 +802,11 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
         qty = np.where(limited > 0, 0, qty)  # a buy so blocked takes no share of the cash
         liquidation = None if session.limits is None else session.limits.liquidation_trading
         side, unit = state.order_side, session.minor_unit
+        order = _step.fill_order(side, state.order_purpose, of)
+        qty, capped = _capped(qty, state, session, config, order)  # before the cash (5.6.7)
         buys, bought = (side == Side.BUY) & (qty > 0), None
         slip = config.slippage_bps / 1e4
         dearer, cheaper = price * (1 + slip), price * (1 - slip)
-        order = _step.fill_order(side, state.order_purpose, of)
         rates, events = _cost_rates(config, side, of, session), []
         per_share = config.cost_profile == PRESET_COSTS
         for row in (int(r) for r in order if due[r]):
@@ -814,6 +815,8 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
             if why is None and limited[row]:  # the bar's reasons first (#1086 Decisions, 1)
                 why = _LIMIT[int(limited[row])]
                 counted = "limit_close_blocks" if limited[row] > 2 else None
+            if why is None and capped[row] == 3:  # no ADV or no volume to cap it by (5.6.6)
+                why = _step.CAP_REASONS[3]
             if why is not None:  # 0 filled, and the order carries over (5.6.5)
                 waits = Status(int(state.order_status[row]))
                 left = int(state.order_remaining_qty[row])  # what carries over (#914, 21)
@@ -856,6 +859,7 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                     event, price=float(paid[i]), cash_minor=entry,
                     costs=() if rates is None and not per_share else tuple(costs.items()),
                     cost_unrounded=cost.unrounded * 10.0**unit,
+                    capacity_bound_reason=_step.CAP_REASONS.get(int(capped[row])),
                 )  # fmt: skip
                 if liquidation is not None and liquidation[i]:  # 5.6.5's count
                     event = dataclasses.replace(event, counted="liquidation_trading_fills")
@@ -868,9 +872,36 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                 gone = int(qty[row]) - fills
                 state, event = o.qty_cancelled(state, row, gone, "insufficient_cash")
                 events.append(dataclasses.replace(event, price=float(paid[i])))
+            elif capped[row]:  # what the cap held back carries over (5.6.6, INV-18)
+                still = Status(int(state.order_status[row]))
+                left = int(state.order_remaining_qty[row])
+                events.append(OrderEvent(seq, "blocked", "capacity", left, still,
+                                         quantities=o.quantities(state, row)))  # fmt: skip
         return state, events
 
     return run
+
+
+def _capped(qty: _state.I64, state: AccountState, session: SessionInputs, config: SimConfig,
+            order: _state.I64) -> tuple[_state.I64, _state.I8]:  # fmt: skip
+    """`qty` within the session's volume cap of 5.6.6 (`_step.volume_cap`), and each order's
+    reason code, all 0 where no cap applies: the `zipline` preset's same-bar cap (5.6.15) is
+    not this one, and a session given without its ADV is one the run did not ask the cap of
+    (a run reads the volume, and the feed gives the ADV with it; E18 where the market has
+    none, 4.5). The cap is shared within the phase; a session whose orders fill at both the
+    open and the close would share it across the two, which this version does not do."""
+    none = np.zeros(len(qty), np.int8)
+    adv, counted, volume = session.adv, session.adv_sessions, session.volume
+    if config.capacity_basis != "lagged_adv" or adv is None or counted is None or volume is None:
+        return qty, none
+    waiting = np.isin(state.order_status, (Status.ACCEPTED, Status.PARTIALLY_FILLED))
+    if len(np.unique(state.order_at[waiting & (state.order_type == OrderType.MARKET)])) > 1:
+        raise NotImplementedError("orders at the open and at the close in one session share"
+                                  " one volume cap (5.6.6)")  # fmt: skip
+    return _step.volume_cap(qty, state.order_side, state.order_instrument_idx, order,
+                            adv, counted, volume, session.lot,
+                            config.max_participation, config.max_bar_participation,
+                            config.adv_min_obs)  # fmt: skip
 
 
 def _intraday(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:

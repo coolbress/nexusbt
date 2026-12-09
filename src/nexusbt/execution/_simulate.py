@@ -155,7 +155,7 @@ def simulate(targets: TargetFrame, market: MarketView, config: SimConfig,
     """Every session of `market` from its first, `initial` the account at the run's start. The
     last session stops after `close_mark`, its decision not run (5.6.14, #918 Decisions, 9).
     `sink` receives nothing yet: the events' files are T3.14a's (#921)."""
-    feed, state = Feed(market), initial
+    feed, state = Feed(market, adv_window=config.adv_window), initial
     decided = weights(targets, market)
     sessions = range(market.first, market.first + len(market.open_price))
     steps = []
