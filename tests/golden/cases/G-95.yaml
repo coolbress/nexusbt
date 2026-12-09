@@ -1,0 +1,54 @@
+# Golden case G-95 (spec 8.2): hand-calculated sizers. Expected values are literals;
+# `check/G-95.py` reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py`
+# compares the two. An implementation pull request does not change this file
+# (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden ticket ("spec
+# deviation").
+id: G-95
+description: >-
+  (a) `size.score("rank")` on three names ranked 1, 2, 3: u = n + 1 - rank = 3, 2, 1, so
+  0.5, 0.333333, 0.166667. (b) `size.score("raw")` on scores 2, 1, -1 (long side): u =
+  max(s, 0) = 2, 1, 0, so 0.666667, 0.333333, 0; the third gets weight 0 and no `skips` row.
+  (c) `size.vol_parity(target=0.15)` on two names with volatility 0.05 and 0.30: 0.075 / 0.05 =
+  1.5 and 0.075 / 0.30 = 0.25, sum 1.75 over 1, so all multiplied by 1/1.75: 0.857143,
+  0.142857; with volatility 0.10 and 0.30 the raw weights are 0.75 and 0.25, sum 1, no
+  multiplication. (d) `size.equal` on two names, 0.5 each, then the modifier `cash_floor(0.1)`:
+  sum 1 over 0.9, so all multiplied by 0.9 / 1: 0.45 each and cash 0.10.
+spec: "8.2 G-95; 5.5.1a `size.score` (`rank`: u = n + 1 - rank; `raw`: u = max(s, 0)), `size.vol_parity` (w = (target / n) / sigma, scaled by 1 / sum w when over 1), `size.equal`, `size.cash_floor` (multiplied by (1 - c) / sum |w| when over 1 - c)"
+
+# 8.2's English row reads "sigma 0.10, 0.30, 0.75, 0.25 (sum 1, no multiplication)" for the
+# second vol_parity example. With target 0.15 and four names those sigmas would give a sum of 0.7,
+# not 1. The Korean row reads "sigma 0.10 and 0.30 give 0.75 and 0.25 (sum 1)": two names, which
+# does give a sum of 1. This case takes the Korean reading; 0.75 and 0.25 are results, not inputs.
+input:
+  a: {transform: rank, ranks: {A: 1, B: 2, C: 3}}
+  b: {transform: raw, scores: {A: 2, B: 1, C: -1}, side: long}
+  c: {target: 0.15, parts: {c1: {sigma: {A: 0.05, B: 0.30}}, c2: {sigma: {A: 0.10, B: 0.30}}}}
+  d: {sizer: equal, weights: {A: 0.5, B: 0.5}, modifier: "cash_floor(0.1)"}
+
+# One row per name. `raw` is u (a, b), the unscaled weight (target / n) / sigma (c) or the
+# weight before the modifier (d); `scale` the factor applied to it (null for a and b, where u is
+# divided by its sum); `weight` the result. Two more rows: (b)'s `skips_rows`, and (d)'s cash.
+#
+# Derivation, by hand (5.5.1a):
+#   (a) u = 3 + 1 - rank = 3, 2, 1; sum 6; weights 0.5, 0.333333, 0.166667
+#   (b) u = max(2, 0) = 2, max(1, 0) = 1, max(-1, 0) = 0; sum 3; weights 0.666667, 0.333333, 0
+#       the third name is at weight 0 through u = 0: it is not skipped, so 0 skips rows
+#   (c1) target / n = 0.075; 0.075 / 0.05 = 1.5, 0.075 / 0.30 = 0.25; sum 1.75 > 1
+#        scale 1 / 1.75 = 0.571429; weights 0.857143, 0.142857
+#   (c2) 0.075 / 0.10 = 0.75, 0.075 / 0.30 = 0.25; sum 1 -> scale 1; weights 0.75, 0.25
+#   (d) 0.5, 0.5; sum 1 > 1 - 0.1 = 0.9; scale 0.9 / 1 = 0.9; weights 0.45 each; cash 1 - 0.9 = 0.10
+expected:
+  - {part: a, instrument: A, raw: 3, scale: null, weight: 0.5}
+  - {part: a, instrument: B, raw: 2, scale: null, weight: 0.333333}
+  - {part: a, instrument: C, raw: 1, scale: null, weight: 0.166667}
+  - {part: b, instrument: A, raw: 2, scale: null, weight: 0.666667}
+  - {part: b, instrument: B, raw: 1, scale: null, weight: 0.333333}
+  - {part: b, instrument: C, raw: 0, scale: null, weight: 0.0}
+  - {part: b, instrument: skips_rows, raw: 0, scale: null, weight: null}
+  - {part: c1, instrument: A, raw: 1.5, scale: 0.571429, weight: 0.857143}
+  - {part: c1, instrument: B, raw: 0.25, scale: 0.571429, weight: 0.142857}
+  - {part: c2, instrument: A, raw: 0.75, scale: 1.0, weight: 0.75}
+  - {part: c2, instrument: B, raw: 0.25, scale: 1.0, weight: 0.25}
+  - {part: d, instrument: A, raw: 0.5, scale: 0.9, weight: 0.45}
+  - {part: d, instrument: B, raw: 0.5, scale: 0.9, weight: 0.45}
+  - {part: d, instrument: cash, raw: null, scale: null, weight: 0.1}
