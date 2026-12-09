@@ -23,7 +23,7 @@ from nexusbt.contracts import (
     SnapshotError,
     VerifyPolicy,
 )
-from nexusbt.data._actions import resolved_actions
+from nexusbt.data._actions import ActionRows, resolved_actions
 from nexusbt.data._block import MarketBlock as MarketBlock
 from nexusbt.data._block import block_columns, build_block, listed_at
 from nexusbt.data._calendar import Calendar as Calendar
@@ -182,6 +182,7 @@ class Snapshot:
         daily_columns: int = 0,
     ) -> None:
         self._manifest, self._hashes, self._markets = manifest, hashes, markets
+        self._action_rows = ActionRows(manifest)  # read on the first `actions` call (#621)
         self.warnings, self.assumptions = dict(warnings), assumptions
         self.ca_exclusions, self._decided = ca_exclusions, decided
         self.unchecked, self.daily, self.daily_columns = unchecked, dict(daily or {}), daily_columns
@@ -279,7 +280,7 @@ class Snapshot:
 
     def actions(self, market: str, cutoff: object) -> ResolvedActions:
         """`market`'s corporate-action chains as known at `cutoff` (5.3.3a)."""
-        return resolved_actions(self._manifest, market, cutoff)
+        return resolved_actions(self._action_rows, market, cutoff)
 
     def events(self, market: str, start: object, end: object) -> EventTables:
         raise NotImplementedError
