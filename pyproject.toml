@@ -139,6 +139,7 @@ addopts = [
     "-m",
     "not parity and not perf_smoke and not examples and not slow",
     "--hypothesis-profile=ci",
+    "--durations=15",  # each run's log lists its 15 slowest tests, `ci / test`'s too (#1056)
 ]
 # A test marked `xfail` that passes is a failure too, so the mark is removed
 # when the bug it waited on is fixed.
