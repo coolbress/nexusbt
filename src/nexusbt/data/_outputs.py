@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pyarrow as pa
 
+from nexusbt_tds import hash as _hash
 from nexusbt_tds.hash import table_hash
 
 _TAGS = {pa.int8(): "i8", pa.int16(): "i16", pa.int32(): "i32", pa.int64(): "i64",
@@ -43,5 +44,7 @@ def table_value_hash(table: pa.Table, key: Sequence[str], tmp_dir: Path | None =
         if tag is None:
             raise TypeError(f"{field.name}: {field.type} has no TDS type (TDS 3.2)")
         columns.append((field.name, tag))
+    if table.num_rows <= _hash.BATCH_ROWS:  # one batch is sorted in memory: nothing spills
+        return table_hash(table, columns, key, Path("."), [])
     with tempfile.TemporaryDirectory(prefix="nexusbt-hash-", dir=tmp_dir) as folder:
         return table_hash(table, columns, key, Path(folder), [])

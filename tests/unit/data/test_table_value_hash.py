@@ -85,12 +85,14 @@ def _big(rows: int) -> pa.Table:
 _BIG_TAGS = [("k", "i64"), ("s", "string"), ("x", "f64"), ("n", "i32")]
 
 
+@pytest.mark.parametrize("rows", [0, 63, 64, 65, 128, 1_000])
 @pytest.mark.parametrize("key", [("k",), ()])
 def test_a_table_of_many_batches_hashes_to_the_bytes_of_one(
-    monkeypatch: pytest.MonkeyPatch, key: tuple[str, ...]
+    monkeypatch: pytest.MonkeyPatch, key: tuple[str, ...], rows: int
 ) -> None:
-    """The batches are sorted apart and merged: the hex is the one `encode_table` gives."""
-    table = _big(1_000)
+    """The batches are sorted apart and merged: the hex is the one `encode_table` gives, for an
+    empty table, a batch less one, one batch, and one more, an exact multiple, and many."""
+    table = _big(rows)
     expected = hashlib.sha256(encode_table(table, _BIG_TAGS, key)).hexdigest()
     monkeypatch.setattr(hash_module, "BATCH_ROWS", 64)  # 16 runs, merged through a temp file
     assert table_value_hash(table, key) == expected
