@@ -1,0 +1,27 @@
+# Golden case G-85 (spec 8.2): the `regime` rule. Expected values are literals; `check/G-85.py`
+# reaches them by arithmetic only, and `tests/golden/test_handcalc_self.py` compares the two. An
+# implementation pull request does not change this file (`tests/repo/test_golden_guard.py`); a
+# wrong value reopens the golden ticket ("spec deviation").
+id: G-85
+description: >-
+  `risk.regime(cond, off=0.3, on_unknown="on")` on four names at 0.25 each. (a) The condition
+  is false at the decision: every m = off = 0.3, so each name gets 0.075 and cash is 0.70. (b)
+  The condition is unknown, and `on_unknown="on"` reads it as true: m = 1, the four names stay
+  at 0.25 and cash is 0. (The 8.2 row names `on_unknown="on"` for (b) only; (a) does not depend
+  on it.)
+spec: "8.2 G-85; 5.5.2 `risk.regime(cond, off=0.0, on_unknown=\"off\")` (when `cond` is false every `m = off`; when unknown, `on_unknown` says which side)"
+
+input:
+  off: 0.3
+  on_unknown: "on"
+  names: {A: 0.25, B: 0.25, C: 0.25, D: 0.25}
+  parts: {a: "condition false", b: "condition unknown"}
+
+# One row per part; `m` the multiplier of every name, `weight_each` and `cash` the result.
+#
+# Derivation, by hand (5.5.2):
+#   (a) m = 0.3; 0.25 x 0.3 = 0.075 each; sum 4 x 0.075 = 0.30; cash 1 - 0.30 = 0.70
+#   (b) unknown read as on: m = 1; 0.25 each; sum 1; cash 0
+expected:
+  - {part: a, m: 0.3, weight_each: 0.075, cash: 0.7}
+  - {part: b, m: 1.0, weight_each: 0.25, cash: 0.0}
