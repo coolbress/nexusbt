@@ -1,0 +1,35 @@
+# Golden case G-80 (spec 8.2): equal risk contribution with a correlated pair, and its
+# fallback. Expected values are literals; `check/G-80.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-80
+description: >-
+  (a) A and B with correlation 1 and volatility 0.1 each, C independent with volatility 0.1:
+  equal risk contributions need 2a^2 = c^2 and 2a + c = 1, so a = 1/(2 + sqrt 2) = 0.292893 and
+  c = 0.414214. The covariance is singular and the descent still converges. (b) 150 valid rows
+  of a 252 window, under 0.8 x 252 = 201.6: the `inverse_vol` weights, 1/3 each, and one E43
+  with reason `erc_fallback:c`.
+spec: "8.2 G-80; 5.5.1a `size.erc` (coordinate descent; fallback (c) fewer than `min_obs` x L rows, E43, `skips` reason `erc_fallback:c`)"
+
+input:
+  a: {sigma: {A: 0.1, B: 0.1, C: 0.1}, correlation: {A-B: 1, A-C: 0, B-C: 0}}
+  b: {lookback: 252, min_obs: 0.8, valid_rows: 150, names: 3, sigma: "equal"}
+
+# One row per name in (a); `risk_share` = w_i (Sigma w)_i / (w' Sigma w). One row in (b) for the
+# weights, one for the notice.
+#
+# Derivation, by hand (5.5.1a):
+#   (a) A and B move as one name of weight 2a: its contribution 2a x 0.1 x (2a x 0.1) = 0.04 a^2,
+#       half to each; C: c^2 x 0.01. Equal means 0.02 a^2 = 0.01 c^2, so c^2 = 2 a^2, c = sqrt2 a
+#       2a + sqrt2 a = 1, a = 1 / (2 + 1.414214) = 0.292893, c = 0.414214
+#       variance 0.06 a^2; A: a x (0.01 a + 0.01 a) = 0.02 a^2, a third; B the same; C: 0.01 c^2
+#       = 0.02 a^2, a third
+#   (b) 0.8 x 252 = 201.6 > 150 -> fallback (c): inverse_vol with equal sigma = 1/3 each
+#       E43 count 1, skips reason erc_fallback:c
+expected:
+  - {part: a, instrument: A, weight: 0.292893, risk_share: 0.333333}
+  - {part: a, instrument: B, weight: 0.292893, risk_share: 0.333333}
+  - {part: a, instrument: C, weight: 0.414214, risk_share: 0.333333}
+  - {part: b, instrument: all, weight: 0.333333, risk_share: null}
+  - {part: b, instrument: notice, weight: null, risk_share: "E43 x1 erc_fallback:c"}
