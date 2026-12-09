@@ -20,8 +20,9 @@ OPEN_2 = 30_000
 
 # Session 1: no reference_price and no previous close, so no U or D (5.6.5); no session before
 # it, so ADV is unknown under any adv_min_obs >= 1: blocked(capacity_unknown), new_listing.
-# Session 2: ref = session 1's close. U snapped down to the 50-won grid (20,000 to 50,000), D up
-# to the 10-won grid (5,000 to 20,000).
+# Session 2 is not the first: new_listing is false, never null (5.6.5), and
+# new_listing_blocks counts the first session's block only. ref = session 1's close. U snapped
+# down to the 50-won grid (20,000 to 50,000), D up to the 10-won grid (5,000 to 20,000).
 up, down = CLOSE_1 * (1 + PCT), CLOSE_1 * (1 - PCT)
 U_2, D_2 = floor(up / 50) * 50, ceil(down / 10) * 10
 assert 20_000 <= up < 50_000, "U's band: the 50-won grid"
@@ -41,10 +42,10 @@ FIRST: dict[str, Any] = {"session": 1, "up_limit": None, "down_limit": None,
 ROWS = (
     {"adv_min_obs": 1} | FIRST,
     {"adv_min_obs": 1, "session": 2, "up_limit": U_2, "down_limit": D_2, "event": None,
-     "new_listing": None, "fill_qty": QTY, "fill_price": OPEN_2, "new_listing_blocks": 1},
+     "new_listing": False, "fill_qty": QTY, "fill_price": OPEN_2, "new_listing_blocks": 1},
     {"adv_min_obs": 10} | FIRST,
     {"adv_min_obs": 10, "session": 2, "up_limit": U_2, "down_limit": D_2,
-     "event": "blocked(capacity_unknown)", "new_listing": None, "fill_qty": 0,
+     "event": "blocked(capacity_unknown)", "new_listing": False, "fill_qty": 0,
      "fill_price": None, "new_listing_blocks": 1},
 )  # fmt: skip
 
