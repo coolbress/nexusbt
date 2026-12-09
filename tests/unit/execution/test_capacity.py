@@ -4,6 +4,7 @@ the reason a fill carries, and what an order the cap holds back does next."""
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -48,9 +49,9 @@ def test_the_cap_is_shared_per_direction_in_the_processing_order() -> None:
     assert _step.CAP_REASONS == {1: "adv", 2: "bar_volume", 3: "capacity_unknown"}
 
 
-def _buy(**more: Tif) -> AccountState:
-    """A market buy of 1,200 at the open, due from session 1, with 100,000,000 won."""
-    return o.add(AccountState.start(1, 100_000_000), instrument_idx=0, side=Side.BUY,
+def _buy(cash: int = 100_000_000, **more: Tif) -> AccountState:
+    """A market buy of 1,200 at the open, due from session 1, with `cash` won."""
+    return o.add(AccountState.start(1, cash), instrument_idx=0, side=Side.BUY,
                  requested_qty=1_200, decision_price=10_000.0, eligible_from_session=1,
                  **more)  # fmt: skip
 
@@ -76,6 +77,39 @@ def test_a_day_order_the_cap_holds_back_expires_at_the_session_end() -> None:
     assert o.quantities(result.state, 0) == (1_200, 500, 700, 0)
     assert Status(result.state.order_status[0]) is Status.EXPIRED
     assert result.state.cash_minor == 100_000_000 - 5_000_000
+
+
+def test_a_sale_the_cap_and_the_sellable_quantity_both_hold_back() -> None:
+    # A sale of 1,000 against a cap of 500, 300 of the 1,000 held sellable: 300 fill, and the
+    # 700 carried over are one `blocked(capacity)`, the table's order of 5.6.2 (#1087
+    # Decisions, 7). The sellable quantity, not the cap, bound the 300: the fill's
+    # `capacity_bound_reason` is null (5.6.6; Decisions, 3).
+    held = np.array([1_000], np.int64)
+    start = replace(AccountState.start(1, 0), qty=held, sellable_qty=np.array([300], np.int64))
+    state = o.add(start, instrument_idx=0, side=Side.SELL, requested_qty=1_000,
+                  decision_price=10_000.0, eligible_from_session=1)  # fmt: skip
+    result = step_session(state, _session(1, 10_000.0), SimConfig())
+    said = [(e.kind, e.reason, e.qty, e.capacity_bound_reason) for _, e in result.events]
+    assert said[-2:] == [("fill", None, 300, None), ("blocked", "capacity", 700, None)]
+    assert o.quantities(result.state, 0) == (1_000, 300, 0, 700)
+    # A buy the cap takes to 500 and the cash to 400: the 100 cancelled for the cash end
+    # the session's reason (5.6.2), the 700 above the cap carry over; the fill's reason is
+    # null, the cash having bound it.
+    result = step_session(_buy(4_000_000), _session(1, 10_000.0), SimConfig())
+    said = [(e.kind, e.reason, e.qty, e.capacity_bound_reason) for _, e in result.events]
+    assert said[-2:] == [("fill", None, 400, None), ("qty_cancelled", "insufficient_cash", 100,
+                                                       None)]  # fmt: skip
+    assert o.quantities(result.state, 0) == (1_200, 400, 100, 700)
+
+
+def test_a_lot_above_one_floors_the_cap() -> None:
+    # floor_lot (5.6.6): 0.05 x 9,650 = 482.5 shares in lots of 100 is a cap of 400.
+    took, why = _step.volume_cap(
+        np.array([1_000], np.int64), np.array([Side.BUY], np.int8), np.zeros(1, np.int32),
+        np.zeros(1, np.int64), np.array([9_650.0]), np.array([20], np.int64),
+        np.array([10_000.0]), np.array([100], np.int64), 0.05, 0.10, 10,
+    )  # fmt: skip
+    assert (took.tolist(), why.tolist()) == ([400], [1])
 
 
 def test_a_gtc_order_carries_the_rest_to_the_next_session() -> None:

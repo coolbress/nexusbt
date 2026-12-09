@@ -859,20 +859,24 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                     event, price=float(paid[i]), cash_minor=entry,
                     costs=() if rates is None and not per_share else tuple(costs.items()),
                     cost_unrounded=cost.unrounded * 10.0**unit,
-                    capacity_bound_reason=_step.CAP_REASONS.get(int(capped[row])),
+                    # the cap's term where it bound this fill's quantity, not the cash or the
+                    # sellable quantity below it (5.6.6; #1087 Decisions, 3)
+                    capacity_bound_reason=(_step.CAP_REASONS.get(int(capped[row]))
+                                           if fills == qty[row] else None),
                 )  # fmt: skip
                 if liquidation is not None and liquidation[i]:  # 5.6.5's count
                     event = dataclasses.replace(event, counted="liquidation_trading_fills")
                 events.append(event)
-            if over:  # the part above `sellable_qty` carries over, as one `blocked` event
-                still = Status(int(state.order_status[row]))
+            if over and not capped[row]:  # the part above `sellable_qty` carries over, as one
+                still = Status(int(state.order_status[row]))  # `blocked` event
                 events.append(OrderEvent(seq, "blocked", "not_sellable", over, still,
                                          quantities=o.quantities(state, row)))  # fmt: skip
-            elif fills < qty[row]:  # the part not bought is cancelled, not carried over
+            elif not over and fills < qty[row]:  # the part not bought is cancelled
                 gone = int(qty[row]) - fills
                 state, event = o.qty_cancelled(state, row, gone, "insufficient_cash")
                 events.append(dataclasses.replace(event, price=float(paid[i])))
-            elif capped[row]:  # what the cap held back carries over (5.6.6, INV-18)
+            elif capped[row]:  # what the cap held back carries over (5.6.6, INV-18), the part
+                # above `sellable_qty` with it, under the cap's one reason (#1087, 2026-12-09)
                 still = Status(int(state.order_status[row]))
                 left = int(state.order_remaining_qty[row])
                 events.append(OrderEvent(seq, "blocked", "capacity", left, still,
