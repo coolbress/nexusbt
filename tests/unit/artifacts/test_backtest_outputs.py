@@ -230,6 +230,11 @@ def test_a_decision_of_no_order_is_its_own_row() -> None:
     listed = dataclasses.replace(view, listing_session=np.zeros(1, np.int64))
     rows = orders_table(result, listed, calendar, grid, ids, start).to_pylist()
     assert [r["new_listing"] for r in rows] == [True, False, None, False]
+    # An order's event without it would be a null in the file: the write stops instead.
+    unset = dataclasses.replace(replaced, new_listing=None)
+    lacking = (steps[0], dataclasses.replace(steps[1], events=((Phase.DECISION, unset),)))
+    with pytest.raises(AssertionError, match="an event 'CANCELLED' without new_listing"):
+        orders_table(SimResult(two, (0, 1), lacking, ("X",)), view, calendar, grid, ids, start)
 
 
 _EVENTS = re.compile(r"^`account_events\.parquet` canonical columns \(schema "
