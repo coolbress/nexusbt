@@ -385,6 +385,9 @@ def test_allocation_reads_the_session_q_before() -> None:
     alone = _step.need(one, price, 0, **kw).tolist()
     after = _step.need(one, price, 0, q_before=np.array([500]), **kw).tolist()
     assert (alone, after) == ([400_000 + 800], [400_000 + 1_582])
+    for unknown in (0.0, np.nan):  # an ADV of 0 or none is no impact of 0: it stops
+        with pytest.raises(AssertionError, match="a positive ADV"):
+            _step.need(one, price, 0, impact=np.array([10.0]), adv=np.array([unknown]))
     whole = int(_step.need(np.array([900]), price, 0, **kw)[0])
     split, pair = np.array([400, 500]), np.zeros(2, np.int32)
     both: dict[str, Any] = {"impact": np.full(2, 10.0), "adv": np.full(2, 10_000.0)}

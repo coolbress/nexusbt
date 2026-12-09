@@ -137,8 +137,8 @@ def need(qty: I64, price: F64, minor_unit: int, cost_bps: F64 = NO_COST, *,
         charged = np.maximum(commission[:, 1] * 10.0**minor_unit, amount * commission[:, 0] / 1e4)
         costs = costs + _state.round_minor(np.where(qty > 0, charged, 0.0))
     if impact is not None:
-        if adv is None:
-            raise AssertionError("an impact without the ADV it is read against")
+        if adv is None or not (adv[qty > 0] > 0).all():  # NaN is not above 0
+            raise AssertionError("an impact without a positive ADV to read it against")
         start = np.zeros(len(qty)) if q_before is None else q_before.astype(np.float64)
         after = start + qty
         moved = after * (after / adv) ** a2 - start * (start / adv) ** a2
