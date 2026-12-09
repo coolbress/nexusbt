@@ -587,3 +587,99 @@ def test_G114() -> None:  # noqa: N802 - plan T3.5a's name
                                                  "proceeds_minor")},
                          "liquidation_trading_fills": counted})  # fmt: skip
     assert rows == case["expected"]
+
+
+def _capped_run(given: dict[str, Any], bars: list[dict[str, Any]],
+                first: int) -> list[dict[str, Any]]:  # fmt: skip
+    """A volume-cap case (5.6.6): its market buy, due from session `first`, through the feed
+    (the ADV read from the bars before each session) and the loop; per session, the ADV, the
+    cap of the case's own arithmetic, the events, the quantities and the cash."""
+    settings, placed = given["settings"], given["order"]
+    assert (placed["side"], placed["type"], placed["at"], placed["tif"], given["costs"]) == (
+        "buy", "market", "open", "gtc", {"profile": "none"})  # fmt: skip
+    by_session = _sessions(bars)
+    numbers = sorted(by_session)
+    days = tuple(dt.date(2020, 1, 1) + dt.timedelta(days=k) for k in range(len(numbers)))
+    opens = tuple(dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC) for d in days)
+    cell = {k: np.array([[math.nan if by_session[n].get(k) is None else float(by_session[n][k])]
+                         for n in numbers]) for k in ("open", "close", "volume")}  # fmt: skip
+    for k in ("open", "close"):  # a traded bar without prices is at 10,000 (G-11)
+        given_price = np.array([[OBS[by_session[n]["obs_status"]] == 0] for n in numbers])
+        cell[k] = np.where(given_price & np.isnan(cell[k]), 10_000.0, cell[k])
+    status = np.array([[OBS[by_session[n]["obs_status"]]] for n in numbers], np.int8)
+    at = numbers.index(first)
+    view = c.MarketView(
+        market="KR", snapshot_id="s", producer="p", currency="KRW", minor_unit=0,
+        calendar=days, ts_open=opens, first=at, instruments=(given["instrument_id"],),
+        lot=np.ones(1, np.int64), open_price=cell["open"][at:], close_price=cell["close"][at:],
+        obs_status=status[at:], halted_full_day=None, actions=lambda ts: c.ResolvedActions({}),
+        volume=cell["volume"][at:], volume_before=cell["volume"][:at], status_before=status[:at],
+    )  # fmt: skip
+    config = SimConfig(max_participation=settings["max_participation"],
+                       max_bar_participation=settings["max_bar_participation"],
+                       adv_min_obs=settings["adv_min_obs"])  # fmt: skip
+    state = o.add(AccountState.start(1, given["capital_minor"]), instrument_idx=0,
+                  side=o.Side.BUY, requested_qty=placed["requested_qty"],
+                  decision_price=10_000.0, at=o.At.OPEN, eligible_from_session=at)  # fmt: skip
+    feed, rows = execution._feed.Feed(view), []
+    for t in range(at, len(numbers)):
+        inputs = feed.inputs(t, state)
+        result = step_session(state, inputs, config)
+        feed.seen(result)
+        state = result.state
+        assert inputs.adv is not None
+        assert inputs.adv_sessions is not None
+        adv, volume = float(inputs.adv[0]), float(cell["volume"][t, 0])
+        known = int(inputs.adv_sessions[0]) >= settings["adv_min_obs"]
+        fills = [e for _, e in result.events if e.kind == "fill"]
+        blocked = [e.reason for _, e in result.events if e.kind == "blocked"]
+        rows.append({
+            "session": numbers[t], "adv_sessions": int(inputs.adv_sessions[0]),
+            "adv": adv if known else None,
+            "cap": math.floor(min(settings["max_participation"] * adv,
+                                  settings["max_bar_participation"] * volume)) if known else None,
+            "event": f"blocked({blocked[0]})" if blocked else None,
+            "capacity_bound_reason": fills[0].capacity_bound_reason if fills else None,
+            "fill_qty": fills[0].qty if fills else 0,
+            "fill_price": fills[0].price if fills else None,
+            **{f"{k}_qty": int(getattr(state, f"order_{k}_qty")[0])
+               for k in ("filled", "cancelled", "remaining")},
+            "status": Status(state.order_status[0]).name, "cash_minor": state.cash_minor,
+        })  # fmt: skip
+    return rows
+
+
+def _matches(case_rows: list[dict[str, Any]], rows: list[dict[str, Any]]) -> None:
+    """The rows equal the case's in every column it gives but its own arithmetic's."""
+    want = [{k: v for k, v in r.items() if k not in ("smaller_term", "line")} for r in case_rows]
+    assert [{k: row[k] for k in w} for w, row in zip(want, rows, strict=True)] == want
+
+
+def test_G10() -> None:  # noqa: N802 - plan T3.5b's name
+    """G-10: 1,200 shares against the 5.6.6 defaults fill 500 (the ADV term), 300 (session 2's
+    own volume) and the 400 left in session 3, whose cap of 482 is computed again from an ADV
+    of 9,650 that holds session 2's low volume; each remainder carried over (INV-18)."""
+    case = yaml.safe_load((CASES / "G-10.yaml").read_text(encoding="utf-8"))
+    rows = _capped_run(case["input"], case["input"]["bars"], 1)
+    _matches(case["expected"], rows)
+    assert [r["capacity_bound_reason"] for r in rows] == ["adv", "bar_volume", None]
+
+
+def test_G56_bar_volume_cap() -> None:  # noqa: N802 - plan T3.5b's name
+    """G-56: a day of 2,000 shares lets 200 of a 50,000-share buy fill (`bar_volume`) and the
+    49,800 carry over; the next ADV, 950,100, caps session 2 at 47,505 (`adv`). The contrast's
+    full volume fills the whole order, a cap equal to the order binding nothing (5.6.6)."""
+    given = (case := yaml.safe_load((CASES / "G-56.yaml").read_text(encoding="utf-8")))["input"]
+    assert given["settings"]["volume_cap"] == "session"  # the default, the only mode built
+    for line, part in given["lines"].items():
+        expected = [r for r in case["expected"] if r["line"] == line]
+        _matches(expected, _capped_run(given, part["bars"], 1)[: len(expected)])
+
+
+def test_G11() -> None:  # noqa: N802 - #1086's name
+    """G-11: a new listing whose window holds nine sessions in session 11 (the halted one out,
+    the no-trade one in at 0) is `blocked(capacity_unknown)` and carries over; with the tenth
+    in session 12, ADV 9,000 caps it at 450 and the 100 fill (5.6.6)."""
+    given = (case := yaml.safe_load((CASES / "G-11.yaml").read_text(encoding="utf-8")))["input"]
+    assert given["order"]["decision_session"] == 10
+    _matches(case["expected"], _capped_run(given, given["bars"], 11))

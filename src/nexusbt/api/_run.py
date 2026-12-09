@@ -131,8 +131,9 @@ def run_backtest(
         said_e30 += [f"E30 {unverified_said(f.market, f.count)}" for f in opened.fallbacks
                      if f.id == "F-09" and f.market == market]  # 4.5 F-09's  # fmt: skip
         dropped = dropped_rows(opened, set(left), said_e30)  # one E30 (4.4 step 5, #866)
-        read_volume = got.knobs.tradability_rules == "zero_volume_only"
-        view = market_view(opened, market, grid.start, grid.end, volume=read_volume)
+        # The volume cap (5.6.6) and the preset's tradability (5.6.15) read the bars' volume.
+        view = market_view(opened, market, grid.start, grid.end, volume=True,
+                           adv_window=got.knobs.adv_window)  # fmt: skip
         no_price = no_price_rows(opened, set(left) | view.no_price, said_e30)  # (4.4, #874)
         if got.knobs.tradability_rules == "on":  # the preset reads no halt or limit (5.6.15)
             tradability_warned(opened, view, said_e30)  # 5.6.5's E30s (#1086)
