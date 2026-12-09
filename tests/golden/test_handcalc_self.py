@@ -291,6 +291,10 @@ SIZING_RISK = (
     "G-81",  # vol_target's k from four terms; the fourth keeps a short sale from being blocked
     "G-82",  # group_caps: a sector of 0.75 cut by 2/3 to 0.166667 a name; <unknown> group counted
     "G-83",  # stop_risk: 1% over 5% = 0.2, capped at 0.1; twelve names scaled to 0.083333
+    "G-84",  # drawdown_brake: braked at DD 0.227273, back by the shadow index at DDs 0.090909
+    "G-85",  # regime: off 0.3 -> 0.075 a name, cash 0.70; unknown with on_unknown="on": unchanged
+    "G-86",  # rule order: group_caps then vol_cap leaves (0.25, 0.25, 0.2); the reverse cuts more
+    "G-87",  # risk off = canonical; screen without a ledger: E42; with one, DD 0.227273 -> m 0
 )
 
 
@@ -299,6 +303,14 @@ def test_case_G78_to_G87_expected_present(case_id: str) -> None:  # noqa: N802 -
     case, rows = _case(case_id)
     assert case["id"] == case_id
     assert case["expected"], f"{case_id} has no expected rows"
+    assert nan_as_text(rows) == nan_as_text(case["expected"])
+
+
+def test_case_G95_expected_present() -> None:  # noqa: N802 - spec 10.1's name
+    """G-95, the hand-calculated sizers: score (rank, raw), vol_parity, equal + cash_floor."""
+    case, rows = _case("G-95")
+    assert case["id"] == "G-95"
+    assert case["expected"], "G-95 has no expected rows"
     assert nan_as_text(rows) == nan_as_text(case["expected"])
 
 
