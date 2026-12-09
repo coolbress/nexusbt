@@ -1599,7 +1599,8 @@ def test_G133_lot_from_pack_or_E13(  # noqa: N802 - plan T3.13c's name
     case = yaml.safe_load((CASES / "G-133.yaml").read_text(encoding="utf-8"))
     given, name = case["input"], case["input"]["instrument_id"]
     # Its volume above the order, one ADV session enough: the volume cap is not this case's.
-    source = uncapped(one_name(tmp_path / "source", given["price"]))
+    source = one_name(tmp_path / "source", given["price"])
+    uncapped(source)
     family = '[research]\nfamily_id = "00000000-0000-4000-8000-000000000000"\n'
     family += "".join(f"[execution]\n{k} = {v}\n" for k, v in UNCAPPED.items())
     (tmp_path / "nexusbt.toml").write_text(family, encoding="utf-8")

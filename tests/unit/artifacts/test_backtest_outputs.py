@@ -98,7 +98,8 @@ def saved(package: Path, project: Path) -> Path:
     (project / "nexusbt.toml").write_text(family, encoding="utf-8")
     strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
                            rebalance=nx.daily(), portfolio=nx.top(2))  # fmt: skip
-    deep = uncapped(shutil.copytree(package, project / "data"))
+    deep = shutil.copytree(package, project / "data")
+    uncapped(deep)
     given: dict[str, dict[str, Any]] = {
         "defaults": {"start": "2019-01-07", "end": "2019-01-11"}, "data": {"path": str(deep)},
         "execution": UNCAPPED}  # fmt: skip

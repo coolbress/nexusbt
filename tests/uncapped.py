@@ -1,6 +1,5 @@
-"""A synthetic package whose volume no test order comes near, for tests of a whole run that
-read something other than the volume cap (5.6.6): with `UNCAPPED`'s `[execution]` keys, one
-session before the fill is ADV enough, and the cap stays above every order."""
+"""A synthetic package whose volume no test order comes near, and with `UNCAPPED`'s keys one ADV
+session enough: whole runs whose tests read other than the volume cap (5.6.6)."""
 
 from __future__ import annotations
 
@@ -17,8 +16,10 @@ from nexusbt_tds.hash import write_hashes
 UNCAPPED = {"adv_min_obs": 1}
 
 
-def uncapped(root: Path) -> Path:
-    """`root`'s bars with their volume times 10^9, the package's hashes written again."""
+def uncapped(root: Path) -> None:
+    """`root`'s bars with their volume times 10^9, the package's hashes written again, in
+    place: the caller keeps the path the generator gave, which the public-hygiene check
+    traces to its synthetic source (2.7)."""
     data = json.loads((root / "tds.json").read_text(encoding="utf-8"))
     for dataset in (d for d in data["datasets"] if d["name"] == "bars_1d"):
         for f in dataset["files"]:
@@ -30,4 +31,3 @@ def uncapped(root: Path) -> Path:
             f.update(bytes=part.stat().st_size, rows=table.num_rows)
     (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
     write_hashes(root)
-    return root

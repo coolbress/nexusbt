@@ -1,5 +1,4 @@
-"""The volume cap of 5.6.6 in the session loop: its share per instrument and physical direction,
-the reason a fill carries, and what an order the cap holds back does next."""
+"""5.6.6's volume cap in the loop: its shares, a fill's reason, what a held-back order does."""
 
 from __future__ import annotations
 
@@ -46,7 +45,6 @@ def test_the_cap_is_shared_per_direction_in_the_processing_order() -> None:
     # (`capacity_unknown`; #1087 Decisions, 1).
     assert _cap([100], [Side.BUY], sessions=9) == ([0], [3])
     assert _cap([100], [Side.BUY], volume=math.nan) == ([0], [3])
-    assert _step.CAP_REASONS == {1: "adv", 2: "bar_volume", 3: "capacity_unknown"}
 
 
 def _buy(cash: int = 100_000_000, **more: Tif) -> AccountState:

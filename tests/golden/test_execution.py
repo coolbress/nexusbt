@@ -591,11 +591,9 @@ def test_G114() -> None:  # noqa: N802 - plan T3.5a's name
 
 def _capped_run(given: dict[str, Any], bars: list[dict[str, Any]],
                 first: int) -> list[dict[str, Any]]:  # fmt: skip
-    """A volume-cap case (5.6.6): its market buy, given to execution directly and due from
-    session `first`, run through the feed, which reads each session's ADV from the bars before
-    it (the case's earlier sessions held as the view's rows before its first), then the loop.
-    Per session from `first`: the ADV and its count, the cap from the case's own arithmetic,
-    the order's blocked event, its fill with the cap's reason, its quantities and the cash."""
+    """A volume-cap case (5.6.6): its market buy, due from session `first`, through the feed
+    (the ADV read from the bars before each session) and the loop; per session, the ADV, the
+    cap of the case's own arithmetic, the events, the quantities and the cash."""
     settings, placed = given["settings"], given["order"]
     assert (placed["side"], placed["type"], placed["at"], placed["tif"], given["costs"]) == (
         "buy", "market", "open", "gtc", {"profile": "none"})  # fmt: skip

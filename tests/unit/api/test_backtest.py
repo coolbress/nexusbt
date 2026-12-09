@@ -180,9 +180,11 @@ def test_series_is_empty_with_no_decision() -> None:
 def four_kr(at: Path, start: dt.date) -> Path:
     """A KR package of four names, `start` to 2019-03-29, its volume above every order here
     (the volume cap is `test_capacity.py`'s and the golden cases')."""
-    return uncapped(make_snapshot(
+    root = make_snapshot(
         at, preset="small", markets=("KR",), n_kr=4, start=start, end=dt.date(2019, 3, 29)
-    ))  # fmt: skip
+    )
+    uncapped(root)
+    return root
 
 
 @pytest.fixture(scope="module")
@@ -231,8 +233,9 @@ def action(eid: str, kind: str, ex: dt.date, known: dt.datetime, **terms: float)
 def waiting(at: Path, kind: str, ex: dt.date, *earlier: Any, **terms: float) -> Path:
     """A KR package of one name at 1,000 throughout whose corporate actions are `earlier`
     and one of `kind` at `ex`, its terms public only on 2019-06-01, after any run's end."""
-    uncapped(make_snapshot(at, preset="small", markets=("KR",), n_kr=1,
-                           start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29)))  # fmt: skip
+    make_snapshot(at, preset="small", markets=("KR",), n_kr=1,
+                  start=dt.date(2019, 1, 1), end=dt.date(2019, 3, 29))  # fmt: skip
+    uncapped(at)
     data = json.loads((at / "tds.json").read_text(encoding="utf-8"))
     files = {d["name"]: d["files"] for d in data["datasets"]}
     for name in ("bars_1d", "corporate_actions"):
