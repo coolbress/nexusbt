@@ -557,6 +557,10 @@ def test_a_preset_run_from_the_command_line_says_what_it_is(
     assert "assumed   market at next close · " in shown
     assumed = next(line for line in lines if line.startswith("assumptions "))
     assert assumed.endswith(" · cash may go below 0 (parity preset)")
+    # The preset's same-bar cap is not built, so no cap acts (#1087 Decisions, 9).
+    assert next(x for x in lines if x.startswith("assumed ")).endswith(" · no fill cap")
+    assert " · no fill cap · " in assumed
+    assert "realized session volume" not in shown
     folder = tmp_path / "runs" / run_id
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["policies"]["fill_model"] == "zipline-close-v1"

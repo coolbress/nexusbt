@@ -238,18 +238,21 @@ NO_ROW = "own costs not set · statutory charges not booked (no verified row)"
 
 
 def test_assumptions_are_the_lines_true_of_the_run() -> None:
-    """#919 Decisions, 19."""
+    """#919 Decisions, 19. The fill cap's is 5.6.6's sentence where the default cap acts, and
+    `no fill cap` where it does not, the preset's same-bar basis (#1087 Decisions, 2 and 9)."""
     always = [
         "immediate settlement research model",
         "intraday sale proceeds usable from close phase",
         "longs fully cash-funded; no margin loan",
     ]
-    untaxed = {"withholding": None, "cash_rate_bps": 0}
+    untaxed = {"withholding": None, "cash_rate_bps": 0, "capacity_basis": "lagged_adv"}
     assert _record.assumptions(untaxed, ["lot line"], market="KR") == [
-        *always, "dividends pre-withholding", "no fill cap",
-        NO_ROW, "lot line",
+        *always, "dividends pre-withholding",
+        "fill quantity capped by realized session volume (ex-post bound); full-session volume"
+        " used for open fills", NO_ROW, "lot line",
     ]  # fmt: skip
-    rated = _record.assumptions({"withholding": 0.1, "cash_rate_bps": 365.0}, [], market="US")
+    same_bar = {"withholding": 0.1, "cash_rate_bps": 365.0, "capacity_basis": "same_bar_volume"}
+    rated = _record.assumptions(same_bar, [], market="US")
     assert rated == [
         *always, "dividends after withholding (US 10%)", "no fill cap",
         NO_ROW,
@@ -261,7 +264,7 @@ def test_a_market_without_price_limits_says_so() -> None:
     """3.9 (5), #1086 Decisions 3 and 7: a market whose rules pack has no `price_limits` says
     so among the assumptions, with US's bands and breakers named; one with limits says
     nothing of them."""
-    sim = {"withholding": None, "cash_rate_bps": 0}
+    sim = {"withholding": None, "cash_rate_bps": 0, "capacity_basis": "lagged_adv"}
     found = {m: [s for s in _record.assumptions(sim, [], market=m, limits=m == "KR")
                  if s.startswith("price limits")] for m in ("US", "JP", "KR")}  # fmt: skip
     assert found == {
