@@ -1,0 +1,38 @@
+# Golden case G-86 (spec 8.2): the order of risk rules changes the result. Expected values are
+# literals; `check/G-86.py` reaches them by arithmetic only, and
+# `tests/golden/test_handcalc_self.py` compares the two. An implementation pull request does
+# not change this file (`tests/repo/test_golden_guard.py`); a wrong value reopens the golden
+# ticket ("spec deviation").
+id: G-86
+description: >-
+  A 0.4 and B 0.4 (sector X), C 0.2 (sector Y), all three independent with volatility 0.2.
+  `risk=[group_caps(X, 0.5), vol_cap(0.10)]`: X holds 0.8, m = 0.5 / 0.8 = 0.625, the weights
+  become (0.25, 0.25, 0.2); then sigma_p = 0.2 x sqrt(0.165) = 0.081240 <= 0.10, so vol_cap
+  leaves them. The reverse order `[vol_cap(0.10), group_caps(X, 0.5)]`: sigma_p = 0.2 x
+  sqrt(0.36) = 0.12, m = 0.10 / 0.12 = 0.833333, the weights (0.333333, 0.333333, 0.166667); X
+  now holds 0.666667, m = 0.75, the weights (0.25, 0.25, 0.166667). The two orders end at
+  different books. The order is in the manifest, and the same order twice gives the same bits
+  (properties of the engine, not of this table).
+spec: "8.2 G-86; 5.5.2 `risk.group_caps`, `risk.vol_cap` (`vol_cap` computes sigma_p with the weights the earlier rules left), order of the list"
+
+input:
+  weights: {A: 0.4, B: 0.4, C: 0.2}
+  sectors: {A: X, B: X, C: Y}
+  sigma_each: 0.2
+  orders:
+    group_caps_first: ["group_caps(X, 0.5)", "vol_cap(0.10)"]
+    vol_cap_first: ["vol_cap(0.10)", "group_caps(X, 0.5)"]
+
+# One row per rule application; `m` the multiplier the rule gave (the same for the names it
+# changed), `sigma_p` the volatility vol_cap read (null for group_caps), then the weights after.
+#
+# Derivation, by hand (5.5.2), sigma_p = 0.2 x sqrt(sum w^2):
+#   group_caps first: X 0.4 + 0.4 = 0.8 > 0.5 -> m = 0.625 -> (0.25, 0.25, 0.2)
+#     sum w^2 = 0.0625 + 0.0625 + 0.04 = 0.165; sigma_p = 0.2 x 0.406202 = 0.081240 <= 0.10 -> m = 1
+#   vol_cap first: sum w^2 = 0.16 + 0.16 + 0.04 = 0.36; sigma_p = 0.12 > 0.10 -> m = 0.833333
+#     (0.333333, 0.333333, 0.166667); X 0.666667 > 0.5 -> m = 0.75 -> (0.25, 0.25, 0.166667)
+expected:
+  - {order: group_caps_first, step: 1, rule: group_caps, m: 0.625, sigma_p: null, A: 0.25, B: 0.25, C: 0.2}
+  - {order: group_caps_first, step: 2, rule: vol_cap, m: 1.0, sigma_p: 0.08124, A: 0.25, B: 0.25, C: 0.2}
+  - {order: vol_cap_first, step: 1, rule: vol_cap, m: 0.833333, sigma_p: 0.12, A: 0.333333, B: 0.333333, C: 0.166667}
+  - {order: vol_cap_first, step: 2, rule: group_caps, m: 0.75, sigma_p: null, A: 0.25, B: 0.25, C: 0.166667}

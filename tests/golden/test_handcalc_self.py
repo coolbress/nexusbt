@@ -293,6 +293,8 @@ SIZING_RISK = (
     "G-83",  # stop_risk: 1% over 5% = 0.2, capped at 0.1; twelve names scaled to 0.083333
     "G-84",  # drawdown_brake: braked at DD 0.227273, back by the shadow index at DDs 0.090909
     "G-85",  # regime: off 0.3 -> 0.075 a name, cash 0.70; unknown with on_unknown="on": unchanged
+    "G-86",  # rule order: group_caps then vol_cap leaves (0.25, 0.25, 0.2); the reverse cuts more
+    "G-87",  # risk off = canonical; screen without a ledger: E42; with one, DD 0.227273 -> m 0
 )
 
 
