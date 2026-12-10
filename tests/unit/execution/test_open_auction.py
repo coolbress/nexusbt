@@ -7,7 +7,8 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pyarrow as pa
@@ -20,13 +21,16 @@ from nexusbt.api import _orders, _record
 from nexusbt.api._headline import FILL_CAP, FILL_CAP_AUCTION, fill_cap_said
 from nexusbt.api._run import run_backtest
 from nexusbt.contracts import SessionInputs
-from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
+from nexusbt.data import CapabilityRequest, DataConfig, _view, market_view, open_snapshot
 from nexusbt.execution import SimConfig, SimResult, _step, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._feed import Feed
 from nexusbt.execution._orders import Side
 from nexusbt.testing.synth import make_snapshot
 from nexusbt_tds.hash import write_hashes
+
+if TYPE_CHECKING:
+    from nexusbt.data import Snapshot
 
 pytestmark = pytest.mark.unit
 ONE = np.ones(1, np.int64)
@@ -194,6 +198,14 @@ def test_a_run_says_the_auction_only_where_it_read_it(
         assert FILL_CAP in manifest["assumptions"]
         assert FILL_CAP_AUCTION not in manifest["assumptions"]
         assert "open_fills" not in manifest["data"]["orders"]
+
+
+def test_no_bars_files_hold_no_column(tmp_path: Path) -> None:
+    # A manifest without a bars dataset, or with one of no files, reads no footer.
+    for datasets in ([], [{"kind": "bars", "name": "bars_1d", "files": []}]):
+        manifest = SimpleNamespace(data={"datasets": datasets}, root=tmp_path)
+        snapshot = cast("Snapshot", SimpleNamespace(_manifest=manifest))
+        assert _view._bars_hold(snapshot, _view.AUCTION) is False
 
 
 def test_the_view_reads_the_column_only_where_the_bars_hold_it(tmp_path: Path) -> None:
