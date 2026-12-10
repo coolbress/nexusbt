@@ -805,7 +805,14 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
         liquidation = None if session.limits is None else session.limits.liquidation_trading
         side, unit = state.order_side, session.minor_unit
         order = _step.fill_order(side, state.order_purpose, of)
-        qty, capped = _capped(qty, state, session, config, order)  # before the cash (5.6.7)
+        # The opening auction's volume caps an open-phase fill alone; a null cell of a
+        # package that gives the column keeps the session's term, and its fill is counted
+        # (5.6.6, #1154). The preset's same-bar cap and `"prior"` read neither.
+        given = session.open_auction_volume if at is At.OPEN else None
+        auction = np.full(n, np.nan) if given is None else given
+        reads = (given is not None and config.capacity_basis == "lagged_adv"
+                 and config.volume_cap is VolumeCapPolicy.SESSION)  # fmt: skip
+        qty, capped = _capped(qty, state, session, config, order, auction)  # before the cash
         buys, bought = (side == Side.BUY) & (qty > 0), None
         slip = config.slippage_bps / 1e4
         dearer, cheaper = price * (1 + slip), price * (1 - slip)
@@ -865,6 +872,7 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
                     # sellable quantity below it (5.6.6; #1087 Decisions, 3)
                     capacity_bound_reason=(_step.CAP_REASONS.get(int(capped[row]))
                                            if fills == qty[row] else None),
+                    open_auction_null=reads and bool(np.isnan(auction[i])),
                 )  # fmt: skip
                 if liquidation is not None and liquidation[i]:  # 5.6.5's count
                     event = dataclasses.replace(event, counted="liquidation_trading_fills")
@@ -889,8 +897,9 @@ def _fills(at: At) -> Callable[[AccountState, SessionInputs, SimConfig], Made]:
 
 
 def _capped(qty: _state.I64, state: AccountState, session: SessionInputs, config: SimConfig,
-            order: _state.I64) -> tuple[_state.I64, _state.I8]:  # fmt: skip
-    """`qty` within the session's volume cap of 5.6.6 (`_step.volume_cap`), and each order's
+            order: _state.I64, auction: _state.F64) -> tuple[_state.I64, _state.I8]:  # fmt: skip
+    """`qty` within the session's volume cap of 5.6.6 (`_step.volume_cap`, `auction` the
+    opening auction's volume of an open-phase fill, NaN where none is read), and each order's
     reason code, all 0 where no cap applies: the `zipline` preset's same-bar cap (5.6.15) is
     `_step.bar_cap`, taken in the order the orders were placed (`order_seq`), and a session
     given without its ADV, or under the preset without its volume, is one the run did not ask
@@ -913,7 +922,7 @@ def _capped(qty: _state.I64, state: AccountState, session: SessionInputs, config
     return _step.volume_cap(qty, state.order_side, state.order_instrument_idx, order,
                             adv, counted, volume, session.lot,
                             config.max_participation, config.max_bar_participation,
-                            config.adv_min_obs,
+                            config.adv_min_obs, auction, config.max_open_auction_participation,
                             _step.PRIOR_CAP if config.volume_cap is VolumeCapPolicy.PRIOR
                             else _step.SESSION_CAP)  # fmt: skip
 

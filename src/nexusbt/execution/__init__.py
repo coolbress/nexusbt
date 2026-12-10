@@ -66,6 +66,7 @@ class SimConfig:
     fill_resolution: str = "1d"
     max_bar_participation: float = 0.10
     volume_cap: c.VolumeCapPolicy = c.VolumeCapPolicy.SESSION
+    max_open_auction_participation: float = 0.10
     price_grid: str = "on"
     money_rounding_rules: object = None
     min_trade_value: float = 0.0

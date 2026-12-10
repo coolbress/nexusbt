@@ -38,6 +38,7 @@ DEFAULTS = {
     "delisting_policy": "observed_then_policy", "unknown_inclusion": "conservative",
     "exits": None, "fill_resolution": "1d", "max_bar_participation": 0.10,
     "volume_cap": "session", "price_grid": "on",
+    "max_open_auction_participation": 0.10,
     "min_trade_value": 0, "min_trade_weight": 0, "rebalance_band": None, "band_mode": "edge",
     "tiebreak": "hash", "band_entries": "skip", "on_missing": "drop", "bps_table": None,
     "shorting": False, "max_gross": 1.0, "max_net": (-1, 1), "borrow_bps": 0,
@@ -58,11 +59,11 @@ def test_knobs_match_appendix_C() -> None:  # noqa: N802 - plan T3.4's name
             for line in appendix.splitlines() if line.startswith("| ")]  # fmt: skip
     assert rows[0] == _knobs.HEADER
     assert tuple(rows[1:]) == _knobs.KNOBS  # every row, in the appendix's order and words
-    assert len(_knobs.KNOBS) == 61
+    assert len(_knobs.KNOBS) == 62
     # One field per knob, in that order; a row may name several, some with a note in brackets.
     names = [re.sub(r" \(.*\)", "", name) for row in _knobs.KNOBS for name in row[0].split(", ")]
     assert [f.name for f in dataclasses.fields(SimConfig)] == names
-    assert len(names) == 74
+    assert len(names) == 75
     config = SimConfig()
     assert {n: getattr(config, n) for n in DEFAULTS} == DEFAULTS
     assert {n for n in names if n not in DEFAULTS} == UNRESOLVED

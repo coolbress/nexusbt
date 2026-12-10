@@ -283,13 +283,15 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date,
     """`market`'s sessions from `start` to `end` of a snapshot opened for `backtest` (4.3:
     raw bars with `obs_status`, `corporate_actions`, `delistings`). `volume`: the bars'
     volume too, and that of the `adv_window` sessions before `start` that 5.6.6's ADV reads;
-    a package that holds none then stops with E18, and is not asked for it otherwise."""
+    a package that holds none then stops with E18, and is not asked for it otherwise. With
+    it, the bars' optional `open_auction_volume` where they hold the column (5.6.6)."""
     if "backtest" not in snapshot.capabilities.features:
         raise ValueError("open the snapshot with required=CapabilityRequest({'backtest'})")
     manifest, info = snapshot._manifest, snapshot.markets[market]
     calendar = snapshot.calendar(market)
     begin, last = calendar.align(start, end)
-    asked = ("open", "close", "volume") if volume else ("open", "close")
+    auction = volume and _bars_hold(snapshot, AUCTION)
+    asked = ("open", "close", "volume", *[AUCTION] * auction) if volume else ("open", "close")
     block = snapshot.market_block(market, asked, calendar.dates[begin : last + 1])
     ids = block.instrument_ids
     mine, named, pack, lot, said = _names(snapshot, market, ids)
@@ -327,7 +329,21 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date,
         halted_full_day=halts, actions=_resolver(events), delistings=rows,
         close_before=before, close_before_session=at, no_price=block.no_price,
         volume=block.values.get("volume"), volume_before=past[0], status_before=past[1],
+        open_auction_volume=block.values.get(AUCTION),
         price_limits=limits, no_limit=no_limit,
         statutory_bps=statutory_bps(mine, ids, block.dates, market, rules),
         listing_session=_listing_sessions(mine, ids, calendar.dates),
     )  # fmt: skip
+
+
+#: TDS 5.5's optional bars column that only an open-phase fill's cap reads (5.6.6).
+AUCTION = "open_auction_volume"
+
+
+def _bars_hold(snapshot: Snapshot, column: str) -> bool:
+    """Whether the bars' files hold `column`: every file of the dataset has the same columns
+    (TDS 3.6, checked at open), so the first file's footer says it."""
+    bars = dataset(snapshot._manifest.data, "bars")
+    if bars is None or not bars["files"]:
+        return False
+    return column in pq.read_schema(snapshot._manifest.root / bars["files"][0]["path"]).names

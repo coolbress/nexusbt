@@ -28,7 +28,14 @@ from nexusbt.api._prepare import prepare
 from nexusbt.api._tables import account_events_table, decisions_table, orders_table
 from nexusbt.artifacts._tables import ACCOUNT_EVENTS_KEY, DAILY_KEY, DECISIONS_KEY, ORDERS_KEY
 from nexusbt.config._places import Place
-from nexusbt.contracts import ID_COLUMN, CollateralWarning, PinsPolicy, TerminalRule
+from nexusbt.contracts import (
+    ID_COLUMN,
+    CollateralWarning,
+    ExecutionAtPolicy,
+    PinsPolicy,
+    TerminalRule,
+    VolumeCapPolicy,
+)
 from nexusbt.data import (
     DataConfig,
     _snapshot_folder,
@@ -134,6 +141,12 @@ def run_backtest(
         # The volume cap (5.6.6) and the preset's tradability (5.6.15) read the bars' volume.
         view = market_view(opened, market, grid.start, grid.end, volume=True,
                            adv_window=got.knobs.adv_window)  # fmt: skip
+        # The default cap read the bars' `open_auction_volume`: a run that fills at the open
+        # (5.6.6; #1154 Decisions 3). A close run reads it nowhere and says nothing of it.
+        auction = (view.open_auction_volume is not None
+                   and got.knobs.at is ExecutionAtPolicy.OPEN
+                   and got.knobs.capacity_basis == "lagged_adv"
+                   and got.knobs.volume_cap is VolumeCapPolicy.SESSION)  # fmt: skip
         no_price = no_price_rows(opened, set(left) | view.no_price, said_e30)  # (4.4, #874)
         if got.knobs.tradability_rules == "on":  # the preset reads no halt or limit (5.6.15)
             tradability_warned(opened, view, said_e30)  # 5.6.5's E30s (#1086)
@@ -153,7 +166,7 @@ def run_backtest(
         said = _record.assumptions(got.sim, _lines(opened, market, calendar, view.assumptions),
                                    market=market, user_functions=got.user_functions,
                                    limits="price_limits" in got.pack,
-                                   statutory=statutory)  # fmt: skip
+                                   statutory=statutory, auction=auction)  # fmt: skip
         exits = TerminalRule(got.knobs.delisting_policy, got.knobs.unknown_inclusion)
         used = policy_sources(result.state, view.delistings or (), exits)
         ruled, ends = _record.delisting_policies(*used)
@@ -196,7 +209,7 @@ def run_backtest(
             kept["no_price"] = [dict(r) for r in no_price]
         gone, universe = delisted_in_period(opened, held, valued.dates[0], valued.dates[-1])
         kept["delisted_in_period"] = {"delisted": gone, "universe": universe}  # always (5.7)
-        kept["orders"] = _orders.counts(result)  # the details' `orders` line (3.9, #920)
+        kept["orders"] = _orders.counts(result, auction=auction)  # the `orders` line (3.9)
         info = opened.markets[market]
         txn.set_manifest(dict(got.fields) | {
             "policies": got.fields["policies"] | {"delisting": ruled},

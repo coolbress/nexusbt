@@ -557,6 +557,9 @@ class SessionInputs:
     # none does. `None` where the bars' volume is not read.
     adv: npt.NDArray[np.float64] | None = None
     adv_sessions: npt.NDArray[np.int64] | None = None
+    # The bars' optional `open_auction_volume` (TDS 5.5), read by an open-phase fill's cap
+    # alone (5.6.6); NaN where a cell is null, `None` where the bars hold no such column.
+    open_auction_volume: npt.NDArray[np.float64] | None = None
     # `None`: no price-limit rule, as a market whose rules pack has no `price_limits` (5.6.5).
     limits: PriceLimits | None = None
     # 5.6.8's statutory charges, in bp, per instrument (rows) and `STATUTORY` (columns), from
@@ -613,6 +616,9 @@ class MarketView:
     #: calendar position `first - len(volume_before) + k`.
     volume_before: npt.NDArray[np.float64] | None = None
     status_before: npt.NDArray[np.int8] | None = None
+    #: With `volume`, the bars' `open_auction_volume` where they hold the column (5.6.6);
+    #: `None` where they do not.
+    open_auction_volume: npt.NDArray[np.float64] | None = None
     #: 5.6.5's limit facts, each array one row per session (`SessionInputs.limits`'s rows);
     #: `None` without a limit rule. `no_limit`: (instruments, sessions) with a bar and no limit.
     price_limits: PriceLimits | None = None

@@ -56,7 +56,17 @@ FILL_CAP = ("fill quantity capped by realized session volume (ex-post bound); fu
 FILL_CAP_SHORT = "fill qty capped by realized session volume (ex-post)"
 FILL_CAP_PRIOR = "fill quantity capped by past volume only"
 FILL_CAP_PRIOR_SHORT = 'fill qty capped by past volume only (volume_cap = "prior")'
+#: The session forms where the run read the bars' `open_auction_volume` (5.6.6, 3.9; #1154).
+FILL_CAP_AUCTION = ("fill quantity capped by realized session volume (ex-post bound);"
+                    " opening-auction volume used for open fills")  # fmt: skip
+FILL_CAP_AUCTION_SHORT = f"{FILL_CAP_SHORT}; open fills by opening-auction volume"
 NO_FILL_CAP = "no fill cap"
+
+
+def auction_read(manifest: Mapping[str, Any]) -> bool:
+    """Whether the run read the bars' `open_auction_volume`: its manifest says so in 5.6.6's
+    sentence, which `_record.assumptions` writes (#1154)."""
+    return FILL_CAP_AUCTION in manifest.get("assumptions", ())
 
 
 def is_parity(sim: Mapping[str, Any]) -> bool:
@@ -223,16 +233,20 @@ def withholding_said(rates: Mapping[str, Any]) -> str:
     return f"dividends after withholding ({', '.join(taken)})" if taken else WITHHELD_NONE
 
 
-def fill_cap_said(sim: Mapping[str, Any], *, short: bool = False) -> str:
+def fill_cap_said(sim: Mapping[str, Any], *, short: bool = False, auction: bool = False) -> str:
     """The fill cap's place: 5.6.6's sentence where the default cap acts
     (`capacity_basis = lagged_adv`; #1087 Decisions, 2) or the `zipline` preset's same-bar cap
     does (`same_bar_volume`, the fill bar's own volume; #1171 Decisions, 1), its prior form
-    under `volume_cap = "prior"` (#1154), or `short` the first screen's form of it (3.9);
-    else `no fill cap`. A record from before `volume_cap` has none: the session form."""
+    under `volume_cap = "prior"` (#1154), its opening-auction form where the default cap read
+    the bars' `open_auction_volume` (`auction`; #1154), or `short` the first screen's form of
+    it (3.9); else `no fill cap`. A record from before `volume_cap` has none: the session
+    form."""
     if sim["capacity_basis"] not in ("lagged_adv", "same_bar_volume"):
         return NO_FILL_CAP
     if sim["capacity_basis"] == "lagged_adv" and sim.get("volume_cap") == "prior":
         return FILL_CAP_PRIOR_SHORT if short else FILL_CAP_PRIOR
+    if sim["capacity_basis"] == "lagged_adv" and auction:
+        return FILL_CAP_AUCTION_SHORT if short else FILL_CAP_AUCTION
     return FILL_CAP_SHORT if short else FILL_CAP
 
 
@@ -241,7 +255,7 @@ def _percent(rate: float) -> str:
     return format((Decimal(str(rate)) * 100).normalize(), "f")
 
 
-def _assumed(sim: Mapping[str, Any], markets: Mapping[str, Any]) -> str:
+def _assumed(sim: Mapping[str, Any], markets: Mapping[str, Any], auction: bool = False) -> str:
     """3.9 rule 5: the order and its fill time, settlement, dividends and the fill cap, in
     the run's `markets`. The thin backtest takes no other settlement (E18 before the run), so
     a run that says otherwise is a bug, not a line to print."""
@@ -249,7 +263,7 @@ def _assumed(sim: Mapping[str, Any], markets: Mapping[str, Any]) -> str:
         raise NotImplementedError("the headline of a run with settlement")
     order = f"market at next {sim['at']}"
     withheld = withholding_said(dict.fromkeys(markets, sim["withholding"]))
-    capped = fill_cap_said(sim, short=True)
+    capped = fill_cap_said(sim, short=True, auction=auction)
     return f"assumed   {order} · immediate settlement · {withheld} · {capped}"
 
 
@@ -293,7 +307,7 @@ def headline(run: Run, details_not_built: int = 0) -> str:
     body = [
         *_return_and_trust(got, span, sessions),
         *_costs(got["turnover"], under_a_year(span), booked),
-        _assumed(manifest["sim_config"], manifest["markets"]),
+        _assumed(manifest["sim_config"], manifest["markets"], auction_read(manifest)),
         _data(manifest),
     ]
     built = sum(map(not_built_places, body)) + details_not_built
