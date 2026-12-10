@@ -363,6 +363,25 @@ def _merged(runs: Iterator[list[Record]], folder: Path, spilled: list[Path]) -> 
         yield sink.merged()
 
 
+def table_hash(
+    table: pa.Table, columns: Columns, key: Sequence[str], folder: Path, spilled: list[Path]
+) -> str:
+    """sha256 of `encode_table(table, columns, key)`, in bounded memory (#622): the rows are
+    encoded and sorted `BATCH_ROWS` at a time, the sorted runs go to a temporary file in `folder`
+    when there is more than one, and the merged rows feed the hash. The same sort and the same
+    bytes as `encode_table`, which holds every row at once."""
+    digest = hashlib.sha256(_header(columns))
+    runs = (
+        sorted(((k, r, 0, b"") for k, r in _rows(table.slice(at, BATCH_ROWS), columns, key)),
+               key=itemgetter(0))
+        for at in range(0, table.num_rows, BATCH_ROWS)
+    )  # fmt: skip
+    with _merged(runs, folder, spilled) as records:
+        for _, row, _, _ in records:
+            digest.update(row)
+    return digest.hexdigest()
+
+
 def by_freq(value: object, params: Mapping[str, Any]) -> list[str] | None:
     """A schema `key` or `sort`; bars name an intraday one, taken when `freq<1d` (TDS 5.5), and a
     daily one, taken otherwise (`1w`, `1mo` and no `freq` included). The value hash and the key
