@@ -33,6 +33,7 @@ ZIPLINE: Mapping[str, Any] = {
     "execution.max_order_age_sessions": None,
     "execution.max_participation": 0.10,
     "execution.max_bar_participation": None,  # "the same-bar 10% stands in": the default stays
+    "execution.volume_cap": None,  # the same, and so for the comparison mode (#1154)
     "execution.unknown_tradability": UnknownTradabilityPolicy.ASSUME_TRADABLE,
     "execution.cost_reserve_bps": 0.0,
     "execution.min_trade_value": 0,
@@ -61,7 +62,8 @@ ZIPLINE: Mapping[str, Any] = {
 }
 #: The keys whose row states its rule in words and gives no value: the default stands, also
 #: over a farther place's value.
-_KEPT = frozenset({"execution.limit_fill", "execution.max_bar_participation"})
+_KEPT = frozenset({"execution.limit_fill", "execution.max_bar_participation",
+                   "execution.volume_cap"})  # fmt: skip
 #: The keys that are one value per market.
 _BY_MARKET = frozenset({
     "dividends.withholding", "shorting.borrow_bps", "shorting.collateral_ratio",

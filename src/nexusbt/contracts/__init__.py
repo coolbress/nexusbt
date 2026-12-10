@@ -243,6 +243,13 @@ class LimitFillPolicy(StrEnum):
     TOUCH = "touch"
 
 
+class VolumeCapPolicy(StrEnum):
+    """`[execution] volume_cap` (5.6.6)."""
+
+    SESSION = "session"
+    PRIOR = "prior"
+
+
 class UnknownTradabilityPolicy(StrEnum):
     """`[execution] unknown_tradability` (5.6.5)."""
 

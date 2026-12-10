@@ -19,17 +19,34 @@ pytestmark = pytest.mark.unit
 ONE = np.ones(1, np.int64)
 
 
-def _cap(qty: list[int], side: list[Side], volume: float = 10_000.0, adv: float = 10_000.0,
-         sessions: int = 20, lot: int = 1) -> tuple[list[int], list[int]]:  # fmt: skip
+def _cap(
+    qty: list[int],
+    side: list[Side],
+    volume: float = 10_000.0,
+    adv: float = 10_000.0,
+    sessions: int = 20,
+    lot: int = 1,
+    prior: bool = False,
+) -> tuple[list[int], list[int]]:
     """`_step.volume_cap` on one instrument at the defaults (0.05, 0.10, 10 sessions), the
-    orders taken in the order given."""
+    orders taken in the order given; `prior`: `volume_cap = "prior"`."""
     n = len(qty)
     took, why = _step.volume_cap(
         np.array(qty, np.int64), np.array(side, np.int8), np.zeros(n, np.int32),
         np.arange(n, dtype=np.int64), np.array([adv]), np.array([sessions], np.int64),
-        np.array([volume]), np.array([lot], np.int64), 0.05, 0.10, 10,
+        np.array([volume]), np.array([lot], np.int64), 0.05, 0.10, 10, prior=prior,
     )  # fmt: skip
     return took.tolist(), why.tolist()
+
+
+def test_the_prior_mode_keeps_the_adv_term_alone() -> None:
+    # `volume_cap = "prior"` (5.6.6): `floor_lot(0.05 x ADV)`, data before the fill session
+    # alone. The session's 3,000 shares, whose 0.10 would hold the buy to 300, do not bind: 500
+    # fill, `adv`. A session with no volume is not `capacity_unknown`, since the cap does not
+    # read it; too few ADV sessions still are.
+    assert _cap([1_000], [Side.BUY], volume=3_000.0, prior=True) == ([500], [1])
+    assert _cap([1_000], [Side.BUY], volume=math.nan, prior=True) == ([500], [1])
+    assert _cap([100], [Side.BUY], sessions=9, prior=True) == ([0], [3])
 
 
 def test_the_cap_is_shared_per_direction_in_the_processing_order() -> None:
