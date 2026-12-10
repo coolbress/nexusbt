@@ -48,6 +48,25 @@ parity failure; when the two engines differ elsewhere, the hand calculation (T-2
 
 ## Differences in meaning
 
+- Cash in the currency's minor unit (#1090 Decisions, 1; ADR 0058). A difference of design,
+  not a defect of either engine. The engine books money in integer minor units, each fill's
+  amount and each cost component rounded once, half away from zero (5.6.1, INV-06); zipline
+  3.2.1 carries cash as a float and rounds none of it (`finance/ledger.py`). With L2-b's 5 bp
+  slippage and commission of 0.001 a share a fill's amount no longer lands on a cent, and on
+  synthetic `small` the unrounded run read: US, every fill quantity equal and the NAV apart by
+  at most 0.2961 (relative 2.19e-6), each session's change within one cent a fill; KR, one
+  share of KR:T00112 apart. Decided 2019-08-30 at the close 2,245 with 14,350 held, a tenth of
+  the value: the engine's 248,768,475 won gives 0.1 x 248,768,475 / 2,245 = 11,081.0011 and an
+  order of -3,268; zipline's 248,768,426.5 gives 11,080.9990 and -3,269, and the share stayed
+  until the instrument was sold in October (20 sessions beyond 1e-6). While L2-b runs,
+  `parity.l2` rounds each amount entering zipline's cash (`Ledger._cash_flow`) by the engine's
+  rule: KR's NAV and fills then agree exactly, and US's NAV within 1.06e-15 relative. The
+  evidence file carries both runs' numbers. Its limit: zipline passes a session's dividends,
+  and a day's split leftovers, to `_cash_flow` as one sum, and `parity.l2.handle_split` has
+  already rounded a leftover to two decimals, where the engine rounds each entry once. On
+  `small` every cash dividend is on the minor unit and no L2-b holding meets a split
+  fraction, so the two agree there; data off the minor unit could differ by a minor unit.
+
 - A dividend owed between its ex-date and its pay date (#924 Decisions, 7 (a)): zipline 3.2.1
   leaves it out of `portfolio_value` until it pays it (`Ledger.process_dividends`), and
   `order_target_percent` sizes from that value; the engine's NAV and `decision_value` hold

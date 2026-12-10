@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import functools
 import json
+import math
 import shutil
 import warnings
 from collections.abc import Callable
@@ -178,15 +179,18 @@ def test_L2_universe_leaves_out_instruments_with_dividend_terms_known_late(  # n
 
 #: L2-a's run on the engine (8.1): `Returns(window)`, top N at equal weight at each month end
 CCY, MINOR = {"KR": "KRW", "US": "USD"}, {"KR": 0, "US": 2}
-NAV_REL = 1e-8  # the L2-a row
+NAV_REL = {"a": 1e-8, "b": 1e-6}  # the L2-a and L2-b rows
 VALUE_ABS = 0.01  # the L2-c row, in the currency
+#: The L2 cases the engine runs with the preset's own costs (the L2-b row), as `parity.l2.COSTS`
+COSTS = {"b"}
 
 
 def _engine_l2a(spec: dict[str, Any], package: Path, market: str, where: Path,
                 case: str = "a") -> Path:  # fmt: skip
     """The engine's L2 run of `market` (L2-a, or L2-c with every instrument) under the preset
     with slippage 0, commission 0 and no volume cap, set here alone (#924 Decisions, 1; 5.6.15).
-    The cap is off with `_step.bar_cap`, the preset's cap, taking every order whole (#1171)."""
+    The cap is off with `_step.bar_cap`, the preset's cap, taking every order whole (#1171).
+    L2-b runs the preset as it is: its slippage, commission and same-bar cap (5.6.15)."""
     import numpy as np
 
     import nexusbt as nx
@@ -205,9 +209,10 @@ def _engine_l2a(spec: dict[str, Any], package: Path, market: str, where: Path,
     with pytest.MonkeyPatch.context() as patch, warnings.catch_warnings():
         # a package `parity.run` wrote has no data root beside it to pin in (4.2)
         warnings.filterwarnings("ignore", "(?s).*root pin not written")
-        patch.setitem(ZIPLINE_ONLY, "slippage_bps", 0.0)
-        patch.setitem(PER_SHARE, "per", 0.0)
-        patch.setattr(_step, "bar_cap", uncapped)
+        if case not in COSTS:
+            patch.setitem(ZIPLINE_ONLY, "slippage_bps", 0.0)
+            patch.setitem(PER_SHARE, "per", 0.0)
+            patch.setattr(_step, "bar_cap", uncapped)
         patch.chdir(where)  # its `runs/`, out of the repository
         run = nx.backtest(strategy, preset="zipline", scenarios=False, snapshot=str(package),
                           capital=spec["capital"][market], start=spec["start"],
@@ -235,11 +240,25 @@ def _engine_fills(run: Path) -> pd.Series:
     return found.groupby(["session_date", "instrument_id"])["qty"].sum()
 
 
-def write_evidence(manifest: dict[str, Any], suite: str, cases: list[dict[str, Any]],
-                   more: dict[str, Any] | None = None) -> Path:  # fmt: skip
+#: Where the zero-cost suites' costs came from (#924 Decisions, 1)
+ZERO_COSTS = ("slippage 0, commission 0, no volume cap: set in the test code, not by the preset,"
+              " which fixes 5 bp, PerShare(0.001) and 10% (#924 Decisions, 1)")  # fmt: skip
+#: Where L2-b's came from: the preset's own values (5.6.15), none set in the test
+PRESET_COSTS = ("slippage 5 bp, commission PerShare(0.001, min 0), same-bar volume cap 10% of"
+                " the bar's volume with the rest carried over: the preset's own values (5.6.15),"
+                " none set in the test code")  # fmt: skip
+
+
+def write_evidence(
+    manifest: dict[str, Any],
+    suite: str,
+    cases: list[dict[str, Any]],
+    more: dict[str, Any] | None = None,
+    costs: str = ZERO_COSTS,
+) -> Path:
     """Spec 8.1's evidence file of an L2 suite, with the instruments its comparison universe
-    leaves out, as counts by reason (the L2-c row; #901), where its costs came from, and
-    `more`."""
+    leaves out, as counts by reason (the L2-c row; #901), where its costs came from (`costs`),
+    and `more`."""
     l2 = manifest["l2"]
     by_market = {m: {r: len(ids) for r, ids in found.items()}
                  for m, found in l2["left_out"].items()}  # fmt: skip
@@ -248,8 +267,7 @@ def write_evidence(manifest: dict[str, Any], suite: str, cases: list[dict[str, A
         "fixture": f"{manifest['fixture']} (price_decimals 2)",
         "fixture_semantic_hash": l2["fixture_semantic_hash"],
         "note": "parity does not imply realism",
-        "costs": "slippage 0, commission 0, no volume cap: set in the test code, not by the "
-                 "preset, which fixes 5 bp, PerShare(0.001) and 10% (#924 Decisions, 1)",
+        "costs": costs,
         "left_out": {r: sum(m[r] for m in by_market.values()) for r in REASONS},
         "left_out_by_market": by_market, "cases": cases,
         "environment": manifest["environment"], **(more or {}),
@@ -267,7 +285,8 @@ Compared = tuple[list[dict[str, Any]], dict[str, Path]]
 def _compare(manifest: dict[str, Any], package: Path, case: str,
              tmp_path_factory: pytest.TempPathFactory) -> Compared:  # fmt: skip
     """L2-`case` compared, market by market: the daily value within the row's tolerance (L2-a
-    relative 1e-8, L2-c absolute 0.01 of the currency) and every fill exact; with the runs."""
+    relative 1e-8, L2-b relative 1e-6, L2-c absolute 0.01 of the currency) and every fill
+    exact; with the runs."""
     cases, runs = [], {}
     for market in ("KR", "US"):
         where = tmp_path_factory.mktemp(f"l2{case}-{market}")
@@ -279,7 +298,9 @@ def _compare(manifest: dict[str, Any], package: Path, case: str,
         theirs = theirs["nav"].reindex(ours.index)
         gap = (ours - theirs).abs()
         rel = gap / theirs.abs()
-        within = rel.max() <= NAV_REL if case == "a" else gap.max() <= VALUE_ABS
+        relative = NAV_REL.get(case)
+        within = rel.max() <= relative if relative is not None else gap.max() <= VALUE_ABS
+        bound = f"relative {relative}" if relative is not None else f"absolute {VALUE_ABS}"
         cases.append(
             {
                 "id": f"L2-{case}-{market}-nav",
@@ -287,7 +308,7 @@ def _compare(manifest: dict[str, Any], package: Path, case: str,
                 "n": len(ours),
                 "max_abs": float(gap.max()),
                 "max_rel": float(rel.max()),
-                "tolerance": f"relative {NAV_REL}" if case == "a" else f"absolute {VALUE_ABS}",
+                "tolerance": bound,
                 "pass": bool(within),
             }
         )
@@ -404,6 +425,90 @@ def test_L2a_zero_cost(l2a: tuple[list[dict[str, Any]], Path]) -> None:  # noqa:
             f" max_rel={case['max_rel']:.3g} {case['tolerance']} pass={case['pass']}"
         )
     assert [c["id"] for c in cases if not c["pass"]] == []
+
+
+#: zipline's cash in L2-b: each amount rounded to the minor unit by the engine's rule
+#: (`parity.l2.round_minor`; #1090 Decisions, 1)
+CASH_ROUNDING = (
+    "each amount entering zipline's cash (Ledger._cash_flow) rounded once to the"
+    " currency's minor unit, half away from zero, the engine's round_minor (5.6.1);"
+    " a difference of design, not a defect of either engine (#1090 Decisions, 1)"
+)
+#: The same L2-b run with zipline's cash unrounded, measured on synthetic `small` on 2026-12-10
+#: (#1090 Decisions, 1 and 2 (b)): what the rounding above takes away
+UNROUNDED = {
+    "US": {"nav_max_abs": 0.2961, "nav_max_rel": 2.19e-6, "fill_differences": 0},
+    "KR": {"nav_max_rel": 1.35e-6, "sessions_beyond_tolerance": 20,
+           "fill_differences": "KR:T00112 one share: -3,268 against -3,269 on 2019-09-02,"
+                               " the reverse on 2019-10-04"},
+    "capped_by_volume": {"KR": 33, "US": 1},
+}  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def l2b(manifest: dict[str, Any], tmp_path_factory: pytest.TempPathFactory,
+        l2_package: Path) -> tuple[list[dict[str, Any]], dict[str, Path], Path]:  # fmt: skip
+    """L2-b compared: the cases, the engine's runs, and the evidence file with the orders
+    zipline's volume limit carried over in each market (`parity.l2.capped`), how zipline's
+    cash was rounded and the unrounded run's numbers."""
+    cases, runs = _compare(manifest, l2_package, "b", tmp_path_factory)
+    capped = {m: len(pd.read_parquet(OUT / f"L2b-{m}-capped.parquet")) for m in ("KR", "US")}
+    more = {"preset_costs": manifest["l2"]["costs"], "capped_by_volume": capped,
+            "cash_rounding": CASH_ROUNDING, "unrounded_run": UNROUNDED}  # fmt: skip
+    return cases, runs, write_evidence(manifest, "L2-b", cases, more, PRESET_COSTS)
+
+
+def test_L2b_costs_and_volume_cap(  # noqa: N802
+    l2b: tuple[list[dict[str, Any]], dict[str, Path], Path],
+) -> None:
+    """8.1's L2-b: L2-a's run with the preset's own costs (5.6.15), 5 bp slippage, PerShare(0.001)
+    and the same-bar cap at 10% of the bar's volume, its rest carried over: the daily NAV within
+    1e-6 relative and every fill's quantity equal, with sessions where the cap held an order
+    back, and an evidence file that says the costs came from the preset."""
+    cases, _, path = l2b
+    for case in cases:
+        print(
+            f"{path.name} {case['id']}: n={case['n']} max_abs={case['max_abs']:.3g}"
+            f" max_rel={case['max_rel']:.3g} {case['tolerance']} pass={case['pass']}"
+        )
+    assert [c["id"] for c in cases if not c["pass"]] == []
+    found = json.loads(path.read_text(encoding="utf-8"))
+    assert found["costs"] == PRESET_COSTS
+    assert found["preset_costs"] == {"cases": ["b"], "slippage_bps": 5.0, "volume_limit": 0.1,
+                                     "per_share": 0.001}  # fmt: skip
+    assert sum(found["capped_by_volume"].values()) > 0  # cases where the cap binds (8.1)
+    assert found["cash_rounding"] == CASH_ROUNDING
+    assert found["unrounded_run"] == UNROUNDED
+
+
+def test_L2b_hand_calculation_decides_the_share(  # noqa: N802
+    l2b: tuple[list[dict[str, Any]], dict[str, Path], Path],
+) -> None:
+    """8.1: the hand calculation decides (#1090 Decisions, 2 (a)). KR:T00112, decided
+    2019-08-30 at the close 2,245 with 14,350 held, a tenth of the value: the engine's value is
+    248,768,475 won, so 0.1 x 248,768,475 / 2,245 = 11,081.0011 and the order 11,081.0011 -
+    14,350 = -3,268.9989 is cut toward 0 to -3,268 (5.6.15). zipline's unrounded cash gave
+    248,768,426.5, 11,080.9990 and -3,269; in minor units it gives the engine's."""
+    _, runs, _ = l2b
+    day = dt.date(2019, 8, 30)
+    daily = pd.read_parquet(runs["KR"] / "daily.parquet").set_index("valuation_date")
+    value = int(daily.loc[day, "nav_economic"])
+    assert value == 248_768_475
+    target = 0.1 * value / 2_245
+    assert round(target, 4) == 11_081.0011
+    assert math.trunc(target - 14_350) == -3_268
+    assert math.trunc(0.1 * 248_768_426.5 / 2_245 - 14_350) == -3_269  # the unrounded run
+    orders = pd.read_parquet(runs["KR"] / "orders.parquet")
+    made = orders[(orders["instrument_id"] == "KR:T00112") & (orders["event_kind"] == "created")
+                  & (orders["session_date"] == day)]  # fmt: skip
+    assert made[["side", "requested_qty", "decision_price"]].values.tolist() == [
+        ["sell", 3_268, 2_245.0]]  # fmt: skip
+    theirs = pd.read_parquet(OUT / "L2b-KR-nav.parquet").set_index("session_date")["nav"]
+    assert theirs[pd.Timestamp(day)] == value  # zipline's value in minor units, the same
+    zf = pd.read_parquet(OUT / "L2b-KR-fills.parquet")
+    sold = zf[(zf["instrument_id"] == "KR:T00112")
+              & (zf["session_date"] == pd.Timestamp(2019, 9, 2))]  # fmt: skip
+    assert sold["qty"].sum() == -3_268
 
 
 def test_L2_evidence_counts_the_instruments_left_out(  # noqa: N802
