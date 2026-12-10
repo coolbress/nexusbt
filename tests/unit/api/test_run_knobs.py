@@ -33,6 +33,7 @@ def test_knobs_are_the_settings_a_place_gave(tmp_path: Path) -> None:
     assert plain_run == SimConfig()  # nothing given: every default, so no E18
     text = (
         '[execution]\nat = "close"\nrebalance_band = 0.1\nmax_order_age_sessions = 5\n'
+        "limit_offset_bps = 10.0\n"
         '[costs]\nprofile = "none"\nsensitivity = [0, 1]\n[dividends]\nwithholding = {KR = 0.1}\n'
         "[account]\ncash_rate_bps = 365\n"
     )
@@ -40,8 +41,9 @@ def test_knobs_are_the_settings_a_place_gave(tmp_path: Path) -> None:
     assert (got.at, got.rebalance_band, got.max_age_sessions) == ("close", 0.1, 5)
     assert (got.cost_profile, got.cost_sensitivity, got.withholding) == ("none", (0, 1), 0.1)
     assert got.cash_rate_bps == 0.0  # the Sharpe's rf_t alone: M1b books no interest
-    with pytest.raises(CapabilityError, match=r"rebalance_band=0\.1"):
+    with pytest.raises(CapabilityError, match=r"limit_offset_bps=10\.0") as stopped:
         refuse_unapplied(got)  # the loop's E18 names what a person set
+    assert "rebalance_band" not in str(stopped.value)  # applied since T3.25 (5.6.7)
     two = {"KR": "KRW", "US": "USD"}
     other = configured(tmp_path, "[dividends]\nwithholding = {US = 0.3}\n", markets=two)
     assert loop_knobs(other, "US").withholding == 0.3

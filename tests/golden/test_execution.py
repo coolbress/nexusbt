@@ -21,7 +21,7 @@ import nexusbt.execution as execution
 from nexusbt.accounting import AccountState
 from nexusbt.config.packs import load_pack
 from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
-from nexusbt.execution import SimConfig, _step, step_session
+from nexusbt.execution import SimConfig, _sizing, _step, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._orders import Status
 from nexusbt_tds.actions import resolve
@@ -746,4 +746,61 @@ def test_G113() -> None:  # noqa: N802 - plan T3.5b's case
     case = yaml.safe_load((CASES / "G-113.yaml").read_text(encoding="utf-8"))
     given = case["input"]
     rows = [r for n in given["variants"]["adv_min_obs"] for r in _listing_run(given, n)]
+    assert rows == case["expected"]
+
+
+def _g59_rows(name: str, part: dict[str, Any], price: float) -> list[dict[str, Any]]:
+    """One part of G-59: its decision's order intents and `order_suppressed` events, one row
+    each, by instrument. A long-only part runs the session loop's decision; (e)'s short target,
+    which the loop does not take before shorting is built, runs the same filter and legs the
+    decision does (`_sizing.filtered`, `order_legs`)."""
+    names = sorted({*part["holdings"], *part["targets"]})
+    n, knobs = len(names), part["execution"]
+    held = np.array([part["holdings"].get(k, 0) for k in names], np.int64)
+    weight = np.array([part["targets"].get(k, 0.0) for k in names])
+    prices, lot = np.full(n, float(price)), np.ones(n, np.int64)
+    state = replace(AccountState.start(n, part["cash_minor"]), qty=held, sellable_qty=held.copy())
+    value = part["cash_minor"] + int(held @ prices)
+    target = _sizing.target_shares(weight, value, prices, lot, 0)
+    if (weight < 0).any():
+        goal, cut = _sizing.filtered(target, held, weight, value, prices, lot, 0,
+                                     min_value=knobs.get("min_trade_value", 0.0))  # fmt: skip
+        legs = _sizing.order_legs(goal, held)
+        suppressed = [(i, f"order_suppressed({why})") for i, why in cut]
+    else:
+        config = SimConfig(min_trade_value=knobs.get("min_trade_value", 0.0),
+                           rebalance_band=knobs.get("rebalance_band"),
+                           band_mode=c.BandModePolicy(knobs.get("band_mode", "edge")))  # fmt: skip
+        given = weight.copy()
+        result = step_session(state, SessionInputs(1, prices, prices, prices, lot, 0, weight),
+                              config)  # fmt: skip
+        assert np.array_equal(weight, given)  # INV-08: the target is not changed
+        s = result.state
+        legs = [(int(s.order_instrument_idx[k]), o.Side(int(s.order_side[k])),
+                 int(s.order_requested_qty[k])) for k in range(len(s.order_seq))]  # fmt: skip
+        suppressed = [(e.instrument_idx, f"{e.kind}({e.reason})") for _, e in result.events
+                      if e.kind == "order_suppressed" and e.instrument_idx is not None]  # fmt: skip
+    rows: list[tuple[int, int, str | None, str | None]]
+    rows = [(i, (qty if side in (o.Side.BUY, o.Side.BUY_TO_COVER) else -qty),
+             side.name.lower(), None) for i, side, qty in legs]  # fmt: skip
+    rows += [(i, 0, None, event) for i, event in suppressed]
+    return [{"part": name, "instrument": names[i], "held_qty": int(held[i]),
+             "target_weight": float(weight[i]), "target_qty": int(target[i]), "order_qty": qty,
+             "side": side, "event": event}
+            for i, qty, side, event in sorted(rows, key=lambda r: names[r[0]])]  # fmt: skip
+
+
+def test_G59_small_trades_and_band() -> None:  # noqa: N802 - plan T3.25's name
+    """G-59: with `rebalance_band` 0.05, holdings inside the band get no order,
+    `order_suppressed(band)`, and those outside trade to the band's edge (`edge`) or to the
+    target (`target`); with `min_trade_value` 300,000 a small rebalance is
+    `order_suppressed(small)`, while a new entry, a full exit and a sign change are ordered as
+    they are. The rows print, one per intent or suppression (`pytest -s`)."""
+    case = yaml.safe_load((CASES / "G-59.yaml").read_text(encoding="utf-8"))
+    given = case["input"]
+    assert given["settings"] == {"cost_reserve_bps": 0}
+    rows = [r for name, part in given["parts"].items()
+            for r in _g59_rows(name, part, given["price"])]  # fmt: skip
+    for row in rows:
+        print(" | ".join(f"{k} {v}" for k, v in row.items()))
     assert rows == case["expected"]

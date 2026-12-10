@@ -1439,6 +1439,14 @@ def test_orders_line_leaves_out_a_decision_of_no_order() -> None:
     ruined = [(-1, "order_suppressed", "ruined", 0, "CANCELLED", float("nan"))]
     got = orders.counts(orders_of([(0, "fill", None, 5, "FILLED", 1.0)], ruined))
     assert (got["filled"], got["cancelled"], got["not_filled"]) == (1, 0, {})
+    # 5.6.7: the intents the small-order filter and the band did not make are counted on the
+    # line's `suppressed` part, and as no order.
+    held = [(-1, "order_suppressed", why, 0, "CANCELLED", float("nan"))
+            for why in ("small", "band", "small")]  # fmt: skip
+    got = orders.counts(orders_of(held))
+    assert (got["cancelled"], got["not_filled"], got["suppressed"]) == (
+        0, {}, {"small": 2, "band": 1})  # fmt: skip
+    assert orders.line(got, "KRW").endswith(" · suppressed: small 2, band 1")
 
 
 def test_orders_line_names_the_five_largest_reasons_and_none_when_all_filled() -> None:
