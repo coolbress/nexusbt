@@ -6,15 +6,18 @@ changed (INV-08). Every expected quantity is written by hand."""
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 
 import numpy as np
 import pytest
 
+import nexusbt.execution._loop as loop
 from nexusbt.accounting import AccountState
-from nexusbt.contracts import BandModePolicy, SessionInputs
+from nexusbt.contracts import BandModePolicy, Phase, SessionInputs
 from nexusbt.execution import SimConfig, step_session
 from nexusbt.execution._knobs import refuse_unapplied
 from nexusbt.execution._orders import NO_ORDER, Side
+from nexusbt.execution._resume import cut, restore
 from nexusbt.execution._sizing import filtered, order_legs, place, target_shares
 
 pytestmark = pytest.mark.unit
@@ -91,6 +94,13 @@ def test_band_edge_in_lots_towards_the_target() -> None:
     assert _edge(-500, -440, -0.5, 0.05) == ([-475], [])
     # Inside the band read with w' (0.485 x 2% = 0.0097): 480 is inside, no order.
     assert _edge(485, 480, 0.5, 0.02, reserve=300) == ([480], [(0, "band")])
+    # On the edge is inside (5.6.7's <=), though 0.49 - 0.5 is not exactly 0.01 in floats.
+    for held in (490, 510):
+        assert _edge(500, held, 0.5, 0.02) == ([held], [(0, "band")])
+        goal, cut = filtered(np.array([500]), np.array([held]), np.array([0.5]), V,
+                             np.array([PRICE]), np.ones(1, np.int64), 0, band=0.02,
+                             to_edge=False)  # fmt: skip
+        assert (goal.tolist(), cut) == ([held], [(0, "band")])
 
 
 def test_default_off_identical() -> None:
@@ -103,12 +113,29 @@ def test_default_off_identical() -> None:
     moved = _decide(state, weight, SimConfig(band_mode=BandModePolicy.TARGET, min_trade_value=0))
     prices, lot = np.full(3, PRICE), np.ones(3, np.int64)
     plain = place(state, target_shares(np.array(weight), V, prices, lot, 0), prices, 2)
-    for s, cut, _ in (off, moved):
-        assert cut == []
+    n = np.full(3, PRICE)
+    runs = [step_session(state, SessionInputs(1, n, n, n, lot, 0, np.array(weight)), knobs)
+            for knobs in (SimConfig(), SimConfig(band_mode=BandModePolicy.TARGET))]  # fmt: skip
+    assert repr(runs[0].events) == repr(runs[1].events)  # the whole event list
+    for s, told, _ in (off, moved):
+        assert told == []
         for name in ("order_instrument_idx", "order_side", "order_requested_qty", "qty"):
             assert np.array_equal(getattr(s, name), getattr(plain, name)), name
     refuse_unapplied(SimConfig(min_trade_value=1, min_trade_weight=0.01, rebalance_band=0.1,
                                band_mode=BandModePolicy.TARGET))  # applied now: no E18  # fmt: skip
+
+
+def test_a_cut_after_the_decision_keeps_the_suppressed_name() -> None:
+    """A checkpoint cut after the decision (5.6.1) gives back its `order_suppressed` events
+    with their name, so a resumed run writes the same `orders.parquet` rows."""
+    prices, lot = np.full(2, PRICE), np.ones(2, np.int64)
+    inputs = SessionInputs(1, prices, prices, prices, lot, 0, np.array([0.5, 0.5]))
+    before = loop.run_phases(loop.Partial(_held(520, 480)), inputs,
+                             SimConfig(min_trade_value=300_000), Phase.DECISION)  # fmt: skip
+    back = restore(*cut(before, dt.date(2024, 1, 2), ["s"]))
+    told = [(e.kind, e.reason, e.instrument_idx) for _, e in back.events]
+    assert told == [("order_suppressed", "small", 0), ("order_suppressed", "small", 1)]
+    assert repr(back.events) == repr(before.events)
 
 
 def test_targets_unchanged() -> None:

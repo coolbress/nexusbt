@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 
 from nexusbt.accounting import AccountState
-from nexusbt.accounting._shares import floor_lot
+from nexusbt.accounting._shares import WHOLE_TOLERANCE, floor_lot
 from nexusbt.accounting._state import F64, I64
 from nexusbt.execution._orders import Side, add
 
@@ -101,18 +101,20 @@ def filtered(target: I64, held: I64, weight: F64, value_minor: int, price: F64, 
     floor_value = max(min_value, min_weight * v)
     kept = (held != 0) & (np.sign(held) == np.sign(target)) & (target != held)
     for i in (int(k) for k in np.flatnonzero(kept)):
-        wanted = abs(weight[i]) * (1 - cost_reserve_bps / 1e4)  # |w'|
-        size = abs(held[i]) * price[i] / v  # |w_held|: same sign as w', compared by size
+        # |w'| and |w_held| as shares (same sign, compared by size): a holding on the edge is
+        # inside the band, within the whole-share tolerance (0.49 - 0.5 is not exactly 0.01).
+        wanted = abs(weight[i]) * (1 - cost_reserve_bps / 1e4) * v / price[i]
+        size = abs(int(held[i]))
         if abs(int(target[i]) - int(held[i])) * price[i] < floor_value:
             goal[i], why = held[i], "small"
         elif band is None:
             continue
-        elif abs(size - wanted) <= band * wanted:
+        elif abs(size - wanted) <= band * wanted + WHOLE_TOLERANCE:
             goal[i], why = held[i], "band"
         else:
             if to_edge:
                 over = size > wanted
-                edge = np.array([wanted * (1 + band if over else 1 - band) * v / price[i]])
+                edge = np.array([wanted * (1 + band if over else 1 - band)])
                 step = lot[i : i + 1]
                 shares = int((floor_lot(edge, step) if over else -floor_lot(-edge, step))[0])
                 far = abs(int(target[i]))
