@@ -97,20 +97,20 @@ def test_unapplied_knob_stops_before_the_run() -> None:
                         np.ones(1, np.int64), 0, np.array([1.0]))  # fmt: skip
     start = AccountState.start(1, 1_000_000)
     realistic = CostProfilePolicy.REALISTIC
-    knobs = SimConfig(rebalance_band=0.1, min_trade_value=1e6, cost_profile=realistic)
+    knobs = SimConfig(limit_offset_bps=10.0, max_gross=2.0, cost_profile=realistic)
     with pytest.raises(CapabilityError) as stopped:
         step_session(start, one, knobs)
     assert str(stopped.value).splitlines() == [
         "CapabilityError [E18]",
-        "  layer  config — SimConfig cost_profile, min_trade_value, rebalance_band",
-        "  what   cost_profile='realistic' is set but this version does not apply it (default"
-        " 'none'); set it back to 'none' or wait for the ticket that adds it",
-        "         min_trade_value=1000000.0 is set but this version does not apply it (default"
+        "  layer  config — SimConfig limit_offset_bps, cost_profile, max_gross",
+        "  what   limit_offset_bps=10.0 is set but this version does not apply it (default"
         " 0.0); set it back to 0.0 or wait for the ticket that adds it",
-        "         rebalance_band=0.1 is set but this version does not apply it (default None);"
-        " set it back to None or wait for the ticket that adds it",
-        "  where  SimConfig, before the first session: cost_profile, min_trade_value,"
-        " rebalance_band",
+        "         cost_profile='realistic' is set but this version does not apply it (default"
+        " 'none'); set it back to 'none' or wait for the ticket that adds it",
+        "         max_gross=2.0 is set but this version does not apply it (default 1.0); set"
+        " it back to 1.0 or wait for the ticket that adds it",
+        "  where  SimConfig, before the first session: limit_offset_bps, cost_profile,"
+        " max_gross",
         "  why    the run would go on as if each were at its default, a result the settings did"
         " not ask for",
         "  fix    set each knob named above back to its default",

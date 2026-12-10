@@ -230,6 +230,14 @@ def test_a_decision_of_no_order_is_its_own_row() -> None:
     listed = dataclasses.replace(view, listing_session=np.zeros(1, np.int64))
     rows = orders_table(result, listed, calendar, grid, ids, start).to_pylist()
     assert [r["new_listing"] for r in rows] == [True, False, None, False]
+    # 5.9.1: an intent of one name the filter did not make (5.6.7) names it.
+    small = dataclasses.replace(skipped, reason="small", instrument_idx=0)
+    one_name = (steps[0], dataclasses.replace(steps[1], events=((Phase.DECISION, small),)))
+    rows = orders_table(dataclasses.replace(result, steps=one_name), view, calendar, grid, ids,
+                        start).to_pylist()  # fmt: skip
+    named = [(r["event_kind"], r["reason"], r["instrument_id"])
+             for r in rows if r["order_id"] is None]  # fmt: skip
+    assert named == [("order_suppressed", "small", "X")]
     # An order's event without it would be a null in the file: the write stops instead.
     unset = dataclasses.replace(replaced, new_listing=None)
     lacking = (steps[0], dataclasses.replace(steps[1], events=((Phase.DECISION, unset),)))

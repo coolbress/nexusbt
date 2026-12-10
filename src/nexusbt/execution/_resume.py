@@ -24,6 +24,7 @@ SESSION = pa.schema([
     ("kind", pa.string()), ("reason", pa.string()), ("qty", pa.int64()), ("status", pa.int8()),
     ("price", pa.float64()), ("cash_minor", pa.int64()), ("amount_minor", pa.int64()),
     *((f"{k}_qty", pa.int64()) for k in ("requested", "filled", "cancelled", "remaining")),
+    ("instrument_idx", pa.int64()),  # a decision's event of no order, of one name (5.6.7)
 ])  # fmt: skip
 _QTY = ("requested_qty", "filled_qty", "cancelled_qty", "remaining_qty")
 
@@ -48,7 +49,7 @@ def cut(partial: Partial, day: dt.date, snapshot_ids: Sequence[str]) -> tuple[by
             rows.append({"record": "event", "phase": int(p), "order_seq": e.order_seq,
                          "kind": e.kind, "reason": e.reason, "qty": e.qty,
                          "status": int(e.status), "price": e.price, "cash_minor": e.cash_minor,
-                         "amount_minor": 0}
+                         "amount_minor": 0, "instrument_idx": e.instrument_idx}
                         | dict(zip(_QTY, e.quantities or (None,) * 4, strict=True)))  # fmt: skip
         for entry in partial.entries:
             rows.append({"record": "entry", "kind": entry.kind,
@@ -74,7 +75,8 @@ def restore(state: bytes, session: bytes, meta: str) -> Partial:
     rows = pa.ipc.open_file(session).read_all().to_pylist()
     events = tuple((Phase(r["phase"]), OrderEvent(r["order_seq"], r["kind"], r["reason"],
                                                   r["qty"], Status(r["status"]), r["price"],
-                                                  r["cash_minor"], _quantities(r)))
+                                                  r["cash_minor"], _quantities(r),
+                                                  instrument_idx=r.get("instrument_idx")))
                    for r in rows if r["record"] == "event")  # fmt: skip
     entries = tuple(Event(r["kind"], r["amount_minor"]) for r in rows if r["record"] == "entry")
     return Partial(load(state), done, events, entries)

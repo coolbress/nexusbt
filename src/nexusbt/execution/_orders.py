@@ -59,8 +59,9 @@ class OrderEvent:
     name; `status` is the order's status after it. A fill the session loop made carries its
     price (raw, unless a preset's slippage moved it) and its cash entry in minor units; a
     quantity cancelled for lack of cash, the price it was not bought at. A ruined sleeve's
-    decision, which is skipped, records `order_suppressed` (5.6.2, 5.6.7): `NO_ORDER`, no
-    quantity, and `CANCELLED` in `status`, since nothing was ordered. `quantities`: the
+    decision, which is skipped, and an order intent the small-order filter or the band does
+    not make, record `order_suppressed` (5.6.2, 5.6.7): `NO_ORDER`, no quantity, and
+    `CANCELLED` in `status`, since nothing was ordered. `quantities`: the
     order's requested, filled, cancelled and remaining quantities after the event, which
     `orders.parquet` carries (5.9.1); `None` for the decision's event, which belongs to no
     order (#921 Decisions, 7). `counted`: the report's count of 5.6.5 the event adds one to,
@@ -84,6 +85,9 @@ class OrderEvent:
     #: the decision's event of no order leaves it `None` (#1087 Decisions, 4 and 5). The loop
     #: sets it as a session ends (`_loop.finish`).
     new_listing: bool | None = None
+    #: A decision's event of no order where the intent was of one name, `small` or `band`
+    #: (5.6.7): that name's position; `None` on an order's event, which its row names.
+    instrument_idx: int | None = None
 
 
 def quantities(state: AccountState, row: int) -> tuple[int, int, int, int]:

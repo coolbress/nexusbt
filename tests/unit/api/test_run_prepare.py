@@ -83,7 +83,8 @@ def test_a_backtest_is_prepared_with_its_market_and_manifest_fields(
      ({"capital": 0.4}, "", NotImplementedError, "less than one minor unit"),
      ({"capital": 1e19}, "", NotImplementedError, r"past 2\*\*53 minor units"),
      ({"capital": -1}, "", ConfigError, "config — argument capital=-1\n"),
-     ({}, "[execution]\nrebalance_band = 0.1\n", CapabilityError, r"rebalance_band=0\.1")],
+     ({}, "[execution]\nlimit_offset_bps = 10.0\n", CapabilityError,
+      r"limit_offset_bps=10\.0")],
 )  # fmt: skip
 def test_what_the_settings_and_arguments_refuse(
     package: Path, project: Path, given: dict[str, Any], toml: str,

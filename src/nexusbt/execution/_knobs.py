@@ -20,7 +20,7 @@ APPLIED = frozenset({
     "delisting_policy", "unknown_inclusion", "slippage_bps", "sizing_rounding",
     "cash_negative_allowed", "tradability_rules", "rights", "unsupported", "kr_limit_tolerance",
     "bps", "statutory", "max_participation", "max_bar_participation", "adv_window",
-    "adv_min_obs",
+    "adv_min_obs", "min_trade_value", "min_trade_weight", "rebalance_band", "band_mode",
 })  # fmt: skip
 #: The `zipline` preset's knobs that no `nexusbt.toml` key gives (5.6.15, appendix C); its
 #: keys' values are `config`'s (`_presets.ZIPLINE`). `cash_allocation`: no cash constraint.

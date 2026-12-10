@@ -125,6 +125,8 @@ def orders_table(result: SimResult, view: MarketView, calendar: Calendar, grid: 
                 raise AssertionError(f"an order event {event.kind!r} 5.9.1 does not list")
             if event.order_seq == NO_ORDER:  # #921 Decisions, 7: of no order
                 row |= {"decision_id": decided[day]}
+                if event.instrument_idx is not None:  # an intent of one name (5.9.1)
+                    row[ID_COLUMN] = view.instruments[event.instrument_idx]
                 key = decided[day]
             else:
                 row |= _order(s, event, made[event.order_seq], view, t, phase, close_rule)
