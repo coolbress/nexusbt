@@ -96,6 +96,7 @@ class Feed:
             volume=None if v.volume is None else v.volume[row], adv=adv, adv_sessions=counted,
             limits=self._limits(row),
             statutory_bps=None if v.statutory_bps is None else v.statutory_bps[row],
+            new_listing=None if v.listing_session is None else v.listing_session == t,
         )  # fmt: skip
         return self.pending
 

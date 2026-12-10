@@ -1086,18 +1086,22 @@ def test_headline_assumed_names_the_order_settlement_and_dividends(
 ) -> None:
     assert places(week[0])["assumed"] == (
         "assumed   market at next open · immediate settlement · dividends pre-withholding"
-        " · no fill cap"
+        " · fill qty capped by realized session volume (ex-post)"
     )
 
 
-def test_fill_cap_place_reads_no_fill_cap(week: tuple[str, str]) -> None:
-    """3.9 rule 5 (#901): the headline's `assumed` and the details' `assumptions` both read
-    `no fill cap` in the fill cap's place, after the settlement and before what the data
-    added."""
+def test_fill_cap_place_reads_the_assumption_sentence(week: tuple[str, str]) -> None:
+    """3.9 rule 5 and 5.6.6 (#1087 Decisions, 2): under the default cap, the headline's
+    `assumed` and the details' `assumptions` print the session form of 3.9's templates, the
+    details' once, in the fill cap's place, after the settlement and before what the data
+    added; 5.6.6's whole sentence is the manifest's, and `no fill cap` is gone from both."""
     head, details = week
-    assert places(head)["assumed"].endswith("· no fill cap")
+    said = "fill qty capped by realized session volume (ex-post)"
+    assert places(head)["assumed"].endswith(f"· {said}")
     (line,) = lined(details, "assumptions")
-    assert " · immediate settlement · no fill cap · gross " in line
+    assert f" · immediate settlement · {said} · gross " in line
+    assert line.count("capped by") == 1
+    assert "no fill cap" not in head + details
 
 
 def test_evaluation_label_is_research_data(week: tuple[str, str]) -> None:
@@ -1300,10 +1304,13 @@ def test_not_built_line_names_its_ticket(week: tuple[str, str]) -> None:
 def test_a_headline_of_another_settlement_is_refused() -> None:
     """#1083 Decision 7: a settlement other than immediate keeps its own refusal. The thin
     backtest refuses one before the run (E18), so only a record that says it reaches here."""
-    sim = {"settlement": "T+2", "at": "open", "withholding": 0.0}
+    sim = {"settlement": "T+2", "at": "open", "withholding": 0.0, "capacity_basis": "lagged_adv"}
     with pytest.raises(NotImplementedError, match=r"the headline of a run with settlement$"):
         _assumed(sim, {"KR": {}})
     assert _assumed(sim | {"settlement": "immediate"}, {"KR": {}}).startswith("assumed   ")
+    # Where no cap acts, the preset's same-bar basis (#1087 Decisions, 9): `no fill cap`.
+    same_bar = sim | {"settlement": "immediate", "capacity_basis": "same_bar_volume"}
+    assert _assumed(same_bar, {"KR": {}}).endswith(" · no fill cap")
 
 
 def test_a_run_with_a_withholding_says_it(flat: Path, project: Path) -> None:
@@ -1324,7 +1331,7 @@ def test_a_run_with_a_withholding_says_it(flat: Path, project: Path) -> None:
         done = run_backtest(strategy, given, {"n": 3})
     assert places(str(done))["assumed"] == (
         "assumed   market at next open · immediate settlement · dividends after withholding"
-        " (KR 15.4%) · no fill cap"
+        " (KR 15.4%) · fill qty capped by realized session volume (ex-post)"
     )
     line = next(x for x in done.details().splitlines() if x.startswith("assump"))
     assert "cash earns 0% · dividends after withholding (KR 15.4%) · pre-tax ·" in line
@@ -1336,7 +1343,6 @@ def test_assumptions_pre_withholding_and_pre_tax(week: tuple[str, str]) -> None:
     before tax, and the cash item is 3.9's constant form."""
     line = next(x for x in week[1].splitlines() if x.startswith("assump"))
     assert "cash earns 0% · dividends pre-withholding · pre-tax · immediate settlement" in line
-    assert "no fill cap" in line
 
 
 def test_cash_interest_not_built_when_a_rate_is_given(flat: Path, project: Path) -> None:

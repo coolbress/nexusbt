@@ -1068,8 +1068,20 @@ def finish(partial: Partial, session: SessionInputs,
     if any(event.kind == "fill" for _, event in partial.events):
         entries.append(Event("fill"))
     worth = value_minor(partial.state, priced)
-    return StepResult(partial.state, partial.after, one_reason(list(partial.events)), worth,
-                      priced.mark, status, tuple(entries))  # fmt: skip
+    events = _listed(one_reason(list(partial.events)), partial.state, session)
+    return StepResult(partial.state, partial.after, events, worth, priced.mark, status,
+                      tuple(entries))  # fmt: skip
+
+
+def _listed(events: tuple[tuple[Phase, OrderEvent], ...], state: AccountState,
+            session: SessionInputs) -> tuple[tuple[Phase, OrderEvent], ...]:  # fmt: skip
+    """Each order event with `new_listing` (5.6.5): true where the session is its name's
+    listing session, false otherwise, never null; the decision's event of no order keeps none
+    (#1087 Decisions, 4 and 5)."""
+    first = session.new_listing
+    return tuple((p, e if e.order_seq == o.NO_ORDER else dataclasses.replace(e, new_listing=bool(
+        first is not None and first[state.order_instrument_idx[e.order_seq]])))
+        for p, e in events)  # fmt: skip
 
 
 def step_session(state: AccountState, session: SessionInputs, config: SimConfig) -> StepResult:

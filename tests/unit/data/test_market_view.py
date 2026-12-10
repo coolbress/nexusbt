@@ -82,6 +82,30 @@ def test_market_view_reads_the_package(tmp_path: Path) -> None:
     assert ("split", "KR:T00001") in {(r.kind, r.instrument_id) for r in chains}
     early = view.actions(dt.datetime(2019, 1, 1, tzinfo=dt.UTC)).chains
     assert all(r.event_id is None for r in early.values())
+    # Each name's listing session from its `instruments` row (5.6.5): `listed_on`'s position
+    # where `listed_on_censored` is false, -1 where it is not.
+    listed = {r["instrument_id"]: r for r in read(root, "instruments").to_pylist()}
+    assert view.listing_session is not None
+    assert view.listing_session.tolist() == [
+        view.calendar.index(listed[n]["listed_on"])
+        if listed[n]["listed_on_censored"] is False else -1 for n in view.instruments]  # fmt: skip
+
+
+def test_listing_session_only_where_the_listing_is_not_censored() -> None:
+    # TDS 5.1 (Decided by the owner, 2026-12-10.): only `false` says `listed_on` is the
+    # listing day; `true`, null, a day off the calendar and a name without a row give -1.
+    days = np.array(["2024-05-02", "2024-05-03", "2024-05-07"], dtype="datetime64[D]")
+    may = [dt.date(2024, 5, d) for d in (3, 3, 3, 6)]
+    rows = pa.table({"instrument_id": ["A", "B", "C", "D"], "listed_on": may,
+                     "listed_on_censored": [False, None, True, False]})  # fmt: skip
+    ids = ("A", "B", "C", "D", "E")
+    found = _view._listing_sessions(rows, ids, days)
+    assert found is not None
+    assert found.tolist() == [1, -1, -1, -1, -1]
+    absent = _view._listing_sessions(rows.drop_columns(["listed_on_censored"]), ids, days)
+    assert absent is not None
+    assert absent.tolist() == [-1] * 5
+    assert _view._listing_sessions(None, ids, days) is None
 
 
 def test_lot_from_the_pack_where_the_instrument_has_none() -> None:

@@ -30,7 +30,8 @@ ORDERS = pa.schema([
     ("other_cost_minor", _I), ("bps_cost_minor", _I), ("cost_unrounded", _F),
     ("status", _S), ("reason", _S), ("snapshot_id", _S), ("model_version", _S),
     ("fill_resolution", _S), ("fill_rule", _S), ("decision_price", _F), ("arrival_price", _F),
-    ("price_unrounded", _F), ("capacity_bound_reason", _S), ("effective_price", _F),
+    ("price_unrounded", _F), ("capacity_bound_reason", _S), ("new_listing", pa.bool_()),
+    ("effective_price", _F),
     ("outside_range", pa.bool_()), ("slip_vs_decision_bps", _F), ("slip_vs_arrival_bps", _F),
 ])  # fmt: skip
 #: The key its value hash sorts the rows by (5.9.4): each event has its own id.

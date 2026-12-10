@@ -40,7 +40,7 @@ def counts(result: SimResult) -> dict[str, Any]:
     filled: defaultdict[int, int] = defaultdict(int)
     cut: set[int] = set()
     amount = 0.0
-    fills = 0
+    fills = bound = 0
     pairs: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
     for step in result.steps:
         why: dict[int, list[Any]] = {}
@@ -52,6 +52,7 @@ def counts(result: SimResult) -> dict[str, Any]:
             if event.kind == "fill":
                 filled[event.order_seq] += event.qty
                 fills += 1
+                bound += event.capacity_bound_reason == "bar_volume"  # ψ's term (5.6.6)
             if event.kind == "qty_cancelled" and event.reason == "insufficient_cash":
                 cut.add(event.order_seq)
                 amount += event.qty * event.price
@@ -72,13 +73,14 @@ def counts(result: SimResult) -> dict[str, Any]:
     return done | {
         "insufficient_cash": {"orders": len(cut), "amount": amount},
         "not_filled": {name: list(pair) for name, pair in sorted(pairs.items())},
-        "fills": fills, "psi_bound_fills": 0, "suppressed": {"small": 0, "band": 0},
+        "fills": fills, "psi_bound_fills": bound, "suppressed": {"small": 0, "band": 0},
     }  # fmt: skip
 
 
 def line(found: Mapping[str, Any], currency: str) -> str:
-    """3.9's `orders` line from `data.orders`; the fill cap, the small-order filter and the
-    band are off in the thin backtest (E18 before the run), so their counts are 0."""
+    """3.9's `orders` line from `data.orders`. `ψ-bound fills` are the fills whose
+    `capacity_bound_reason` is `bar_volume`, of all fills (5.6.6); the small-order filter and
+    the band are off in the thin backtest (E18 before the run), so their counts are 0."""
     cash = found["insufficient_cash"]
     pairs = sorted(found["not_filled"].items(), key=lambda kv: (-sum(kv[1]), kv[0]))[:_SHOWN]
     why = ", ".join(f"{name} {count(u)}/{count(p)}" for name, (u, p) in pairs) or "none"

@@ -555,6 +555,9 @@ class SessionInputs:
     # 5.6.8's statutory charges, in bp, per instrument (rows) and `STATUTORY` (columns), from
     # the verified rows of this session's date; `None`: no verified row covers the run.
     statutory_bps: npt.NDArray[np.float64] | None = None
+    # 5.6.5: true for each instrument whose listing session this is (`MarketView`'s
+    # `listing_session`); `None`: none is, as false everywhere.
+    new_listing: npt.NDArray[np.bool_] | None = None
 
 
 #: The columns of `statutory_bps`: (side, component) of a statutory row of 4.7's cost table.
@@ -609,6 +612,10 @@ class MarketView:
     no_limit: tuple[int, int] = (0, 0)
     #: `SessionInputs.statutory_bps`, one per session: (sessions, instruments, `STATUTORY`).
     statutory_bps: npt.NDArray[np.float64] | None = None
+    #: Each instrument's listing session, the calendar position of its `listed_on` where
+    #: `listed_on_censored` is `false`; -1 where it is `true` or null, or off the calendar
+    #: (5.6.5; TDS 5.1). `None`: no `instruments` table.
+    listing_session: npt.NDArray[np.int64] | None = None
 
 
 class EventSink(Protocol): ...

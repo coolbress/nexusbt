@@ -4,6 +4,7 @@ Parquet file."""
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import re
@@ -208,7 +209,7 @@ def test_a_decision_of_no_order_is_its_own_row() -> None:
     two = o.add(one, instrument_idx=0, side=o.Side.BUY, requested_qty=3,
                 decision_price=100.0, eligible_from_session=2)  # fmt: skip
     replaced = o.OrderEvent(0, "CANCELLED", "replaced", 5, o.Status.CANCELLED,
-                            quantities=(5, 0, 5, 0))  # fmt: skip
+                            quantities=(5, 0, 5, 0), new_listing=False)  # fmt: skip
     skipped = o.OrderEvent(o.NO_ORDER, "order_suppressed", "ruined", 0, o.Status.CANCELLED)
     mark = np.full(1, 100.0)
     steps = (StepResult(one, (), (), 0, mark, None),
@@ -224,6 +225,16 @@ def test_a_decision_of_no_order_is_its_own_row() -> None:
     told_of = [rows[2][k] for k in ("decision_id", "instrument_id", "ts_event", "status")]
     assert told_of == [ids[1], None, decided[1], None]
     assert rows[0]["order_id"] == rows[1]["order_id"] != rows[3]["order_id"]
+    # `new_listing` (5.6.5): X's listing session is the first, so the order created there is
+    # true and the second session's are false; the decision of no order leaves it empty.
+    listed = dataclasses.replace(view, listing_session=np.zeros(1, np.int64))
+    rows = orders_table(result, listed, calendar, grid, ids, start).to_pylist()
+    assert [r["new_listing"] for r in rows] == [True, False, None, False]
+    # An order's event without it would be a null in the file: the write stops instead.
+    unset = dataclasses.replace(replaced, new_listing=None)
+    lacking = (steps[0], dataclasses.replace(steps[1], events=((Phase.DECISION, unset),)))
+    with pytest.raises(AssertionError, match="an event 'CANCELLED' without new_listing"):
+        orders_table(SimResult(two, (0, 1), lacking, ("X",)), view, calendar, grid, ids, start)
 
 
 _EVENTS = re.compile(r"^`account_events\.parquet` canonical columns \(schema "
