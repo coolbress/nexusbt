@@ -1,0 +1,95 @@
+{
+  "suite": "L2-b",
+  "zipline_version": "3.2.1",
+  "fixture": "small (price_decimals 2)",
+  "fixture_semantic_hash": "46303208f986744ee112d8f9e3bf7e4ae6b3e557e50417bd07dc2ceac1e8cd1f",
+  "note": "parity does not imply realism",
+  "costs": "slippage 5 bp, commission PerShare(0.001, min 0), same-bar volume cap 10% of the bar's volume with the rest carried over: the preset's own values (5.6.15), none set in the test code",
+  "left_out": {
+    "dividend_amount_after_ex_date": 34,
+    "dividend_changed_after_booked": 1
+  },
+  "left_out_by_market": {
+    "KR": {
+      "dividend_amount_after_ex_date": 34,
+      "dividend_changed_after_booked": 0
+    },
+    "US": {
+      "dividend_amount_after_ex_date": 0,
+      "dividend_changed_after_booked": 1
+    }
+  },
+  "cases": [
+    {
+      "id": "L2-b-KR-nav",
+      "metric": "daily NAV",
+      "n": 1168,
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "tolerance": "relative 1e-06",
+      "pass": true
+    },
+    {
+      "id": "L2-b-KR-fills",
+      "metric": "fill quantities",
+      "n": 970,
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "tolerance": "exact",
+      "pass": true
+    },
+    {
+      "id": "L2-b-US-nav",
+      "metric": "daily NAV",
+      "n": 1198,
+      "max_abs": 1.4551915228366852e-10,
+      "max_rel": 1.0646985355968845e-15,
+      "tolerance": "relative 1e-06",
+      "pass": true
+    },
+    {
+      "id": "L2-b-US-fills",
+      "metric": "fill quantities",
+      "n": 1048,
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "tolerance": "exact",
+      "pass": true
+    }
+  ],
+  "environment": {
+    "python": "3.12.11",
+    "platform": "darwin",
+    "pandas": "2.3.3",
+    "numpy": "2.5.5"
+  },
+  "preset_costs": {
+    "cases": [
+      "b"
+    ],
+    "slippage_bps": 5.0,
+    "volume_limit": 0.1,
+    "per_share": 0.001
+  },
+  "capped_by_volume": {
+    "KR": 33,
+    "US": 1
+  },
+  "cash_rounding": "each amount entering zipline's cash (Ledger._cash_flow) rounded once to the currency's minor unit, half away from zero, the engine's round_minor (5.6.1); a difference of design, not a defect of either engine (#1090 Decisions, 1)",
+  "unrounded_run": {
+    "US": {
+      "nav_max_abs": 0.2961,
+      "nav_max_rel": 2.19e-06,
+      "fill_differences": 0
+    },
+    "KR": {
+      "nav_max_rel": 1.35e-06,
+      "sessions_beyond_tolerance": 20,
+      "fill_differences": "KR:T00112 one share: -3,268 against -3,269 on 2019-09-02, the reverse on 2019-10-04"
+    },
+    "capped_by_volume": {
+      "KR": 33,
+      "US": 1
+    }
+  }
+}
