@@ -4,8 +4,8 @@ Writes the CI fixture, synthetic `small` with prices to 3 decimals (4.8 (5a)), t
 engine's own environment; ingests a zipline bundle per market; and leaves for
 `tests/parity_compare` the bars zipline reads back (`readback-<market>.parquet`), each asset's
 `auto_close_date` as zipline reads it (`assets-<market>.parquet`), the cash events its bundle
-holds (`dividends-<market>.parquet`), L2-a's NAV and fills on `small` with 2 decimals
-(`run_l2`) and
+holds (`dividends-<market>.parquet`), L2-a's, L2-b's and L2-c's NAV and fills on `small`
+with 2 decimals (`run_l2`) and
 `manifest.json`, with the instruments each market's L2 comparison leaves out
 (`parity.universe`), under `.scratch/parity/<fixture>/`.
 """
@@ -57,9 +57,10 @@ def fixture(out: Path, decimals: int = 3, folder: str = "snapshot") -> Path:
 
 
 def run_l2(out: Path) -> dict[str, object]:
-    """L2-a and L2-c on `small` with 2 decimals (#924 Decisions, 8) over the comparison
-    universe: each market's daily NAV and cash, fills, holdings and fractions of a share settled
-    (`L2<a|c>-<market>-nav`, `-fills`, `-held`, `-fractions.parquet`), and the values
+    """L2-a, L2-b and L2-c on `small` with 2 decimals (#924 Decisions, 8) over the comparison
+    universe: each market's daily NAV and cash, fills, holdings, fractions of a share settled
+    and orders the volume limit carried over (`L2<a|b|c>-<market>-nav`, `-fills`, `-held`,
+    `-fractions`, `-capped.parquet`), the preset's costs L2-b ran with, and the values
     the engine side checks its own package against: no path, as it makes the package itself
     (#924 Decisions, 9)."""
     snapshot = fixture(out, decimals=2, folder="snapshot-l2")
@@ -68,14 +69,18 @@ def run_l2(out: Path) -> dict[str, object]:
     drop = {i for reasons in found.values() for ids in reasons.values() for i in ids}
     package = l2.subset(snapshot, out / "l2", drop, tool)
     for (case, top_n), market in product(l2.TOP.items(), CALENDARS):
-        found_case = l2.run_l2a(make_bundle(package, market), market, top_n)  # a fresh bundle
-        for kind, table in zip(("nav", "fills", "held", "fractions"), found_case, strict=True):
+        found_case = l2.run_l2a(make_bundle(package, market), market, top_n,  # a fresh bundle
+                                case in l2.COSTS)  # fmt: skip
+        kinds = ("nav", "fills", "held", "fractions", "capped")
+        for kind, table in zip(kinds, found_case, strict=True):
             table.to_parquet(out / f"L2{case}-{market}-{kind}.parquet", index=False)
     hashes = json.loads((package / "tds.json").read_text(encoding="utf-8"))["hashes"]
     return {"fixture_semantic_hash": whole["semantic_sha256"],
             "compared_semantic_hash": hashes["semantic_sha256"],
             "price_decimals": 2, "start": l2.START, "top_n": l2.TOP,
-            "window": l2.WINDOW, "capital": l2.CAPITAL, "left_out": found}  # fmt: skip
+            "window": l2.WINDOW, "capital": l2.CAPITAL, "left_out": found,
+            "costs": {"cases": sorted(l2.COSTS), "slippage_bps": l2.SLIPPAGE_BPS,
+                      "volume_limit": l2.VOLUME_LIMIT, "per_share": l2.PER_SHARE}}  # fmt: skip
 
 
 def main(argv: Sequence[str] | None = None) -> int:

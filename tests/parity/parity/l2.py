@@ -1,5 +1,6 @@
 """Spec 8.1's L2-a on zipline's side: month-end top-N equal weight on `Returns(21)`, zero costs,
-over a copy of the package without the instruments left out (`parity.universe`). A decision
+over a copy of the package without the instruments left out (`parity.universe`); L2-b is the
+same run with the preset's costs and its same-bar volume cap (5.6.15). A decision
 on D reads the pipeline of data to D - 1, sizes at D's close and fills at D + 1's close: the
 preset's `information_lag_sessions = 1` and fill (5.6.15)."""
 
@@ -23,7 +24,7 @@ from zipline.data import bundles
 from zipline.data.data_portal import DataPortal
 from zipline.finance.commission import PerShare
 from zipline.finance.position import Position
-from zipline.finance.slippage import FixedSlippage
+from zipline.finance.slippage import FixedBasisPointsSlippage, FixedSlippage
 from zipline.finance.trading import SimulationParameters
 from zipline.pipeline import Pipeline
 from zipline.pipeline.factors import Returns
@@ -36,7 +37,11 @@ from parity.l1 import DOMAINS
 TOP_N = 10
 #: Each L2 case's N: L2-c takes more than any universe holds, so it holds every instrument
 #: through its splits, cash dividends and delisting
-TOP = {"a": TOP_N, "c": 100_000}
+TOP = {"a": TOP_N, "b": TOP_N, "c": 100_000}
+#: The L2 cases run with the preset's costs: slippage 5 bp with the same-bar cap at 10% of the
+#: bar's volume, and a commission of 0.001 a share with no minimum (5.6.15; the L2-b row)
+COSTS = {"b"}
+SLIPPAGE_BPS, VOLUME_LIMIT, PER_SHARE = 5.0, 0.1, 0.001
 WINDOW = 21  # `Returns(21)` on both sides, as L1-a compares it
 #: The run's capital in each market's currency, given to both engines
 CAPITAL = {"KR": 100_000_000.0, "US": 100_000.0}
@@ -102,12 +107,32 @@ def _unscale_payouts(name: str) -> None:
                          (10**n, bundle.sids[iid]))  # fmt: skip
 
 
-def run_l2a(name: str, market: str, top_n: int = TOP_N
-            ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:  # fmt: skip
-    """The daily portfolio value and cash, the fills, the daily holdings and the fractions
-    settled of L2-a on the bundle `name`: the top `top_n` at 1/k each of the k taken, as the
-    engine's `nx.top` (3.7); L2-c is the same run with `top_n` above the universe, so it holds
-    every instrument."""
+Found = tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]
+
+
+def capped(orders: pd.Series, ids: dict[int, str]) -> pd.DataFrame:
+    """Each session an order filled in part and stayed open, the rest carried over: under
+    `FixedBasisPointsSlippage` only its volume limit does that, as a zero-volume bar fills none.
+    `orders` is the run's daily `orders` column, each order as it stood at that session's end."""
+    before: dict[str, float] = {}
+    rows = []
+    for day, found in orders.items():
+        for o in found:
+            filled, was = o["filled"], before.get(o["id"], 0)
+            before[o["id"]] = filled
+            if filled != was and filled != o["amount"]:
+                rows.append({"session_date": day.tz_localize(None).normalize(),
+                             "instrument_id": ids[o["sid"].sid], "filled": int(filled - was),
+                             "left": int(o["amount"] - filled)})  # fmt: skip
+    return pd.DataFrame(rows, columns=["session_date", "instrument_id", "filled", "left"])
+
+
+def run_l2a(name: str, market: str, top_n: int = TOP_N, costs: bool = False) -> Found:
+    """The daily portfolio value and cash, the fills, the daily holdings, the fractions
+    settled and the orders the volume limit carried over (`capped`) of L2-a on the bundle
+    `name`: the top `top_n` at 1/k each of the k taken, as the engine's `nx.top` (3.7); L2-c is
+    the same run with `top_n` above the universe, so it holds every instrument, and L2-b the
+    same run with `costs`, the preset's."""
     _unscale_payouts(name)
     data, bars, bundle = bundles.load(name), reader(name), BUNDLES[name]
     calendar = get_calendar(CALENDARS[market])
@@ -126,8 +151,13 @@ def run_l2a(name: str, market: str, top_n: int = TOP_N
     def initialize(context: Any) -> None:
         api.attach_pipeline(Pipeline({"r": Returns(window_length=WINDOW)},
                                      domain=DOMAINS[market]), "l2a")  # fmt: skip
-        api.set_slippage(us_equities=FixedSlippage(spread=0.0))  # the test's zero costs
-        api.set_commission(us_equities=PerShare(cost=0.0, min_trade_cost=0.0))
+        if costs:  # the preset's (5.6.15)
+            api.set_slippage(us_equities=FixedBasisPointsSlippage(
+                basis_points=SLIPPAGE_BPS, volume_limit=VOLUME_LIMIT))  # fmt: skip
+            api.set_commission(us_equities=PerShare(cost=PER_SHARE, min_trade_cost=0.0))
+        else:  # the test's zero costs
+            api.set_slippage(us_equities=FixedSlippage(spread=0.0))
+            api.set_commission(us_equities=PerShare(cost=0.0, min_trade_cost=0.0))
         api.schedule_function(rebalance, api.date_rules.month_end())
 
     def rebalance(context: Any, _: Any) -> None:
@@ -164,4 +194,4 @@ def run_l2a(name: str, market: str, top_n: int = TOP_N
     ], columns=["session_date", "instrument_id", "qty"])  # fmt: skip
     fractions = pd.DataFrame(FRACTIONS, columns=["instrument_id", "held", "ratio", "prev_close",
                                                  "cash"])  # fmt: skip
-    return nav, fills, held, fractions
+    return nav, fills, held, fractions, capped(perf["orders"], ids)
