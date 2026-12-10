@@ -101,6 +101,10 @@ def test_band_edge_in_lots_towards_the_target() -> None:
                              np.array([PRICE]), np.ones(1, np.int64), 0, band=0.02,
                              to_edge=False)  # fmt: skip
         assert (goal.tolist(), cut) == ([held], [(0, "band")])
+    # With a lot of 100 the tolerance is the lot rounding's (1e-6 of a lot): an edge 5e-5 of a
+    # share past 400 rounds to 400, so 400 is inside, not outside with no order.
+    for held in (400, 600):
+        assert _edge(500, held, 0.5, 0.1999999, lot=100) == ([held], [(0, "band")])
 
 
 def test_default_off_identical() -> None:

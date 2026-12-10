@@ -109,7 +109,7 @@ def filtered(target: I64, held: I64, weight: F64, value_minor: int, price: F64, 
             goal[i], why = held[i], "small"
         elif band is None:
             continue
-        elif abs(size - wanted) <= band * wanted + WHOLE_TOLERANCE:
+        elif abs(size - wanted) <= band * wanted + WHOLE_TOLERANCE * int(lot[i]):  # floor_lot's
             goal[i], why = held[i], "band"
         else:
             if to_edge:
