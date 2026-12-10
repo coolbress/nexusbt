@@ -160,20 +160,22 @@ def run_backtest(
         said += ends + _record.rights_lapsed(result.state, view.currency, view.minor_unit)
         policy = _record.availability_policy(opened._manifest.data.get("policies"))
         decided = decisions_table(grid, opened.id, opened.semantic_hash, policy)
-        decided_hash = table_value_hash(decided, DECISIONS_KEY)
+        work = txn.folder  # a big table's sorted rows go here, never to the system's folder
+        decided_hash = table_value_hash(decided, DECISIONS_KEY, work)
         txn.write_table("decisions", decided, value_sha256=decided_hash)
         table = found.table
-        txn.write_table("targets", table, value_sha256=table_value_hash(table, _TARGET_KEY))
+        txn.write_table("targets", table, value_sha256=table_value_hash(table, _TARGET_KEY, work))
         ids = found.coverage["decision_id"].to_pylist()
         rule = "zipline_close" if is_parity(got.sim) else "close"  # 5.6.15's fill record
         orders = orders_table(result, view, calendar, grid, ids, start, rule)
-        txn.write_table("orders", orders, value_sha256=table_value_hash(orders, ORDERS_KEY))
+        txn.write_table("orders", orders,
+                        value_sha256=table_value_hash(orders, ORDERS_KEY, work))  # fmt: skip
         sleeve = ids[0].split(":")[0] if ids else market  # `{sleeve}:{YYYYMMDD}:{clock}`
         events = account_events_table(orders, result, view, calendar, sleeve, start)
-        txn.write_table("account_events", events,
-                        value_sha256=table_value_hash(events, ACCOUNT_EVENTS_KEY))  # fmt: skip
+        events_hash = table_value_hash(events, ACCOUNT_EVENTS_KEY, work)
+        txn.write_table("account_events", events, value_sha256=events_hash)
         daily = daily_table(events, orders, result, view, valued.dates, valued.decided, start)
-        txn.write_table("daily", daily, value_sha256=table_value_hash(daily, DAILY_KEY))
+        txn.write_table("daily", daily, value_sha256=table_value_hash(daily, DAILY_KEY, work))
         at_end = _record.end_of_run(result, view.calendar)
         txn.write_json("metrics", _record.metrics_document(measured, said) | at_end)
         api._capture(txn, entry, command)

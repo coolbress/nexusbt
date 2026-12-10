@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import tempfile
 import tracemalloc
 from pathlib import Path
 
@@ -88,14 +89,31 @@ _BIG_TAGS = [("k", "i64"), ("s", "string"), ("x", "f64"), ("n", "i32")]
 @pytest.mark.parametrize("rows", [0, 63, 64, 65, 128, 1_000])
 @pytest.mark.parametrize("key", [("k",), ()])
 def test_a_table_of_many_batches_hashes_to_the_bytes_of_one(
-    monkeypatch: pytest.MonkeyPatch, key: tuple[str, ...], rows: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: tuple[str, ...], rows: int
 ) -> None:
     """The batches are sorted apart and merged: the hex is the one `encode_table` gives, for an
     empty table, a batch less one, one batch, and one more, an exact multiple, and many."""
     table = _big(rows)
     expected = hashlib.sha256(encode_table(table, _BIG_TAGS, key)).hexdigest()
     monkeypatch.setattr(hash_module, "BATCH_ROWS", 64)  # 16 runs, merged through a temp file
-    assert table_value_hash(table, key) == expected
+    assert table_value_hash(table, key, tmp_path) == expected
+
+
+def test_a_big_table_without_a_folder_is_refused_not_spilled_to_the_system_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Like the dataset hash (`spill_folder`): no `tmp_dir`, no write to the system's temporary
+    folder. A table of one batch needs none."""
+    monkeypatch.setattr(hash_module, "BATCH_ROWS", 64)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "system"))  # a write there is seen
+    with pytest.raises(ValueError, match=r"needs a `tmp_dir`.*never used"):
+        table_value_hash(_big(65), ("k",))
+    assert not (tmp_path / "system").exists()
+    one = _big(64)
+    assert (
+        table_value_hash(one, ("k",))
+        == hashlib.sha256(encode_table(one, _BIG_TAGS, ("k",))).hexdigest()
+    )
 
 
 def test_it_leaves_no_temporary_file_and_takes_the_folder_named(
@@ -116,14 +134,16 @@ def test_it_leaves_no_temporary_file_and_takes_the_folder_named(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_the_peak_memory_is_a_batch_not_the_table(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_peak_memory_is_a_batch_not_the_table(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """20 batches of 1,000 rows: measured, the batches peak at about 0.9 MB where the all-rows
     `encode_table` peaks at about 6.9 MB, and that one grows with the table; the bound is 2 MB."""
     monkeypatch.setattr(hash_module, "BATCH_ROWS", 1_000)
     table = _big(20_000)
     tracemalloc.start()
     try:
-        table_value_hash(table, ("k",))
+        table_value_hash(table, ("k",), tmp_path)
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()

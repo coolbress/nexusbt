@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import types
 import warnings
 from collections.abc import Callable, Sequence
@@ -27,6 +28,7 @@ import pytest
 import nexusbt as nx
 import nexusbt.contracts as c
 import nexusbt_tds
+import nexusbt_tds.hash as tds_hash
 from nexusbt.accounting import AccountState
 from nexusbt.accounting._actions import add_row
 from nexusbt.api import _inputs
@@ -304,6 +306,24 @@ def run(root: Path, signal: Any = nx.Price.close.latest, **settings: Any) -> Any
 
 def sealed(project: Path) -> list[Path]:
     return [p for p in (project / "runs").iterdir() if p.is_dir()]
+
+
+def test_the_output_tables_hash_in_the_runs_own_folder_to_the_same_values(
+    flat: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#622: a table of more than one batch has its sorted rows spilled into the run's folder,
+    never the system's; the value hashes of the run do not change (batches of 2 rows here)."""
+
+    def values(got: Any) -> dict[str, str]:
+        return {f: o["value_sha256"] for f, o in got.manifest["outputs"].items()
+                if "value_sha256" in o}  # fmt: skip
+
+    first = values(run(flat))
+    assert len(first) == 5  # the five tables
+    monkeypatch.setattr(tds_hash, "BATCH_ROWS", 2)
+    monkeypatch.setattr(tempfile, "tempdir", str(project / "no-system-folder"))
+    assert values(run(flat)) == first
+    assert not (project / "no-system-folder").exists()
 
 
 def test_a_run_returns_its_metrics_and_seals_its_files(flat: Path, project: Path) -> None:

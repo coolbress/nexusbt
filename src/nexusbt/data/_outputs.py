@@ -36,8 +36,9 @@ def table_value_hash(table: pa.Table, key: Sequence[str], tmp_dir: Path | None =
     """sha256 of TDS 4.5's bytes of `table`: rows by `key`, ties by the other columns.
 
     Memory is bounded by one batch of rows (the dataset hash's routine, #309, #622): a table of
-    more than one batch has its sorted runs written to a temporary file in `tmp_dir`, else the
-    system's temporary folder, and removed before this returns."""
+    more than one batch has its sorted runs written to a temporary file in `tmp_dir` and removed
+    before this returns. Like the dataset hash (`spill_folder`), it never uses the system's
+    temporary folder: such a table without `tmp_dir` is refused, not hashed elsewhere."""
     columns = []
     for field in table.schema:
         tag = _tag(field.type)
@@ -46,5 +47,10 @@ def table_value_hash(table: pa.Table, key: Sequence[str], tmp_dir: Path | None =
         columns.append((field.name, tag))
     if table.num_rows <= _hash.BATCH_ROWS:  # one batch is sorted in memory: nothing spills
         return table_hash(table, columns, key, Path("."), [])
-    with tempfile.TemporaryDirectory(prefix="nexusbt-hash-", dir=tmp_dir) as folder:
+    if tmp_dir is None:
+        raise ValueError(
+            f"a table of {table.num_rows} rows (more than {_hash.BATCH_ROWS}) needs a `tmp_dir` "
+            "for its sorted rows; the system's temporary folder is never used"
+        )
+    with tempfile.TemporaryDirectory(prefix=".nexusbt-hash-", dir=tmp_dir) as folder:
         return table_hash(table, columns, key, Path(folder), [])

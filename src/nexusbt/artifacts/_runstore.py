@@ -267,6 +267,12 @@ class RunTxn:
         self._values: dict[str, str] = {}  # output file → its value hash (5.9.2)
         self._state = "open"  # open → renamed → sealed, or open → aborted
 
+    @property
+    def folder(self) -> Path:
+        """The folder this run is written in, which a seal or an abort removes: where work that
+        must not leave the run's own place (a value hash's sorted rows, #622) is put."""
+        return self._tmp
+
     def _out(self, rel: str) -> Path:
         if self._state != "open":
             raise RuntimeError(f"run {self.run_id} is already {self._state}")
