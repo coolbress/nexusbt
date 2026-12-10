@@ -200,19 +200,22 @@ def cash_amounts(side: I8, qty: I64, price: F64, minor_unit: int) -> I64:
 
 #: `volume_cap`'s reasons: what held an order back, by 5.6.6's names.
 CAP_REASONS = {1: "adv", 2: "bar_volume", 3: "capacity_unknown"}
+#: `volume_cap`'s `cap_mode` codes, `[execution] volume_cap`'s values (5.6.6).
+SESSION_CAP, PRIOR_CAP = 0, 1
 
 
 def volume_cap(qty: I64, side: I8, instrument_idx: I32, order: I64, adv: F64,
                adv_sessions: I64, volume: F64, lot: I64, eta: float, psi: float,
-               min_obs: int, *, prior: bool = False) -> tuple[I64, I8]:  # fmt: skip
+               min_obs: int, cap_mode: int = SESSION_CAP) -> tuple[I64, I8]:  # fmt: skip
     """5.6.6, per order: how much of `qty` the session's volume cap lets fill, and what held
     the rest back. Per instrument, `floor_lot(min(eta x ADV, psi x volume))`, shared by the
     orders of one physical direction (buys and covers; sells and short sales), which take it
     in `order` (5.6.3). The reason is 0 where the cap left the order whole, else 1 `adv` or 2
     `bar_volume`, the smaller term (`adv` where they are equal); 3 `capacity_unknown` where
     fewer than `min_obs` sessions hold the ADV or the session's bar has no volume: none fills.
-    `prior`, `volume_cap = "prior"`: `floor_lot(eta x ADV)` alone, data before the session,
-    so its volume, given or not, is not read."""
+    `cap_mode` `PRIOR_CAP`, `volume_cap = "prior"`: `floor_lot(eta x ADV)` alone, data before
+    the session, so its volume, given or not, is not read."""
+    prior = cap_mode == PRIOR_CAP
     adv_term = eta * adv
     bar_term = np.full(len(adv), np.inf) if prior else psi * volume
     known = (adv_sessions >= max(min_obs, 1)) & np.isfinite(adv_term)

@@ -914,7 +914,8 @@ def _capped(qty: _state.I64, state: AccountState, session: SessionInputs, config
                             adv, counted, volume, session.lot,
                             config.max_participation, config.max_bar_participation,
                             config.adv_min_obs,
-                            prior=config.volume_cap is VolumeCapPolicy.PRIOR)  # fmt: skip
+                            _step.PRIOR_CAP if config.volume_cap is VolumeCapPolicy.PRIOR
+                            else _step.SESSION_CAP)  # fmt: skip
 
 
 def _intraday(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:
