@@ -605,3 +605,10 @@ def test_the_presets_later_knobs_pass_only_with_the_whole_preset() -> None:
 def test_an_unknown_rounding_is_refused() -> None:
     with pytest.raises(ValueError, match="sizing_rounding is 'nearest'"):
         SimConfig(sizing_rounding="nearest")
+
+
+def test_an_unknown_capacity_basis_is_refused() -> None:
+    # Appendix C's two; any other value would run with no cap at all (#1171).
+    for unknown in ("none", "lagged-adv"):
+        with pytest.raises(ValueError, match=f"capacity_basis is '{unknown}': use 'lagged_adv'"):
+            SimConfig(capacity_basis=unknown)
