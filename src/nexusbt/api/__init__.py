@@ -464,7 +464,7 @@ def _seal(
                      **_rerun.index_columns(kind, h6))  # fmt: skip
     try:
         for name, (table, key) in tables.items():
-            txn.write_table(name, table, value_sha256=table_value_hash(table, key))
+            txn.write_table(name, table, value_sha256=table_value_hash(table, key, txn.folder))
         _capture(txn, entry)
         used = params["markets"] or opened.markets
         calendars = {m: opened.calendar(m) for m in opened.markets if m in used}
