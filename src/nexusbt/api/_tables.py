@@ -103,9 +103,12 @@ def orders_table(result: SimResult, view: MarketView, calendar: Calendar, grid: 
         if len(new):
             made |= dict.fromkeys(new, decided[day])
             asked = step.state.order_requested_qty.tolist()
-            created = [(Phase.DECISION, OrderEvent(k, "created", None, 0, Status.NEW,
-                                                   quantities=(asked[k], 0, 0, asked[k])))
-                       for k in new]  # fmt: skip
+            where = step.state.order_instrument_idx.tolist()
+            listed = view.listing_session
+            created = [(Phase.DECISION, OrderEvent(
+                k, "created", None, 0, Status.NEW, quantities=(asked[k], 0, 0, asked[k]),
+                new_listing=listed is not None and int(listed[where[k]]) == t))
+                for k in new]  # fmt: skip
             last = max((n for n, (p, _) in enumerate(events) if p <= Phase.DECISION), default=-1)
             events[last + 1 : last + 1] = created
         for phase, event in events:
@@ -155,8 +158,10 @@ def _order(s: AccountState, event: OrderEvent, decision_id: str, view: MarketVie
         "tif": Tif(int(s.order_tif[k])).name.lower(),  # a market order: no price, no trigger
         "requested_qty": requested, "filled_qty": filled, "cancelled_qty": cancelled,
         "remaining_qty": remaining, "status": Status(event.status).name,
-        "decision_price": decision_price,
+        "decision_price": decision_price, "new_listing": event.new_listing,
     }  # fmt: skip
+    if event.new_listing is None:  # an order's event is true or false, never null (5.6.5)
+        raise AssertionError(f"order {k}: an event {event.kind!r} without new_listing")
     if event.kind != "fill":
         return cells
     opened = float(view.open_price[t - view.first, i])

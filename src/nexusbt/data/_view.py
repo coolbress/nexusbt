@@ -168,6 +168,31 @@ def _names(snapshot: Snapshot, market: str, ids: tuple[str, ...]) -> tuple[
     return mine, named, pack, lot, said
 
 
+def _listing_sessions(mine: pa.Table | None, ids: tuple[str, ...],
+                      dates: np.ndarray) -> np.ndarray | None:  # fmt: skip
+    """Each of `ids`' listing session (5.6.5): the calendar position of its `listed_on` where
+    `listed_on_censored` is `false`; -1 where the flag is `true` or null (TDS 5.1: only
+    `false` says the listing was that day), where the column is absent, or where the day is
+    not a session of `dates`. `None` without an `instruments` table."""
+    if mine is None:
+        return None
+    found = np.full(len(ids), -1, np.int64)
+    if "listed_on_censored" not in mine.column_names:
+        return found
+    listed = zip(mine["listed_on"].to_pylist(), mine["listed_on_censored"].to_pylist(),
+                 strict=True)  # fmt: skip
+    given = dict(zip(mine[ID].to_pylist(), listed, strict=True))
+    days = dates.astype("datetime64[D]")
+    for j, name in enumerate(ids):
+        day, censored = given.get(name, (None, None))
+        if day is None or censored is not False:
+            continue
+        k = int(np.searchsorted(days, np.datetime64(day, "D")))
+        if k < len(days) and days[k] == np.datetime64(day, "D"):
+            found[j] = k
+    return found
+
+
 def _built_exits(mine: pa.Table | None, rows: tuple[dict[str, Any], ...],
                  sessions: list[dt.date], watermark: str | None, block: Any,
                  before: np.ndarray, at: np.ndarray) -> tuple[dict[str, Any], ...]:  # fmt: skip
@@ -304,4 +329,5 @@ def market_view(snapshot: Snapshot, market: str, start: dt.date, end: dt.date,
         volume=block.values.get("volume"), volume_before=past[0], status_before=past[1],
         price_limits=limits, no_limit=no_limit,
         statutory_bps=statutory_bps(mine, ids, block.dates, market, rules),
+        listing_session=_listing_sessions(mine, ids, calendar.dates),
     )  # fmt: skip

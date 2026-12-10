@@ -51,6 +51,8 @@ def test_ruin_at_close_cancels_the_orders_and_skips_every_decision_after_it() ->
     assert ("CLOSE_MARK", 0, "CANCELLED", "ruined") in told(first)
     # the same session's decision makes no order: one event of the decision, of no order
     assert told(first)[-1] == ("DECISION", NO_ORDER, "order_suppressed", "ruined")
+    # `new_listing`: false on the order's event, none on the decision's (#1087 Decisions, 4, 5)
+    assert [e.new_listing for _, e in first.events][-2:] == [False, None]
     assert first.state.order_status.tolist() == [Status.CANCELLED]
     # not undone, whatever comes in later
     richer = dataclasses.replace(first.state, cash_minor=5_000)
