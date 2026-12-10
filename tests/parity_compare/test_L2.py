@@ -185,14 +185,14 @@ VALUE_ABS = 0.01  # the L2-c row, in the currency
 def _engine_l2a(spec: dict[str, Any], package: Path, market: str, where: Path,
                 case: str = "a") -> Path:  # fmt: skip
     """The engine's L2 run of `market` (L2-a, or L2-c with every instrument) under the preset
-    with slippage 0 and commission 0, set here alone (#924 Decisions, 1). The preset's same-bar
-    volume cap (`capacity_basis`) is 0 because the loop does not apply it yet; the test fails
-    once it is applied, so that it is set to 0 here too (the default run's cap is not it)."""
+    with slippage 0, commission 0 and no volume cap, set here alone (#924 Decisions, 1; 5.6.15).
+    The cap is off with a `capacity_basis` that is neither the preset's `same_bar_volume` nor
+    the default's `lagged_adv`, which the loop caps by none (#1171)."""
     import nexusbt as nx
     from nexusbt.execution._knobs import APPLIED, PER_SHARE, ZIPLINE_ONLY  # what the loop reads
     from nexusbt.pipeline.factors import Returns
 
-    assert not APPLIED & {"capacity_basis"}
+    assert "capacity_basis" in APPLIED  # the preset's cap acts unless set off here
     strategy = nx.Strategy(universe=nx.universe(market), signal=Returns(spec["window"]),
                            rebalance=nx.monthly(),
                            portfolio=nx.top(spec["top_n"][case]))  # fmt: skip
@@ -201,6 +201,7 @@ def _engine_l2a(spec: dict[str, Any], package: Path, market: str, where: Path,
         warnings.filterwarnings("ignore", "(?s).*root pin not written")
         patch.setitem(ZIPLINE_ONLY, "slippage_bps", 0.0)
         patch.setitem(PER_SHARE, "per", 0.0)
+        patch.setitem(ZIPLINE_ONLY, "capacity_basis", "none")
         patch.chdir(where)  # its `runs/`, out of the repository
         run = nx.backtest(strategy, preset="zipline", scenarios=False, snapshot=str(package),
                           capital=spec["capital"][market], start=spec["start"],

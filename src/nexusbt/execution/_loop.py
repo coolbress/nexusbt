@@ -891,12 +891,18 @@ def _capped(qty: _state.I64, state: AccountState, session: SessionInputs, config
             order: _state.I64) -> tuple[_state.I64, _state.I8]:  # fmt: skip
     """`qty` within the session's volume cap of 5.6.6 (`_step.volume_cap`), and each order's
     reason code, all 0 where no cap applies: the `zipline` preset's same-bar cap (5.6.15) is
-    not this one, and a session given without its ADV is one the run did not ask the cap of
-    (a run reads the volume, and the feed gives the ADV with it; E18 where the market has
-    none, 4.5). The cap is shared within the phase; a session whose orders fill at both the
-    open and the close would share it across the two, which this version does not do."""
+    `_step.bar_cap`, taken in the order the orders were placed (`order_seq`), and a session
+    given without its ADV, or under the preset without its volume, is one the run did not ask
+    the cap of (a run reads the volume, and the feed gives the ADV with it; E18 where the
+    market has none, 4.5). The cap is shared within the phase; a session whose orders fill at
+    both the open and the close would share it across the two, which this version does not
+    do."""
     none = np.zeros(len(qty), np.int8)
     adv, counted, volume = session.adv, session.adv_sessions, session.volume
+    if config.capacity_basis == "same_bar_volume" and volume is not None:
+        placed = np.argsort(state.order_seq, kind="stable").astype(np.int64)
+        return _step.bar_cap(qty, state.order_instrument_idx, placed, volume,
+                             config.max_participation)  # fmt: skip
     if config.capacity_basis != "lagged_adv" or adv is None or counted is None or volume is None:
         return qty, none
     waiting = np.isin(state.order_status, (Status.ACCEPTED, Status.PARTIALLY_FILLED))
