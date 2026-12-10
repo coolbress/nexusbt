@@ -7,15 +7,18 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+import nexusbt as nx
 from nexusbt.accounting import AccountState
 from nexusbt.api import _orders, _record
-from nexusbt.api._headline import fill_cap_said
+from nexusbt.api._headline import FILL_CAP, FILL_CAP_AUCTION, fill_cap_said
+from nexusbt.api._run import run_backtest
 from nexusbt.contracts import SessionInputs
 from nexusbt.data import CapabilityRequest, DataConfig, market_view, open_snapshot
 from nexusbt.execution import SimConfig, SimResult, _step, step_session
@@ -82,6 +85,12 @@ def test_an_open_fill_is_capped_by_the_auction() -> None:
     fill = _fill(_order(o.At.OPEN), _session([3_000.0]))
     assert (fill.qty, fill.capacity_bound_reason, fill.open_auction_null) == (
         300, "open_auction_volume", False)  # fmt: skip
+
+
+def test_a_null_volume_is_no_block_where_the_auction_is_given() -> None:
+    # 5.6.6 (decided 2026-12-10, #1154): the auction's term reads no session volume.
+    fill = _fill(_order(o.At.OPEN), _session([3_000.0], volume=NAN))
+    assert (fill.qty, fill.capacity_bound_reason) == (300, "open_auction_volume")
 
 
 def test_a_null_cell_keeps_the_session_term_and_is_counted() -> None:
@@ -153,6 +162,38 @@ def _with_auction(root: Path, values: float | None) -> None:
             f.update(bytes=part.stat().st_size, rows=table.num_rows)
     (root / "tds.json").write_text(json.dumps(data), encoding="utf-8")
     write_hashes(root)
+
+
+def _run(root: Path, at: str) -> dict[str, Any]:
+    """A daily top-2 backtest of `root` filling at `at`, after the 20 sessions 5.6.6's ADV
+    reads: its manifest."""
+    strategy = nx.Strategy(universe=nx.universe("KR"), signal=nx.Price.close.latest,
+                           rebalance=nx.daily(), portfolio=nx.top(2))  # fmt: skip
+    given = {"defaults": {"start": "2020-02-10", "end": "2020-02-14"},
+             "data": {"path": str(root)}, "execution": {"at": at}}  # fmt: skip
+    run = run_backtest(strategy, given, {})
+    assert run.path is not None
+    manifest: dict[str, Any] = json.loads((run.path / "manifest.json").read_text("utf-8"))
+    return manifest
+
+
+@pytest.mark.filterwarnings("ignore")  # the tiny package's data profile, no entry file
+def test_a_run_says_the_auction_only_where_it_read_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    plain = make_snapshot(tmp_path / "plain", preset="tiny", markets=("KR",))
+    given = make_snapshot(tmp_path / "given", preset="tiny", markets=("KR",))
+    _with_auction(given, 1_234.0)
+    read = _run(given, "open")
+    assert FILL_CAP_AUCTION in read["assumptions"]
+    orders = read["data"]["orders"]
+    assert orders["open_fills"] == orders["fills"] > 0
+    # Without the column, and in a close run, the record is as before (#1087).
+    for manifest in (_run(plain, "open"), _run(given, "close")):
+        assert FILL_CAP in manifest["assumptions"]
+        assert FILL_CAP_AUCTION not in manifest["assumptions"]
+        assert "open_fills" not in manifest["data"]["orders"]
 
 
 def test_the_view_reads_the_column_only_where_the_bars_hold_it(tmp_path: Path) -> None:

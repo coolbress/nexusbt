@@ -222,7 +222,7 @@ def volume_cap(qty: I64, side: I8, instrument_idx: I32, order: I64, adv: F64,
     prior = cap_mode == PRIOR_CAP
     adv_term = eta * adv
     by_auction = np.isfinite(auction)
-    second = np.where(by_auction, psi_open * np.where(by_auction, auction, 0.0), psi * volume)
+    second = np.where(by_auction, psi_open * auction, psi * volume)
     bar_term = np.full(len(adv), np.inf) if prior else second
     known = (adv_sessions >= max(min_obs, 1)) & np.isfinite(adv_term)
     known &= np.isfinite(bar_term) | prior

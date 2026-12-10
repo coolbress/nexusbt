@@ -31,6 +31,7 @@ from nexusbt.config._places import Place
 from nexusbt.contracts import (
     ID_COLUMN,
     CollateralWarning,
+    ExecutionAtPolicy,
     PinsPolicy,
     TerminalRule,
     VolumeCapPolicy,
@@ -140,8 +141,10 @@ def run_backtest(
         # The volume cap (5.6.6) and the preset's tradability (5.6.15) read the bars' volume.
         view = market_view(opened, market, grid.start, grid.end, volume=True,
                            adv_window=got.knobs.adv_window)  # fmt: skip
-        # The default cap read the bars' `open_auction_volume` (5.6.6; #1154 Decisions 3).
+        # The default cap read the bars' `open_auction_volume`: a run that fills at the open
+        # (5.6.6; #1154 Decisions 3). A close run reads it nowhere and says nothing of it.
         auction = (view.open_auction_volume is not None
+                   and got.knobs.at is ExecutionAtPolicy.OPEN
                    and got.knobs.capacity_basis == "lagged_adv"
                    and got.knobs.volume_cap is VolumeCapPolicy.SESSION)  # fmt: skip
         no_price = no_price_rows(opened, set(left) | view.no_price, said_e30)  # (4.4, #874)
