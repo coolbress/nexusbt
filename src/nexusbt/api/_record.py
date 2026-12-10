@@ -253,7 +253,8 @@ def assumptions(
     were not probed for look-ahead (34). The withholding's is #1083 Decision 7's. A market
     whose rules pack has no `price_limits` (`limits` false) says so (3.9 (5), #1086). The
     costs' is `booked_costs`, with `statutory` (`statutory_said`'s; not given, no rate read).
-    The fill cap's is 5.6.6's sentence, or `no fill cap` where no cap acts (`fill_cap_said`)."""
+    The fill cap's is 5.6.6's sentence, the `zipline` preset's same-bar cap's too (#1171
+    Decisions, 1), or `no fill cap` where no cap acts (`fill_cap_said`)."""
     parity = is_parity(sim)
     said = ["immediate settlement research model",
             "intraday sale proceeds usable from close phase",

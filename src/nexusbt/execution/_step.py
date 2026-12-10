@@ -230,3 +230,27 @@ def volume_cap(qty: I64, side: I8, instrument_idx: I32, order: I64, adv: F64,
         used[i, d] += take[row]
         reason[row] = term[i] if take[row] < qty[row] else 0
     return take, reason
+
+
+def bar_cap(qty: I64, instrument_idx: I32, order: I64, volume: F64,
+            fraction: float) -> tuple[I64, I8]:  # fmt: skip
+    """5.6.15's volume cap of the `zipline` preset, per order: `int(fraction x volume)` shares
+    of the instrument's bar, zipline 3.2.1's `FixedBasisPointsSlippage` figure, shared by every
+    order on the instrument, buys and sales alike, which take it in `order`, the order they
+    were placed. The reason is 0 where the cap left the order whole, else 2 `bar_volume`; 3
+    `capacity_unknown` where the bar has no volume to take a share of: none fills."""
+    known = np.isfinite(volume)
+    cap = np.where(known, fraction * np.where(known, volume, 0.0), 0.0).astype(np.int64)
+    used = np.zeros(len(volume), np.int64)
+    take, reason = np.zeros(len(qty), np.int64), np.zeros(len(qty), np.int8)
+    for row in (int(r) for r in order):
+        i = int(instrument_idx[row])
+        if qty[row] <= 0:
+            continue
+        if not known[i]:
+            reason[row] = 3
+            continue
+        take[row] = min(int(qty[row]), max(int(cap[i]) - int(used[i]), 0))
+        used[i] += take[row]
+        reason[row] = 2 if take[row] < qty[row] else 0
+    return take, reason
