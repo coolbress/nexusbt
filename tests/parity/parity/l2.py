@@ -23,6 +23,7 @@ from zipline.algorithm import TradingAlgorithm
 from zipline.data import bundles
 from zipline.data.data_portal import DataPortal
 from zipline.finance.commission import PerShare
+from zipline.finance.ledger import Ledger
 from zipline.finance.position import Position
 from zipline.finance.slippage import FixedBasisPointsSlippage, FixedSlippage
 from zipline.finance.trading import SimulationParameters
@@ -42,6 +43,10 @@ TOP = {"a": TOP_N, "b": TOP_N, "c": 100_000}
 #: bar's volume, and a commission of 0.001 a share with no minimum (5.6.15; the L2-b row)
 COSTS = {"b"}
 SLIPPAGE_BPS, VOLUME_LIMIT, PER_SHARE = 5.0, 0.1, 0.001
+#: Each market's currency's minor unit, as 10^-n: won 0, dollars 2 (the engine's `minor_unit`)
+MINOR = {"KR": 0, "US": 2}
+#: The engine's `round_minor`: a value this close below a half, in minor units, is the half
+HALF_TOLERANCE = 1e-6
 WINDOW = 21  # `Returns(21)` on both sides, as L1-a compares it
 #: The run's capital in each market's currency, given to both engines
 CAPITAL = {"KR": 100_000_000.0, "US": 100_000.0}
@@ -93,6 +98,33 @@ def handle_split(self: Position, asset: Any, ratio: float) -> float:
         FRACTIONS.append({"instrument_id": asset.symbol, "held": int(held), "ratio": ratio,
                           "prev_close": self.last_sale_price, "cash": cash})  # fmt: skip
     return cash
+
+
+def round_minor(amount: float, minor: int) -> float:
+    """`amount` rounded once to the minor unit `10^-minor`, half away from zero, a value
+    `HALF_TOLERANCE` or less short of a half taken as the half: the rule of the engine's
+    `accounting._state.round_minor`, which a `zipline` preset run uses for each fill's amount
+    and each cost component (5.6.1; the preset's `money_rounding_rules = half_up`)."""
+    scale = 10.0**minor
+    size = abs(amount) * scale
+    whole = math.floor(size)
+    up = size - whole >= 0.5 - HALF_TOLERANCE
+    return math.copysign(whole + up, amount) / scale
+
+
+def _cash_flow_in(minor: int) -> Callable[[Ledger, float], None]:
+    """zipline 3.2.1's `Ledger._cash_flow`, the one place all its cash passes, with the amount
+    rounded to the minor unit first (`round_minor`; #1090 Decisions, 1). The rest is
+    zipline's own."""
+
+    def cash_flow(self: Ledger, amount: float) -> None:
+        amount = round_minor(amount, minor)
+        self._dirty_portfolio = True
+        p = self._portfolio
+        p.cash_flow += amount
+        p.cash += amount
+
+    return cash_flow
 
 
 def _unscale_payouts(name: str) -> None:
@@ -173,11 +205,15 @@ def run_l2a(name: str, market: str, top_n: int = TOP_N, costs: bool = False) -> 
                             initialize=initialize, get_pipeline_loader=lambda column: loader,
                             benchmark_returns=pd.Series(0.0, index=sessions))  # fmt: skip
     zipline_own, Position.handle_split = Position.handle_split, handle_split
+    own_cash_flow = Ledger._cash_flow
+    if costs:  # cash in the minor unit, as the engine books it (#1090 Decisions, 1)
+        Ledger._cash_flow = _cash_flow_in(MINOR[market])
     FRACTIONS.clear()
     try:
         perf = algo.run()
     finally:
         Position.handle_split = zipline_own
+        Ledger._cash_flow = own_cash_flow
     ids = {sid: iid for iid, sid in bundle.sids.items()}
     nav = pd.DataFrame({"session_date": perf.index.tz_localize(None).normalize(),
                         "nav": perf["portfolio_value"].to_numpy(),
