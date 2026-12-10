@@ -114,6 +114,19 @@ def test_the_rest_fills_on_later_bars_until_done_and_is_never_cancelled() -> Non
     assert Status(state.order_status[0]) is Status.FILLED
 
 
+def test_a_priced_bar_with_no_volume_fills_nothing_and_carries() -> None:
+    # #1171 Decisions, 2: a buy of 1,000 due on a bar with a close and no volume value fills 0
+    # that bar, `blocked(capacity_unknown)`, not `no_trade`, still open; the next bar, volume
+    # 20,000, fills it whole (2,000 is its tenth).
+    first = step_session(_placed((Side.BUY, 1_000)), _bar(1, math.nan), PRESET)
+    assert _said(first) == [("blocked", "capacity_unknown", 1_000)]
+    assert first.state.cash_minor == 100_000_000
+    assert Status(first.state.order_status[0]) is Status.ACCEPTED
+    then = step_session(first.state, _bar(2, 20_000.0), PRESET)
+    assert _said(then) == [("fill", None, 1_000)]
+    assert o.quantities(then.state, 0) == (1_000, 1_000, 0, 0)
+
+
 def test_the_default_cap_is_not_the_presets() -> None:
     # The same bar under the default `lagged_adv` and no ADV given: no cap acts (#1087).
     default = replace(PRESET, capacity_basis="lagged_adv")

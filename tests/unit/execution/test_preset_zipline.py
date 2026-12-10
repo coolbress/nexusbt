@@ -182,8 +182,13 @@ def test_only_zero_volume_blocks() -> None:
     filled = [(Phase.CLOSE_FILL, 5_000, 120.06, -600_300)]
     for state, flag in ((NO_TRADE, False), (HALTED, False), (MISSING, False), (TRADED, True)):
         assert fills(due(120, 7, state, flag)) == filled, (state, flag)
-    # A volume that is not given is not 0.
-    assert fills(due(120, math.nan)) == filled
+    # A volume that is not given is not 0: not `no_trade`. Under the preset's same-bar cap a
+    # tenth of it cannot be computed, so nothing fills and the order carries over,
+    # `blocked(capacity_unknown)` (#1171 Decisions, 2).
+    capped = replace(ZERO_VOLUME, capacity_basis="same_bar_volume")
+    unknown = due(120, math.nan, config=capped)
+    assert [(e.kind, e.reason, e.qty) for _, e in unknown.events][-1] == (
+        "blocked", "capacity_unknown", 5_000)  # fmt: skip
     # The default rules read the state, not the volume.
     default = replace(ZIPLINE, tradability_rules="on")
     assert fills(due(120, 0, config=default)) == filled
@@ -557,10 +562,12 @@ def test_a_preset_run_from_the_command_line_says_what_it_is(
     assert "assumed   market at next close · " in shown
     assumed = next(line for line in lines if line.startswith("assumptions "))
     assert assumed.endswith(" · cash may go below 0 (parity preset)")
-    # The preset's same-bar cap is not built, so no cap acts (#1087 Decisions, 9).
-    assert next(x for x in lines if x.startswith("assumed ")).endswith(" · no fill cap")
-    assert " · no fill cap · " in assumed
-    assert "realized session volume" not in shown
+    # The preset's same-bar cap acts: 5.6.6's session form, not `no fill cap` (#1171
+    # Decisions, 1).
+    capped = "fill qty capped by realized session volume (ex-post)"
+    assert next(x for x in lines if x.startswith("assumed ")).endswith(f" · {capped}")
+    assert f" · {capped} · " in assumed
+    assert "no fill cap" not in shown
     folder = tmp_path / "runs" / run_id
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["policies"]["fill_model"] == "zipline-close-v1"
