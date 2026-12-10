@@ -9,8 +9,9 @@ import numpy as np
 import pytest
 
 from nexusbt.accounting import AccountState
+from nexusbt.api import _orders
 from nexusbt.contracts import SessionInputs
-from nexusbt.execution import SimConfig, _step, step_session
+from nexusbt.execution import SimConfig, SimResult, _step, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._orders import Side, Status, Tif
 
@@ -123,3 +124,16 @@ def test_a_gtc_order_carries_the_rest_to_the_next_session() -> None:
     price = np.array([10_000.0])
     plain = SessionInputs(1, price, price, price, ONE, 0, None, np.zeros(1, np.int8))
     assert o.quantities(step_session(_buy(), plain, SimConfig()).state, 0) == (1_200, 1_200, 0, 0)
+
+
+def test_bar_volume_bound_counted() -> None:
+    # The orders line's `ψ-bound fills {b}/{n}` (3.9, 5.6.6): of the buy's three fills, the
+    # first is held to 0.10 x 3,000 = 300 by the session's own volume (`bar_volume`), the
+    # second to 0.05 x 10,000 = 500 by the ADV, and the 400 left are not held: 1 of 3.
+    state, steps = _buy(), []
+    for n, volume in ((1, 3_000.0), (2, 10_000.0), (3, 10_000.0)):
+        steps.append(result := step_session(state, _session(n, volume), SimConfig()))
+        state = result.state
+    found = _orders.counts(SimResult(state, (1, 2, 3), tuple(steps), ("X",)))
+    assert (found["psi_bound_fills"], found["fills"]) == (1, 3)
+    assert "ψ-bound fills 1/3 ·" in _orders.line(found, "KRW")
