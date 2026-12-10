@@ -68,12 +68,29 @@ def test_entries_and_exits_exempt() -> None:
     assert made == [(2, Side.SELL, 5), (1, Side.BUY, 10)]
 
 
-def test_band_on_a_short_holding_trades_to_its_nearer_edge() -> None:
-    """The band's edge is the nearer side by size: short 560 against a target of -500 goes to
-    -525 (`w x (1 + b)`), not to -475."""
-    goal, cut = filtered(np.array([-500]), np.array([-560]), np.array([-0.5]), V,
-                         np.array([PRICE]), np.ones(1, np.int64), 0, band=0.05)  # fmt: skip
-    assert (goal.tolist(), cut) == ([-525], [])
+def _edge(target: int, held: int, weight: float, band: float, lot: int = 1,
+          reserve: float = 0.0) -> tuple[list[int], list[tuple[int, str]]]:  # fmt: skip
+    goal, cut = filtered(np.array([target]), np.array([held]), np.array([weight]), V,
+                         np.array([PRICE]), np.array([lot]), 0, band=band,
+                         cost_reserve_bps=reserve)  # fmt: skip
+    return goal.tolist(), cut
+
+
+def test_band_edge_in_lots_towards_the_target() -> None:
+    """#1089 Decisions 1 and 2: the band reads the executable weight `w'`, the reserve taken
+    off once, and the edge is rounded to the lot towards the target, never past `T_i`; a short
+    is the mirror. Every holding outside the band gets an order towards its target."""
+    # Reserve 300 bps, band 2%: w' 0.485, T 485, lower edge 475.3 -> 476: buy 6, never a sell.
+    assert _edge(485, 470, 0.5, 0.02, reserve=300) == ([476], [])
+    # Lot 100, T 500, edge 475, holding 400: up to the next lot, 500 (buy 100).
+    assert _edge(500, 400, 0.5, 0.05, lot=100) == ([500], [])
+    # Lot 100, above: edge 525 -> down to 500, which is T.
+    assert _edge(500, 600, 0.5, 0.05, lot=100) == ([500], [])
+    # Short 560 against -500: the nearer edge by size, -525, not -475; short 440 -> -475.
+    assert _edge(-500, -560, -0.5, 0.05) == ([-525], [])
+    assert _edge(-500, -440, -0.5, 0.05) == ([-475], [])
+    # Inside the band read with w' (0.485 x 2% = 0.0097): 480 is inside, no order.
+    assert _edge(485, 480, 0.5, 0.02, reserve=300) == ([480], [(0, "band")])
 
 
 def test_default_off_identical() -> None:

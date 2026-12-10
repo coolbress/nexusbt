@@ -87,10 +87,12 @@ def filtered(target: I64, held: I64, weight: F64, value_minor: int, price: F64, 
     whose intent is not made, `(position, "small" | "band")` in position order. Only a name
     held and in the target with the same sign is filtered: a new entry, a full exit and a
     sign change trade to `target` whatever their size. (a) `|T_i - q_i| x P_i` below
-    `max(min_value, min_weight x V)` is `small`; else (b), with `band`, `|w_held - w| <=
-    band x |w|` is `band`, and outside it `to_edge` trades to the nearer edge `w x (1 +- band)`,
-    sized as a target is. `target` itself is not changed (INV-08); with every knob off the
-    result is `target`."""
+    `max(min_value, min_weight x V)` is `small`; else (b), with `band`, `|w_held - w'| <=
+    band x |w'|` is `band`, `w'` the executable weight `T_i` is made from (the reserve taken
+    off once). Outside it `to_edge` trades to the nearer edge `w' x (1 +- band) x V / P`, in
+    whole lots rounded towards the target and never past `T_i`, so a holding outside the band
+    always has an order (#1089 Decisions 1 to 3). `target` itself is not changed (INV-08);
+    with every knob off the result is `target`."""
     goal = target.copy()
     suppressed: list[tuple[int, str]] = []
     if min_value <= 0 and min_weight <= 0 and band is None:
@@ -99,18 +101,22 @@ def filtered(target: I64, held: I64, weight: F64, value_minor: int, price: F64, 
     floor_value = max(min_value, min_weight * v)
     kept = (held != 0) & (np.sign(held) == np.sign(target)) & (target != held)
     for i in (int(k) for k in np.flatnonzero(kept)):
+        wanted = abs(weight[i]) * (1 - cost_reserve_bps / 1e4)  # |w'|
+        size = abs(held[i]) * price[i] / v  # |w_held|: same sign as w', compared by size
         if abs(int(target[i]) - int(held[i])) * price[i] < floor_value:
             goal[i], why = held[i], "small"
         elif band is None:
             continue
-        elif abs(held[i] * price[i] / v - weight[i]) <= band * abs(weight[i]):
+        elif abs(size - wanted) <= band * wanted:
             goal[i], why = held[i], "band"
         else:
             if to_edge:
-                over = abs(held[i] * price[i] / v) > abs(weight[i])  # same sign: by size
-                edge = np.array([weight[i] * (1 + band if over else 1 - band)])
-                goal[i] = target_shares(edge, value_minor, price[i : i + 1], lot[i : i + 1],
-                                        minor_unit, cost_reserve_bps)[0]  # fmt: skip
+                over = size > wanted
+                edge = np.array([wanted * (1 + band if over else 1 - band) * v / price[i]])
+                step = lot[i : i + 1]
+                shares = int((floor_lot(edge, step) if over else -floor_lot(-edge, step))[0])
+                far = abs(int(target[i]))
+                goal[i] = np.sign(target[i]) * (max(shares, far) if over else min(shares, far))
             continue
         suppressed.append((i, why))
     return goal, suppressed
