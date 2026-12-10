@@ -188,8 +188,8 @@ def _engine_l2a(spec: dict[str, Any], package: Path, market: str, where: Path,
                 case: str = "a") -> Path:  # fmt: skip
     """The engine's L2 run of `market` (L2-a, or L2-c with every instrument) under the preset
     with slippage 0 and commission 0, set here alone (#924 Decisions, 1). The preset's same-bar
-    volume cap (`capacity_basis`) is 0 because the loop does not apply it yet; the test fails
-    once it is applied, so that it is set to 0 here too (the default run's cap is not it).
+    volume cap (`capacity_basis`) is 0 because the loop does not apply it yet (#1171); the test
+    fails once it is applied, so that it is set to 0 here too (the default run's cap is not it).
     L2-b runs the preset as it is: its slippage, commission and same-bar cap (5.6.15)."""
     import nexusbt as nx
     from nexusbt.execution._knobs import APPLIED, PER_SHARE, ZIPLINE_ONLY  # what the loop reads
