@@ -44,3 +44,10 @@ With the rounding in place, on synthetic `small`:
 - US: every fill agrees, and the NAVs agree within 1.06e-15 relative.
 
 The comparison no longer tests zipline's own cash arithmetic. That was never the engine's rule to match.
+
+Where the rounding cannot be the engine's entry by entry:
+
+- zipline passes a session's dividends, and a day's split leftovers, to `_cash_flow` as one sum.
+- `parity.l2.handle_split` has already rounded a leftover to two decimals.
+
+The engine rounds each entry once. On `small` every cash dividend is on the minor unit and no L2-b holding meets a split fraction, so the two agree there. Data off the minor unit could differ by a minor unit.

@@ -61,7 +61,11 @@ parity failure; when the two engines differ elsewhere, the hand calculation (T-2
   until the instrument was sold in October (20 sessions beyond 1e-6). While L2-b runs,
   `parity.l2` rounds each amount entering zipline's cash (`Ledger._cash_flow`) by the engine's
   rule: KR's NAV and fills then agree exactly, and US's NAV within 1.06e-15 relative. The
-  evidence file carries both runs' numbers.
+  evidence file carries both runs' numbers. Its limit: zipline passes a session's dividends,
+  and a day's split leftovers, to `_cash_flow` as one sum, and `parity.l2.handle_split` has
+  already rounded a leftover to two decimals, where the engine rounds each entry once. On
+  `small` every cash dividend is on the minor unit and no L2-b holding meets a split
+  fraction, so the two agree there; data off the minor unit could differ by a minor unit.
 
 - A dividend owed between its ex-date and its pay date (#924 Decisions, 7 (a)): zipline 3.2.1
   leaves it out of `portfolio_value` until it pays it (`Ledger.process_dividends`), and
