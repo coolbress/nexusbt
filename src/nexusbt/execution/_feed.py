@@ -94,6 +94,8 @@ class Feed:
             after_the_fact=v.actions(None), last_close=self.last_close.copy(),
             last_close_open_us=self.last_open_us.copy(),
             volume=None if v.volume is None else v.volume[row], adv=adv, adv_sessions=counted,
+            open_auction_volume=(None if v.open_auction_volume is None
+                                 else v.open_auction_volume[row]),
             limits=self._limits(row),
             statutory_bps=None if v.statutory_bps is None else v.statutory_bps[row],
             new_listing=None if v.listing_session is None else v.listing_session == t,

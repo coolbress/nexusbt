@@ -346,6 +346,7 @@ SCHEMA: dict[str, dict[str, tuple[Any, Check]]] = {
         "order": policy(OrderTypePolicy.MARKET), "at": policy(ExecutionAtPolicy.OPEN),
         "limit_offset_bps": (0.0, num(-500, 500)), "max_participation": (0.05, UNIT),
         "max_bar_participation": (0.10, UNIT), "volume_cap": policy(VolumeCapPolicy.SESSION),
+        "max_open_auction_participation": (0.10, UNIT),
         "min_trade_value": (0, per_market(GE0, scalar=True)),
         "min_trade_weight": (0.0, num(0, 0.1)), "rebalance_band": (None, UNIT),
         "band_mode": policy(BandModePolicy.EDGE), "adv_window": (20, num(5, int_=True)),

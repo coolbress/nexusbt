@@ -14,11 +14,13 @@ from typing import TYPE_CHECKING, Any
 from nexusbt.api import _orders
 from nexusbt.api._headline import (
     FILL_CAP,
+    FILL_CAP_AUCTION,
     FILL_CAP_PRIOR,
     NO_FILL_CAP,
     UNDER_ONE_YEAR,
     _name,
     _row,
+    auction_read,
     costs_said,
     fill_cap_said,
     is_parity,
@@ -44,7 +46,7 @@ WAITS = {
 _OWN = frozenset({
     "immediate settlement research model", "intraday sale proceeds usable from close phase",
     "longs fully cash-funded; no margin loan", "dividends pre-withholding", NO_FILL_CAP,
-    FILL_CAP, FILL_CAP_PRIOR,
+    FILL_CAP, FILL_CAP_PRIOR, FILL_CAP_AUCTION,
 })  # fmt: skip
 _CASH_RATE = "cash interest not booked"
 
@@ -126,7 +128,8 @@ def _assumptions(manifest: Mapping[str, Any]) -> str:
     cash = "cash earns 0%" if not rate else f"cash {_later('cash')}"
     tax = "pre-tax" if manifest["config"]["taxes.profile"]["value"] == "none" else "taxes booked"
     withheld = withholding_said(dict.fromkeys(manifest["markets"], sim["withholding"]))
-    own = [cash, withheld, tax, "immediate settlement", fill_cap_said(sim, short=True)]
+    capped = fill_cap_said(sim, short=True, auction=auction_read(manifest))
+    own = [cash, withheld, tax, "immediate settlement", capped]
     gross = f"gross {_later('gross')}"
     said = manifest["assumptions"]
     # a preset run's cash sentence is not among `_OWN`, so it prints here (#923 Decision 2);

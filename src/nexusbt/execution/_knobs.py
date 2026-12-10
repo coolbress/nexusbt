@@ -21,7 +21,7 @@ APPLIED = frozenset({
     "cash_negative_allowed", "tradability_rules", "rights", "unsupported", "kr_limit_tolerance",
     "bps", "statutory", "max_participation", "max_bar_participation", "adv_window",
     "adv_min_obs", "min_trade_value", "min_trade_weight", "rebalance_band", "band_mode",
-    "capacity_basis", "volume_cap",
+    "capacity_basis", "volume_cap", "max_open_auction_participation",
 })  # fmt: skip
 #: The `zipline` preset's knobs that no `nexusbt.toml` key gives (5.6.15, appendix C); its
 #: keys' values are `config`'s (`_presets.ZIPLINE`). `cash_allocation`: no cash constraint.
@@ -141,6 +141,8 @@ KNOBS: tuple[tuple[str, str, str, str, str], ...] = (
      "[execution] max_bar_participation", "5.6.6"),
     ("volume_cap", "session", "(the same-bar 10% stands in)", "[execution] volume_cap",
      "5.6.6"),
+    ("max_open_auction_participation", "0.10", "(the same-bar 10% stands in)",
+     "[execution] max_open_auction_participation", "5.6.6"),
     ("price_grid", "on (instrument → market_rules → pack → minimum unit; comparison ="
      " base_unit integers)", "off", "(pack and data)", "5.6.4a"),
     ("money_rounding_rules", "pack [rounding] (KR: commissions, taxes and withholding down,"

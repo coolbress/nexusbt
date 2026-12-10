@@ -35,6 +35,7 @@ def _cap(
         np.array(qty, np.int64), np.array(side, np.int8), np.zeros(n, np.int32),
         np.arange(n, dtype=np.int64), np.array([adv]), np.array([sessions], np.int64),
         np.array([volume]), np.array([lot], np.int64), 0.05, 0.10, 10,
+        np.array([math.nan]), 0.10,  # no opening auction's volume (#1154)
         _step.PRIOR_CAP if prior else _step.SESSION_CAP,
     )  # fmt: skip
     return took.tolist(), why.tolist()

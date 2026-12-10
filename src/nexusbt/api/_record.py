@@ -246,7 +246,7 @@ def _refuse_non_finite(what: str, where: str, value: Any) -> None:
 
 def assumptions(
     sim: Mapping[str, Any], data: Sequence[str], *, market: str, user_functions: int = 0,
-    limits: bool = True, statutory: str | None = None,
+    limits: bool = True, statutory: str | None = None, auction: bool = False,
 ) -> list[str]:  # fmt: skip
     """The sentences true of this run (19) in `market`; `data` are the open's, the calendar's
     and the lots', each masked where it holds a path (33). With user functions, one says they
@@ -254,7 +254,8 @@ def assumptions(
     whose rules pack has no `price_limits` (`limits` false) says so (3.9 (5), #1086). The
     costs' is `booked_costs`, with `statutory` (`statutory_said`'s; not given, no rate read).
     The fill cap's is 5.6.6's sentence, the `zipline` preset's same-bar cap's too (#1171
-    Decisions, 1), or `no fill cap` where no cap acts (`fill_cap_said`)."""
+    Decisions, 1), its opening-auction form where the bars hold `open_auction_volume`
+    (`auction`, #1154), or `no fill cap` where no cap acts (`fill_cap_said`)."""
     parity = is_parity(sim)
     said = ["immediate settlement research model",
             "intraday sale proceeds usable from close phase",
@@ -262,7 +263,7 @@ def assumptions(
             withholding_said({market: sim["withholding"]})]  # fmt: skip
     if statutory is None:
         statutory = statutory_said(sim, market, None, ())
-    said += [fill_cap_said(sim), booked_costs(sim, statutory)]
+    said += [fill_cap_said(sim, auction=auction), booked_costs(sim, statutory)]
     if not limits:
         rest = "; LULD bands and circuit breakers not simulated" if market == "US" else ""
         said.append(f"price limits not modelled ({market}: none in rules pack{rest})")

@@ -493,6 +493,7 @@ BESIDE: dict[str, Any] = {
     "execution.order": "market", "execution.at": "close", "execution.limit_fill": "touch",
     "execution.max_order_age_sessions": 5, "execution.max_participation": 0.1,
     "execution.max_bar_participation": 0.2, "execution.volume_cap": "prior",
+    "execution.max_open_auction_participation": 0.2,
     "execution.unknown_tradability": "assume_tradable",
     "execution.cost_reserve_bps": 0.0, "execution.min_trade_value": 0,
     "execution.min_trade_weight": 0.0, "execution.rebalance_band": 0.1,

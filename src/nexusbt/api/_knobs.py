@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 #: `[rounding.<MARKET>]`, a key per market, is read in `loop_knobs`.
 KNOBS = {f"execution.{k}": k for k in (
     "at", "limit_offset_bps", "limit_fill", "max_participation", "max_bar_participation",
-    "volume_cap",
+    "volume_cap", "max_open_auction_participation",
     "min_trade_value", "min_trade_weight", "rebalance_band", "band_mode", "adv_window",
     "adv_min_obs", "kr_limit_tolerance", "unknown_tradability", "cost_reserve_bps",
 )} | {f"costs.{k}": k for k in (

@@ -81,6 +81,9 @@ class OrderEvent:
     costs: tuple[tuple[str, int], ...] = ()
     cost_unrounded: float = 0.0
     capacity_bound_reason: str | None = None  # a fill's, where the volume cap held it (5.6.6)
+    #: 5.6.6's count: an open-phase fill of a package that gives `open_auction_volume` whose
+    #: cell is null, so the session's volume term stood in for the auction's (#1154).
+    open_auction_null: bool = False
     #: 5.6.5: an order event's, true in its name's listing session and false in any other;
     #: the decision's event of no order leaves it `None` (#1087 Decisions, 4 and 5). The loop
     #: sets it as a session ends (`_loop.finish`).
