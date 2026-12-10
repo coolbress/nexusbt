@@ -102,6 +102,9 @@ class SimConfig:
         if self.sizing_rounding not in ("floor_lot", "trunc_toward_zero"):  # appendix C's two
             raise ValueError(f"sizing_rounding is {self.sizing_rounding!r}: use 'floor_lot' or"
                              " 'trunc_toward_zero'")  # fmt: skip
+        if self.capacity_basis not in ("lagged_adv", "same_bar_volume"):  # appendix C's two
+            raise ValueError(f"capacity_basis is {self.capacity_basis!r}: use 'lagged_adv' or"
+                             " 'same_bar_volume'")  # fmt: skip
         if self.tradability_rules not in ("on", "zero_volume_only"):
             raise ValueError(f"tradability_rules is {self.tradability_rules!r}: use 'on' or"
                              " 'zero_volume_only'")  # fmt: skip

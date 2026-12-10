@@ -1308,9 +1308,13 @@ def test_a_headline_of_another_settlement_is_refused() -> None:
     with pytest.raises(NotImplementedError, match=r"the headline of a run with settlement$"):
         _assumed(sim, {"KR": {}})
     assert _assumed(sim | {"settlement": "immediate"}, {"KR": {}}).startswith("assumed   ")
-    # Where no cap acts, the preset's same-bar basis (#1087 Decisions, 9): `no fill cap`.
+    # The preset's same-bar cap reads 5.6.6's session form (#1171 Decisions, 1); where no cap
+    # acts, `no fill cap`.
     same_bar = sim | {"settlement": "immediate", "capacity_basis": "same_bar_volume"}
-    assert _assumed(same_bar, {"KR": {}}).endswith(" · no fill cap")
+    assert _assumed(same_bar, {"KR": {}}).endswith(
+        " · fill qty capped by realized session volume (ex-post)")  # fmt: skip
+    uncapped = same_bar | {"capacity_basis": "none"}
+    assert _assumed(uncapped, {"KR": {}}).endswith(" · no fill cap")
 
 
 def test_a_run_with_a_withholding_says_it(flat: Path, project: Path) -> None:
@@ -1459,6 +1463,14 @@ def test_orders_line_leaves_out_a_decision_of_no_order() -> None:
     ruined = [(-1, "order_suppressed", "ruined", 0, "CANCELLED", float("nan"))]
     got = orders.counts(orders_of([(0, "fill", None, 5, "FILLED", 1.0)], ruined))
     assert (got["filled"], got["cancelled"], got["not_filled"]) == (1, 0, {})
+    # 5.6.7: the intents the small-order filter and the band did not make are counted on the
+    # line's `suppressed` part, and as no order.
+    held = [(-1, "order_suppressed", why, 0, "CANCELLED", float("nan"))
+            for why in ("small", "band", "small")]  # fmt: skip
+    got = orders.counts(orders_of(held))
+    assert (got["cancelled"], got["not_filled"], got["suppressed"]) == (
+        0, {}, {"small": 2, "band": 1})  # fmt: skip
+    assert orders.line(got, "KRW").endswith(" · suppressed: small 2, band 1")
 
 
 def test_orders_line_names_the_five_largest_reasons_and_none_when_all_filled() -> None:

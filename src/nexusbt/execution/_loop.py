@@ -38,6 +38,7 @@ from nexusbt.contracts import (
     STATUTORY,
     AccountingDataError,
     ActionsAt,
+    BandModePolicy,
     BonusSharesTradablePolicy,
     CostProfilePolicy,
     OrderTypePolicy,
@@ -53,7 +54,7 @@ from nexusbt.execution import _costs, _step
 from nexusbt.execution import _orders as o
 from nexusbt.execution._knobs import PER_SHARE, PRESET_COSTS, refuse_unapplied
 from nexusbt.execution._orders import At, OrderEvent, OrderType, Purpose, Side, Status, Tif
-from nexusbt.execution._sizing import place, target_shares, truncated_shares
+from nexusbt.execution._sizing import filtered, place, target_shares, truncated_shares
 
 if TYPE_CHECKING:
     from nexusbt.execution import SimConfig
@@ -890,12 +891,18 @@ def _capped(qty: _state.I64, state: AccountState, session: SessionInputs, config
             order: _state.I64) -> tuple[_state.I64, _state.I8]:  # fmt: skip
     """`qty` within the session's volume cap of 5.6.6 (`_step.volume_cap`), and each order's
     reason code, all 0 where no cap applies: the `zipline` preset's same-bar cap (5.6.15) is
-    not this one, and a session given without its ADV is one the run did not ask the cap of
-    (a run reads the volume, and the feed gives the ADV with it; E18 where the market has
-    none, 4.5). The cap is shared within the phase; a session whose orders fill at both the
-    open and the close would share it across the two, which this version does not do."""
+    `_step.bar_cap`, taken in the order the orders were placed (`order_seq`), and a session
+    given without its ADV, or under the preset without its volume, is one the run did not ask
+    the cap of (a run reads the volume, and the feed gives the ADV with it; E18 where the
+    market has none, 4.5). The cap is shared within the phase; a session whose orders fill at
+    both the open and the close would share it across the two, which this version does not
+    do."""
     none = np.zeros(len(qty), np.int8)
     adv, counted, volume = session.adv, session.adv_sessions, session.volume
+    if config.capacity_basis == "same_bar_volume" and volume is not None:
+        placed = np.argsort(state.order_seq, kind="stable").astype(np.int64)
+        return _step.bar_cap(qty, state.order_instrument_idx, placed, volume,
+                             config.max_participation)  # fmt: skip
     if config.capacity_basis != "lagged_adv" or adv is None or counted is None or volume is None:
         return qty, none
     waiting = np.isin(state.order_status, (Status.ACCEPTED, Status.PARTIALLY_FILLED))
@@ -956,8 +963,9 @@ def _decision(state: AccountState, session: SessionInputs, config: SimConfig) ->
     """With a target: the ruin check again, and a ruined sleeve's decision is skipped,
     `order_suppressed(ruined)`; else the remaining rebalance orders are `CANCELLED(replaced)`,
     and the order intents of 5.6.7 join the table, sized with V and the valuation prices of
-    this session. A V of 0 or less that is not ruin makes every target 0 (#919 Decisions,
-    24)."""
+    this session, less those the small-order filter and the band do not make,
+    `order_suppressed(small|band)` of their name. A V of 0 or less that is not ruin makes
+    every target 0 (#919 Decisions, 24): full exits, which neither filters."""
     if session.weight is None:
         return state, []
     if config.order_type is not OrderTypePolicy.MARKET or (session.weight < 0).any():
@@ -978,6 +986,15 @@ def _decision(state: AccountState, session: SessionInputs, config: SimConfig) ->
     else:
         target = target_shares(session.weight, value, session.mark, session.lot,
                                session.minor_unit, config.cost_reserve_bps)  # fmt: skip
+    if value > 0:  # 5.6.7's filter: the intents it does not make, of one name each
+        target, cut = filtered(
+            target, state.qty, session.weight, value, session.mark, session.lot,
+            session.minor_unit, min_value=config.min_trade_value,
+            min_weight=config.min_trade_weight, band=config.rebalance_band,
+            to_edge=config.band_mode is BandModePolicy.EDGE,
+            cost_reserve_bps=config.cost_reserve_bps)  # fmt: skip
+        events += [o.OrderEvent(o.NO_ORDER, "order_suppressed", why, 0, Status.CANCELLED,
+                                instrument_idx=i) for i, why in cut]  # fmt: skip
     oldest = -1 if config.max_age_sessions is None else config.max_age_sessions
     state = place(state, target, session.mark, session.session + 1, at=At[config.at.name],
                   tif=Tif[config.tif.upper()], max_age_sessions=oldest)  # fmt: skip

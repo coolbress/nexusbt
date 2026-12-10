@@ -238,8 +238,9 @@ NO_ROW = "own costs not set · statutory charges not booked (no verified row)"
 
 
 def test_assumptions_are_the_lines_true_of_the_run() -> None:
-    """#919 Decisions, 19. The fill cap's is 5.6.6's sentence where the default cap acts, and
-    `no fill cap` where it does not, the preset's same-bar basis (#1087 Decisions, 2 and 9)."""
+    """#919 Decisions, 19. The fill cap's is 5.6.6's sentence where the default cap or the
+    preset's same-bar cap acts (#1087 Decisions, 2; #1171 Decisions, 1), and `no fill cap`
+    where none does."""
     always = [
         "immediate settlement research model",
         "intraday sale proceeds usable from close phase",
@@ -254,10 +255,13 @@ def test_assumptions_are_the_lines_true_of_the_run() -> None:
     same_bar = {"withholding": 0.1, "cash_rate_bps": 365.0, "capacity_basis": "same_bar_volume"}
     rated = _record.assumptions(same_bar, [], market="US")
     assert rated == [
-        *always, "dividends after withholding (US 10%)", "no fill cap",
-        NO_ROW,
+        *always, "dividends after withholding (US 10%)",
+        "fill quantity capped by realized session volume (ex-post bound); full-session volume"
+        " used for open fills", NO_ROW,
         "cash interest not booked; cash_rate_bps 365 is the Sharpe's rf only",
     ]  # fmt: skip
+    uncapped = _record.assumptions(untaxed | {"capacity_basis": "none"}, [], market="KR")
+    assert "no fill cap" in uncapped
 
 
 def test_a_market_without_price_limits_says_so() -> None:

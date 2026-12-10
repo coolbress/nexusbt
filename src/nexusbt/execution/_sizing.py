@@ -3,7 +3,8 @@
 The target share count comes from the decision's own values (INV-01): the sleeve's
 `decision_value`, the final weights and the raw closes of the decision row. The order is the
 target minus the holding; once in the table its quantity is not matched again while it waits.
-The small-order filter, the band and the cash allocation at the fill are not here.
+The small-order filter and the band (`filtered`) move the quantity an intent trades to, never
+the target. The cash allocation at the fill is not here.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 
 from nexusbt.accounting import AccountState
-from nexusbt.accounting._shares import floor_lot
+from nexusbt.accounting._shares import WHOLE_TOLERANCE, floor_lot
 from nexusbt.accounting._state import F64, I64
 from nexusbt.execution._orders import Side, add
 
@@ -76,6 +77,51 @@ def order_legs(target: I64, held: I64) -> list[tuple[int, Side, int]]:
                Side.SELL_SHORT: short_t - short_q, Side.BUY: long_t - long_q}  # fmt: skip
     return [(int(i), side, int(qty[i])) for side, qty in by_side.items()
             for i in np.flatnonzero(qty > 0)]  # fmt: skip
+
+
+def filtered(target: I64, held: I64, weight: F64, value_minor: int, price: F64, lot: I64,
+             minor_unit: int, *, min_value: float = 0.0, min_weight: float = 0.0,
+             band: float | None = None, to_edge: bool = True,
+             cost_reserve_bps: float = 0.0) -> tuple[I64, list[tuple[int, str]]]:  # fmt: skip
+    """5.6.7 "Filtering small orders": the quantity each name is traded to, and the names
+    whose intent is not made, `(position, "small" | "band")` in position order. Only a name
+    held and in the target with the same sign is filtered: a new entry, a full exit and a
+    sign change trade to `target` whatever their size. (a) `|T_i - q_i| x P_i` below
+    `max(min_value, min_weight x V)` is `small`; else (b), with `band`, `|w_held - w'| <=
+    band x |w'|` is `band`, `w'` the executable weight `T_i` is made from (the reserve taken
+    off once). Outside it `to_edge` trades to the nearer edge `w' x (1 +- band) x V / P`, in
+    whole lots rounded towards the target and never past `T_i`, so a holding outside the band
+    always has an order (#1089 Decisions 1 to 3). `target` itself is not changed (INV-08);
+    with every knob off the result is `target`."""
+    goal = target.copy()
+    suppressed: list[tuple[int, str]] = []
+    if min_value <= 0 and min_weight <= 0 and band is None:
+        return goal, suppressed
+    v = value_minor / 10.0**minor_unit
+    floor_value = max(min_value, min_weight * v)
+    kept = (held != 0) & (np.sign(held) == np.sign(target)) & (target != held)
+    for i in (int(k) for k in np.flatnonzero(kept)):
+        # |w'| and |w_held| as shares (same sign, compared by size): a holding on the edge is
+        # inside the band, within the whole-share tolerance (0.49 - 0.5 is not exactly 0.01).
+        wanted = abs(weight[i]) * (1 - cost_reserve_bps / 1e4) * v / price[i]
+        size = abs(int(held[i]))
+        if abs(int(target[i]) - int(held[i])) * price[i] < floor_value:
+            goal[i], why = held[i], "small"
+        elif band is None:
+            continue
+        elif abs(size - wanted) <= band * wanted + WHOLE_TOLERANCE * int(lot[i]):  # floor_lot's
+            goal[i], why = held[i], "band"
+        else:
+            if to_edge:
+                over = size > wanted
+                edge = np.array([wanted * (1 + band if over else 1 - band)])
+                step = lot[i : i + 1]
+                shares = int((floor_lot(edge, step) if over else -floor_lot(-edge, step))[0])
+                far = abs(int(target[i]))
+                goal[i] = np.sign(target[i]) * (max(shares, far) if over else min(shares, far))
+            continue
+        suppressed.append((i, why))
+    return goal, suppressed
 
 
 def place(state: AccountState, target: I64, price: F64, eligible_from: int,

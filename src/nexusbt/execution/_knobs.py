@@ -20,7 +20,8 @@ APPLIED = frozenset({
     "delisting_policy", "unknown_inclusion", "slippage_bps", "sizing_rounding",
     "cash_negative_allowed", "tradability_rules", "rights", "unsupported", "kr_limit_tolerance",
     "bps", "statutory", "max_participation", "max_bar_participation", "adv_window",
-    "adv_min_obs",
+    "adv_min_obs", "min_trade_value", "min_trade_weight", "rebalance_band", "band_mode",
+    "capacity_basis",
 })  # fmt: skip
 #: The `zipline` preset's knobs that no `nexusbt.toml` key gives (5.6.15, appendix C); its
 #: keys' values are `config`'s (`_presets.ZIPLINE`). `cash_allocation`: no cash constraint.
@@ -46,12 +47,12 @@ _BPS_ONLY = frozenset({"bps", "bps_table"})
 PER_SHARE = {"per": 0.001, "minimum": 0.0}
 #: The preset's `cost_profile`, the setting's own spelling.
 PRESET_COSTS = "per_share(0.001)"
-#: The preset's values of knobs that ask for it as a whole: its same-bar volume cap acts once
-#: T3.5b is in (5.6.15), its commission is booked, and the rest switch off or name what does
-#: not run.
+#: The preset's values of knobs that ask for it as a whole: its commission is booked, and the
+#: rest switch off or name what does not run. Its same-bar volume cap (`capacity_basis`) is
+#: read by the loop (5.6.15, #1171), at `max_participation` of the bar's volume.
 _PARITY_LATER = {
     "fill_model": ZIPLINE_ONLY["fill_model"], "max_participation": 0.10,
-    "capacity_basis": "same_bar_volume", "cash_allocation": "none",
+    "cash_allocation": "none",
     "cost_profile": PRESET_COSTS, "cost_sensitivity": (), "scenarios": "off",
     "exits": "none", "price_grid": "off", "money_rounding_rules": "half_up", "shorting": True,
     "max_gross": "none", "max_net": "none", "collateral_ratio": "none", "short_bans": "off",
