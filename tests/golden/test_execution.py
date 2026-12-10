@@ -20,7 +20,13 @@ import nexusbt.contracts as c
 import nexusbt.execution as execution
 from nexusbt.accounting import AccountState
 from nexusbt.config.packs import load_pack
-from nexusbt.contracts import ExecutionAtPolicy, OrderTypePolicy, Phase, SessionInputs
+from nexusbt.contracts import (
+    ExecutionAtPolicy,
+    OrderTypePolicy,
+    Phase,
+    SessionInputs,
+    VolumeCapPolicy,
+)
 from nexusbt.execution import SimConfig, _sizing, _step, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._orders import Status
@@ -617,7 +623,9 @@ def _capped_run(given: dict[str, Any], bars: list[dict[str, Any]],
     )  # fmt: skip
     config = SimConfig(max_participation=settings["max_participation"],
                        max_bar_participation=settings["max_bar_participation"],
-                       adv_min_obs=settings["adv_min_obs"])  # fmt: skip
+                       adv_min_obs=settings["adv_min_obs"],
+                       volume_cap=VolumeCapPolicy(settings.get("volume_cap", "session")),
+                       )  # fmt: skip
     state = o.add(AccountState.start(1, given["capital_minor"]), instrument_idx=0,
                   side=o.Side.BUY, requested_qty=placed["requested_qty"],
                   decision_price=10_000.0, at=o.At.OPEN, eligible_from_session=at)  # fmt: skip
@@ -670,10 +678,24 @@ def test_G56_bar_volume_cap() -> None:  # noqa: N802 - plan T3.5b's name
     49,800 carry over; the next ADV, 950,100, caps session 2 at 47,505 (`adv`). The contrast's
     full volume fills the whole order, a cap equal to the order binding nothing (5.6.6)."""
     given = (case := yaml.safe_load((CASES / "G-56.yaml").read_text(encoding="utf-8")))["input"]
-    assert given["settings"]["volume_cap"] == "session"  # the default, the only mode built
+    assert given["settings"]["volume_cap"] == "session"  # the default
     for line, part in given["lines"].items():
         expected = [r for r in case["expected"] if r["line"] == line]
         _matches(expected, _capped_run(given, part["bars"], 1)[: len(expected)])
+
+
+def test_G56_under_the_prior_mode() -> None:  # noqa: N802 - the case's name
+    """G-56's first session under `volume_cap = "prior"` (5.6.6, #1154): the cap keeps the ADV
+    term alone, 0.05 x 1,000,000 = 50,000, so the day's 2,000 shares do not bind and the whole
+    50,000 fill, the cap equal to the order binding nothing."""
+    given = yaml.safe_load((CASES / "G-56.yaml").read_text(encoding="utf-8"))["input"]
+    prior = given | {"settings": given["settings"] | {"volume_cap": "prior"}}
+    first = _capped_run(prior, given["lines"]["carry_over"]["bars"], 1)[0]
+    assert {k: first[k] for k in ("session", "adv", "fill_qty", "capacity_bound_reason",
+                                  "filled_qty", "remaining_qty", "status", "cash_minor")} == {
+        "session": 1, "adv": 1_000_000.0, "fill_qty": 50_000, "capacity_bound_reason": None,
+        "filled_qty": 50_000, "remaining_qty": 0, "status": "FILLED", "cash_minor": 500_000_000,
+    }  # fmt: skip
 
 
 def test_G11() -> None:  # noqa: N802 - #1086's name

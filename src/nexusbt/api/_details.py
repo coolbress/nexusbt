@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from nexusbt.api import _orders
 from nexusbt.api._headline import (
     FILL_CAP,
+    FILL_CAP_PRIOR,
     NO_FILL_CAP,
     UNDER_ONE_YEAR,
     _name,
@@ -43,7 +44,7 @@ WAITS = {
 _OWN = frozenset({
     "immediate settlement research model", "intraday sale proceeds usable from close phase",
     "longs fully cash-funded; no margin loan", "dividends pre-withholding", NO_FILL_CAP,
-    FILL_CAP,
+    FILL_CAP, FILL_CAP_PRIOR,
 })  # fmt: skip
 _CASH_RATE = "cash interest not booked"
 

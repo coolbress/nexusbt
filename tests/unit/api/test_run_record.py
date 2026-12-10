@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from nexusbt.api import _record
-from nexusbt.api._headline import withholding_said
+from nexusbt.api._headline import fill_cap_said, withholding_said
 from nexusbt.api._knobs import loop_knobs
 from nexusbt.artifacts import RunStore
 from nexusbt.config import Config, _load_layers
@@ -262,6 +262,24 @@ def test_assumptions_are_the_lines_true_of_the_run() -> None:
     ]  # fmt: skip
     uncapped = _record.assumptions(untaxed | {"capacity_basis": "none"}, [], market="KR")
     assert "no fill cap" in uncapped
+
+
+def test_the_prior_mode_says_it_ran() -> None:
+    """5.6.6 and 3.9 (#1154): under `volume_cap = "prior"` the manifest's sentence is "fill
+    quantity capped by past volume only", and the first screen's and the details' form names
+    the mode; under the default, the session forms stay."""
+    prior = {"withholding": None, "cash_rate_bps": 0, "capacity_basis": "lagged_adv",
+             "volume_cap": "prior"}  # fmt: skip
+    said = _record.assumptions(prior, [], market="KR")
+    assert "fill quantity capped by past volume only" in said
+    assert not [s for s in said if "realized session volume" in s]
+    assert fill_cap_said(prior, short=True) == (
+        'fill qty capped by past volume only (volume_cap = "prior")'
+    )
+    session = prior | {"volume_cap": "session"}
+    assert fill_cap_said(session, short=True) == (
+        "fill qty capped by realized session volume (ex-post)"
+    )
 
 
 def test_a_market_without_price_limits_says_so() -> None:

@@ -10,7 +10,7 @@ import pytest
 
 from nexusbt.accounting import AccountState
 from nexusbt.api import _orders
-from nexusbt.contracts import SessionInputs
+from nexusbt.contracts import SessionInputs, VolumeCapPolicy
 from nexusbt.execution import SimConfig, SimResult, _step, step_session
 from nexusbt.execution import _orders as o
 from nexusbt.execution._orders import Side, Status, Tif
@@ -19,17 +19,47 @@ pytestmark = pytest.mark.unit
 ONE = np.ones(1, np.int64)
 
 
-def _cap(qty: list[int], side: list[Side], volume: float = 10_000.0, adv: float = 10_000.0,
-         sessions: int = 20, lot: int = 1) -> tuple[list[int], list[int]]:  # fmt: skip
+def _cap(
+    qty: list[int],
+    side: list[Side],
+    volume: float = 10_000.0,
+    adv: float = 10_000.0,
+    sessions: int = 20,
+    lot: int = 1,
+    prior: bool = False,
+) -> tuple[list[int], list[int]]:
     """`_step.volume_cap` on one instrument at the defaults (0.05, 0.10, 10 sessions), the
-    orders taken in the order given."""
+    orders taken in the order given; `prior`: `volume_cap = "prior"`."""
     n = len(qty)
     took, why = _step.volume_cap(
         np.array(qty, np.int64), np.array(side, np.int8), np.zeros(n, np.int32),
         np.arange(n, dtype=np.int64), np.array([adv]), np.array([sessions], np.int64),
         np.array([volume]), np.array([lot], np.int64), 0.05, 0.10, 10,
+        _step.PRIOR_CAP if prior else _step.SESSION_CAP,
     )  # fmt: skip
     return took.tolist(), why.tolist()
+
+
+def test_the_prior_mode_keeps_the_adv_term_alone() -> None:
+    # `volume_cap = "prior"` (5.6.6): `floor_lot(0.05 x ADV)`, data before the fill session
+    # alone. The session's 3,000 shares, whose 0.10 would hold the buy to 300, do not bind: 500
+    # fill, `adv`.
+    assert _cap([1_000], [Side.BUY], volume=3_000.0, prior=True) == ([500], [1])
+
+
+def test_the_prior_mode_caps_a_session_whose_volume_is_null() -> None:
+    # 5.6.6's comparison mode (the owner, 2026-12-10, #1154): `"prior"` does not read the fill
+    # session's volume, so a null cell with a known ADV is still capped at 0.05 x 10,000 = 500,
+    # not `blocked(capacity_unknown)`; under `"session"` the same session is blocked.
+    prior = SimConfig(volume_cap=VolumeCapPolicy.PRIOR)
+    result = step_session(_buy(), _session(1, math.nan), prior)
+    said = [(e.kind, e.reason, e.qty, e.capacity_bound_reason) for _, e in result.events]
+    assert said[-2:] == [("fill", None, 500, "adv"), ("blocked", "capacity", 700, None)]
+    blocked = step_session(_buy(), _session(1, math.nan), SimConfig())
+    assert [(e.kind, e.reason) for _, e in blocked.events][-1] == ("blocked", "capacity_unknown")
+    # An unknown ADV (9 sessions, fewer than `adv_min_obs` 10) is `capacity_unknown` in both.
+    for mode in (True, False):
+        assert _cap([100], [Side.BUY], sessions=9, prior=mode) == ([0], [3])
 
 
 def test_the_cap_is_shared_per_direction_in_the_processing_order() -> None:

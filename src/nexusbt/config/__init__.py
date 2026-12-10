@@ -45,6 +45,7 @@ from nexusbt.contracts import (
     UnknownTradabilityPolicy,
     UnsupportedPolicy,
     VerifyPolicy,
+    VolumeCapPolicy,
 )
 
 Check = Callable[[Any, tuple[str, ...]], Any]
@@ -344,7 +345,8 @@ SCHEMA: dict[str, dict[str, tuple[Any, Check]]] = {
     "execution": {
         "order": policy(OrderTypePolicy.MARKET), "at": policy(ExecutionAtPolicy.OPEN),
         "limit_offset_bps": (0.0, num(-500, 500)), "max_participation": (0.05, UNIT),
-        "max_bar_participation": (0.10, UNIT), "min_trade_value": (0, per_market(GE0, scalar=True)),
+        "max_bar_participation": (0.10, UNIT), "volume_cap": policy(VolumeCapPolicy.SESSION),
+        "min_trade_value": (0, per_market(GE0, scalar=True)),
         "min_trade_weight": (0.0, num(0, 0.1)), "rebalance_band": (None, UNIT),
         "band_mode": policy(BandModePolicy.EDGE), "adv_window": (20, num(5, int_=True)),
         "adv_min_obs": (10, POS), "max_order_age_sessions": (20, POS),

@@ -24,6 +24,7 @@ PUBLIC = {
     " BonusSharesTradablePolicy UnknownInclusionPolicy"
     " VerifyPolicy PinsPolicy FallbacksPolicy TiebreakPolicy BandEntriesPolicy AccountTypePolicy"
     " OrderTypePolicy ExecutionAtPolicy BandModePolicy LimitFillPolicy UnknownTradabilityPolicy"
+    " VolumeCapPolicy"
     " CostProfilePolicy TaxesProfilePolicy TaxesPayPolicy TaxesBasisPolicy LabelEntryPolicy"
     " EvaluateTargetPolicy RoundingModePolicy",
     "nexusbt.config": "load_config Config",

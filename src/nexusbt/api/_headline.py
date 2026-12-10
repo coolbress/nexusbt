@@ -49,10 +49,13 @@ WITHHELD_NONE = "dividends pre-withholding"
 #: The fill cap's place (3.9 rule 5): 5.6.6's assumption sentence under the default cap, the
 #: manifest's, and the session form of 3.9's templates for it, which the headline's `assumed`
 #: and the details' `assumptions` print, the `zipline` preset's same-bar cap's too (#1171
-#: Decisions, 1); `no fill cap` where no cap acts (#901).
+#: Decisions, 1); `no fill cap` where no cap acts (#901). Under `volume_cap = "prior"`, the
+#: prior forms (5.6.6, #1154).
 FILL_CAP = ("fill quantity capped by realized session volume (ex-post bound); full-session"
             " volume used for open fills")  # fmt: skip
 FILL_CAP_SHORT = "fill qty capped by realized session volume (ex-post)"
+FILL_CAP_PRIOR = "fill quantity capped by past volume only"
+FILL_CAP_PRIOR_SHORT = 'fill qty capped by past volume only (volume_cap = "prior")'
 NO_FILL_CAP = "no fill cap"
 
 
@@ -222,12 +225,14 @@ def withholding_said(rates: Mapping[str, Any]) -> str:
 
 def fill_cap_said(sim: Mapping[str, Any], *, short: bool = False) -> str:
     """The fill cap's place: 5.6.6's sentence where the default cap acts
-    (`capacity_basis = lagged_adv`, `volume_cap = "session"`, the only mode built; #1087
-    Decisions, 2) or the `zipline` preset's same-bar cap does (`same_bar_volume`, the fill
-    bar's own volume; #1171 Decisions, 1), or `short` the first screen's form of it (3.9);
-    else `no fill cap`."""
+    (`capacity_basis = lagged_adv`; #1087 Decisions, 2) or the `zipline` preset's same-bar cap
+    does (`same_bar_volume`, the fill bar's own volume; #1171 Decisions, 1), its prior form
+    under `volume_cap = "prior"` (#1154), or `short` the first screen's form of it (3.9);
+    else `no fill cap`. A record from before `volume_cap` has none: the session form."""
     if sim["capacity_basis"] not in ("lagged_adv", "same_bar_volume"):
         return NO_FILL_CAP
+    if sim["capacity_basis"] == "lagged_adv" and sim.get("volume_cap") == "prior":
+        return FILL_CAP_PRIOR_SHORT if short else FILL_CAP_PRIOR
     return FILL_CAP_SHORT if short else FILL_CAP
 
 

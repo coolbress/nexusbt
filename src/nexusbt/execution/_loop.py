@@ -49,6 +49,7 @@ from nexusbt.contracts import (
     SnapshotError,
     TerminalRule,
     UnsupportedPolicy,
+    VolumeCapPolicy,
 )
 from nexusbt.execution import _costs, _step
 from nexusbt.execution import _orders as o
@@ -912,7 +913,9 @@ def _capped(qty: _state.I64, state: AccountState, session: SessionInputs, config
     return _step.volume_cap(qty, state.order_side, state.order_instrument_idx, order,
                             adv, counted, volume, session.lot,
                             config.max_participation, config.max_bar_participation,
-                            config.adv_min_obs)  # fmt: skip
+                            config.adv_min_obs,
+                            _step.PRIOR_CAP if config.volume_cap is VolumeCapPolicy.PRIOR
+                            else _step.SESSION_CAP)  # fmt: skip
 
 
 def _intraday(state: AccountState, session: SessionInputs, config: SimConfig) -> Made:

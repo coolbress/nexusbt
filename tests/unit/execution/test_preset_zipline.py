@@ -492,7 +492,8 @@ def test_explicit_value_beside_realistic_wins_and_is_reported(tmp_path: Path) ->
 BESIDE: dict[str, Any] = {
     "execution.order": "market", "execution.at": "close", "execution.limit_fill": "touch",
     "execution.max_order_age_sessions": 5, "execution.max_participation": 0.1,
-    "execution.max_bar_participation": 0.2, "execution.unknown_tradability": "assume_tradable",
+    "execution.max_bar_participation": 0.2, "execution.volume_cap": "prior",
+    "execution.unknown_tradability": "assume_tradable",
     "execution.cost_reserve_bps": 0.0, "execution.min_trade_value": 0,
     "execution.min_trade_weight": 0.0, "execution.rebalance_band": 0.1,
     "execution.band_mode": "edge", "settlement.model": "immediate", "costs.profile": "none",
