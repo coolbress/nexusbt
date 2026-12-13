@@ -351,6 +351,68 @@ def graph_hash(term: Term) -> str:
     return term._key
 
 
+#: Factor methods the public API builds and the reference executor does not compute yet (#753).
+_UNBUILT = frozenset({"pct_rank", "clip", "to"})
+
+
+def _term_nodes(terms: Sequence[Term]) -> Iterator[Term]:
+    """Each node once, in the order given, a node before the terms it reads."""
+    seen: set[str] = set()
+    todo = list(reversed(tuple(terms)))
+    while todo:
+        term = todo.pop()
+        if term._key in seen:
+            continue
+        seen.add(term._key)
+        yield term
+        nested = [v for _, v in term.params if isinstance(v, Term)]
+        todo.extend(reversed((*term.inputs, *nested)))
+
+
+def unbuilt_ops(terms: Sequence[Term]) -> tuple[str, ...]:
+    """`pct_rank`, `clip` and `to` in `terms`, each once, in the order the graph meets them."""
+    found: list[str] = []
+    for term in _term_nodes(terms):
+        if term.op in _UNBUILT and term.op not in found:
+            found.append(term.op)
+    return tuple(found)
+
+
+def uncomputed(what: str, *, why: str, fix: str) -> CapabilityError:
+    """E18 for a term the reference executor does not compute (6.6, outside v1)."""
+    return CapabilityError(
+        what=what,
+        where="the reference executor",
+        why=why,
+        fix=fix,
+        more="spec 3.3 and 5.3",
+        layer=f"config — {_user_line()}",
+    )
+
+
+def refuse_unbuilt(terms: Sequence[Term]) -> None:
+    """E18 naming every unbuilt op in `terms`, before a run reads a file (#753)."""
+    missing = unbuilt_ops(terms)
+    if not missing:
+        return
+    named = ", ".join(f"`{op}`" for op in missing)
+    noun = "term" if len(missing) == 1 else "terms"
+    raise uncomputed(
+        f"the reference executor has no {named} {noun} yet",
+        why="pct_rank, clip and to build as terms (3.3) and v1 does not compute them",
+        fix="use a term the reference executor computes, such as rank",
+    )
+
+
+def missing_term(op: str) -> CapabilityError:
+    """E18 for one operator the reference executor does not compute."""
+    return uncomputed(
+        f"the reference executor has no `{op}` term yet",
+        why="the public API builds this term and v1 does not compute it",
+        fix="use a term the reference executor computes, such as rank",
+    )
+
+
 def _impure(
     name: str,
     globals_: Sequence[str],
