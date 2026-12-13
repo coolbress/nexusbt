@@ -53,7 +53,7 @@ from nexusbt.data import (
     table_value_hash,
 )
 from nexusbt.data import Snapshot as _Snapshot
-from nexusbt.pipeline._terms import _project_file
+from nexusbt.pipeline._terms import _project_file, refuse_unbuilt
 
 if TYPE_CHECKING:
     from nexusbt.artifacts import RunStore, RunTxn
@@ -383,6 +383,11 @@ def run_pipeline(
     `save=True` seals a run of `kind="pipeline"` (3.8) and gives its id as `run_id`."""
     if save:
         _rerun.refuse_while_loading("nx.run_pipeline(save=True)")
+    # #753: name pct_rank, clip and to with E18 before config() or the snapshot is read.
+    held: list[Term] = [*pipeline.columns.values()]
+    if pipeline.screen is not None:
+        held.append(pipeline.screen)
+    refuse_unbuilt(held)
     cfg = config()
     if isinstance(snapshot, _Snapshot) and _rerun.ACTIVE is None:
         opened = snapshot

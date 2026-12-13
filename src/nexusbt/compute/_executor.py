@@ -46,6 +46,7 @@ from nexusbt.pipeline._terms import (
     call_user,
     check_adjustment,
     def_line,
+    missing_term,
     same_function,
     unchecked,
 )
@@ -310,7 +311,7 @@ class _Chunk:
             value, valid = _truth(self.cell(inputs[0], t))
             picked = np.where(value, self.cell(inputs[1], t), self.cell(inputs[2], t))
             return np.where(valid, picked, np.nan)
-        raise NotImplementedError(f"the reference executor has no `{term.op}` term yet")
+        raise missing_term(term.op)
 
     def read(self, term: Term, t: int) -> F64:
         """A constant, or its input's cells at row t (`latest`) or k rows before (`shift`)."""

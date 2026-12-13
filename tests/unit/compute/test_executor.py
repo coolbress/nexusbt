@@ -13,7 +13,7 @@ import pyarrow as pa
 import pytest
 
 from nexusbt.compute._executor import execute
-from nexusbt.contracts import WindowError
+from nexusbt.contracts import CapabilityError, WindowError
 from nexusbt.data._block import MarketBlock
 from nexusbt.pipeline import BoundColumn, Factor, Term, factor, graph_hash
 
@@ -159,8 +159,12 @@ def test_cutoff_hides_late_cells() -> None:
 def test_unknown_term_and_bad_chunks_are_refused() -> None:
     """A user term needs no function from the caller: it runs the one it was built from
     (`tests/unit/pipeline/test_user_functions.py`)."""
-    with pytest.raises(NotImplementedError, match="no `pct_rank` term"):
+    with pytest.raises(CapabilityError, match="no `pct_rank` term"):
         run([CLOSE.latest.pct_rank()], [50], [(0, 199)], block())
+    with pytest.raises(CapabilityError, match="no `clip` term"):
+        run([CLOSE.latest.clip(0, 1e9)], [50], [(0, 199)], block())
+    with pytest.raises(CapabilityError, match="no `to` term"):
+        run([CLOSE.latest.to("KRW")], [50], [(0, 199)], block())
     with pytest.raises(ValueError, match=r"outside every chunk: \[250\]"):
         run([CLOSE.latest], [50, 250], [(0, 199)], block())
     with pytest.raises(ValueError, match="in order and apart"):

@@ -200,3 +200,84 @@ def test_across_markets_not_supported_yet(tiny: Path) -> None:
     pipe = nx.Pipeline({"r": nx.Price.close.latest.rank(across_markets=True)})
     with pytest.raises(NotImplementedError, match="does not support across_markets=True yet"):
         run(pipe, tiny, "2020-01-02", "2020-01-31")
+
+
+def test_unbuilt_terms_are_refused_before_the_snapshot_is_read(
+    tiny: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#753: `pct_rank`, `clip` and `to` build, and `run_pipeline` names each with E18 before
+    it opens the snapshot. A nested use and a screen name the same term. `rank` still opens."""
+    opened: list[str] = []
+
+    def refuse_open(*_a: object, **_k: object) -> None:
+        opened.append("opened")
+        raise RuntimeError("opened")
+
+    monkeypatch.setattr("nexusbt.api._rerun.open_data", refuse_open)
+    real_config = nx.api.config
+
+    def counted_config() -> object:
+        opened.append("config")
+        return real_config()
+
+    monkeypatch.setattr("nexusbt.api.config", counted_config)
+    close = nx.Price.close.latest
+    held = (
+        (close.pct_rank(), "pct_rank"),
+        (close.clip(0, 1e9), "clip"),
+        (close.to("KRW"), "to"),
+        (close.pct_rank().rank(), "pct_rank"),
+    )
+    for term, op in held:
+        with pytest.raises(nx.CapabilityError, match=rf"no `{op}` term") as caught:
+            nx.run_pipeline(
+                nx.Pipeline({"x": term}), start="2020-02-03", end="2020-02-07", snapshot=str(tiny)
+            )
+        assert caught.value.code == "E18"
+        assert op in str(caught.value)
+    screened = nx.Pipeline({"x": close}, screen=close.pct_rank() > 0)
+    with pytest.raises(nx.CapabilityError, match=r"no `pct_rank` term"):
+        nx.run_pipeline(screened, start="2020-02-03", end="2020-02-07", snapshot=str(tiny))
+    both = nx.Pipeline({"x": close.pct_rank(), "y": close.clip(0, 1e9)})
+    with pytest.raises(nx.CapabilityError, match=r"terms yet") as caught:
+        nx.run_pipeline(both, start="2020-02-03", end="2020-02-07", snapshot=str(tiny))
+    assert "`pct_rank`" in str(caught.value)
+    assert "`clip`" in str(caught.value)
+    assert opened == []
+    with pytest.raises(RuntimeError, match="opened"):
+        nx.run_pipeline(
+            nx.Pipeline({"x": close.rank()}),
+            start="2020-02-03",
+            end="2020-02-07",
+            snapshot=str(tiny),
+        )
+    assert opened == ["config", "opened"]
+
+
+def test_the_inner_run_refuses_unbuilt_terms_before_it_opens_a_path(
+    tiny: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#753: `api._pipeline.run` makes the same E18 check before `_open`, for a caller that
+    does not go through `run_pipeline`."""
+    from nexusbt.api import _pipeline
+
+    def refuse_open(*_a: object, **_k: object) -> None:
+        raise AssertionError("opened")
+
+    def no_registry(*_a: object) -> None:
+        raise AssertionError("registry")
+
+    monkeypatch.setattr(_pipeline, "_open", refuse_open)
+    pipe = nx.Pipeline({"x": nx.Price.close.latest.clip(0, 1e9)})
+    with pytest.raises(nx.CapabilityError, match=r"no `clip` term") as caught:
+        _pipeline.run(
+            pipe,
+            start="2020-02-03",
+            end="2020-02-07",
+            freq="daily",
+            markets=None,
+            snapshot=str(tiny),
+            cfg=None,  # type: ignore[arg-type]
+            registry=no_registry,  # type: ignore[arg-type]
+        )
+    assert caught.value.code == "E18"

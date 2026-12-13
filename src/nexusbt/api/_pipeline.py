@@ -22,7 +22,7 @@ import pyarrow as pa
 from nexusbt.contracts import ID_COLUMN, ConfigError, SchemaRegistry
 from nexusbt.data import DataConfig, MarketBlock, Schedule, Snapshot, open_snapshot
 from nexusbt.pipeline import Classifier, Filter, Pipeline, bind, graph_hash
-from nexusbt.pipeline._terms import describe_term
+from nexusbt.pipeline._terms import describe_term, refuse_unbuilt
 
 if TYPE_CHECKING:
     from nexusbt.config import Config
@@ -85,6 +85,12 @@ def run(
     values are those of the row `lag` sessions before its own (5.6.15)."""
     if not pipeline.columns:  # 3.5: the rows are `<columns…>` at the decisions
         raise ValueError("a pipeline for run_pipeline names one column or more")
+    # #753: the same E18 as run_pipeline, before a path is opened. An already-open snapshot
+    # was read by the caller; this still stops the run before any value is computed.
+    held: list[Term] = [*pipeline.columns.values()]
+    if pipeline.screen is not None:
+        held.append(pipeline.screen)
+    refuse_unbuilt(held)
     opened = _open(snapshot, cfg)
     bind(pipeline, registry(opened, cfg))  # E17, E7 before any value is read (2.5)
     terms = [*pipeline.columns.values(), *([pipeline.screen] if pipeline.screen else [])]
